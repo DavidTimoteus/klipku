@@ -1,4 +1,5 @@
-"""API key disimpan di Windows Credential Manager (keyring), tidak pernah di DB atau file."""
+"""API key disimpan di Keychain (macOS) / Credential Manager (Windows) via keyring,
+tidak pernah di DB atau file teks."""
 import keyring
 
 SERVICE = "Klipku"

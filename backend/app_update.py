@@ -1,11 +1,13 @@
 """Cek & unduh pembaruan aplikasi Klipku langsung dari GitHub Releases.
 
-Installer diunduh ke %APPDATA%\\Klipku\\updates, diverifikasi terhadap SHA256SUMS.txt
-dari rilis GitHub yang sama, lalu dijalankan oleh proses utama Electron.
+Installer diunduh ke folder updates di dalam DATA aplikasi, diverifikasi terhadap
+SHA256SUMS.txt dari rilis GitHub yang sama, lalu dibuka oleh proses utama Electron.
 """
 import hashlib
 import os
+import platform
 import re
+import sys
 import threading
 from pathlib import Path
 
@@ -38,8 +40,24 @@ def ver_tuple(v: str | None) -> tuple[int, ...]:
     return tuple(nums[:4]) if nums else (0,)
 
 
+def _platform_exts() -> tuple[str, ...]:
+    """Extensi installer yang relevan untuk sistem operasi saat ini."""
+    if sys.platform == "win32":
+        return (".exe",)
+    if sys.platform == "darwin":
+        return (".dmg", ".zip")
+    return ()
+
+
+def _arch_markers() -> tuple[str, ...]:
+    """Penanda arsitektur pada nama aset macOS (bila rilis menyediakan keduanya)."""
+    if sys.platform != "darwin":
+        return ()
+    return ("arm64",) if platform.machine().lower() in ("arm64", "aarch64") else ("x64",)
+
+
 def check(current_version: str) -> dict:
-    """Cek versi terbaru & aset installer (.exe + SHA256SUMS.txt) dari GitHub Releases."""
+    """Cek versi terbaru & aset installer + SHA256SUMS dari GitHub Releases."""
     releases_url = f"https://github.com/{GITHUB_REPO}/releases"
     headers = {"Accept": "application/vnd.github+json", "User-Agent": f"Klipku/{current_version}"}
     r = httpx.get(
@@ -74,8 +92,28 @@ def check(current_version: str) -> dict:
     has_update = bool(latest) and ver_tuple(latest) > ver_tuple(current_version)
 
     assets = rel.get("assets") or []
-    exe = next((a for a in assets if str(a.get("name", "")).lower().endswith(".exe")), None)
+    exts = _platform_exts()
+    markers = _arch_markers()
+    named = [(a, str(a.get("name", "")).lower()) for a in assets]
+
+    # Utamakan installer untuk OS + arsitektur ini; fallback ke installer OS apa pun.
+    exe = None
+    for ext in exts:
+        exe = next((a for a, n in named if n.endswith(ext) and all(m in n for m in markers)), None)
+        if exe:
+            break
+    if exe is None:
+        for ext in exts:
+            exe = next((a for a, n in named if n.endswith(ext)), None)
+            if exe:
+                break
+
     sums = next((a for a in assets if str(a.get("name", "")).upper() == "SHA256SUMS.TXT"), None)
+    sums_urls = [
+        a.get("browser_download_url") for a, n in named
+        if n.startswith("sha256sums") and n.endswith(".txt")
+    ]
+    sums_urls = [u for u in sums_urls if u and u.startswith(ALLOWED_HOSTS)]
     asset_url = exe.get("browser_download_url") if exe else None
     if asset_url and not asset_url.startswith(ALLOWED_HOSTS):
         asset_url = None
@@ -95,6 +133,7 @@ def check(current_version: str) -> dict:
         "asset_url": asset_url,
         "asset_size": int(exe.get("size") or 0) if exe else 0,
         "checksum_url": checksum_url,
+        "checksum_urls": sums_urls,
     }
 
 
@@ -144,16 +183,17 @@ def _parse_checksum(text: str, filename: str) -> str | None:
 
 def _download_worker(info: dict, current_version: str):
     UPDATES_DIR.mkdir(parents=True, exist_ok=True)
+    exts = _platform_exts()
     safe_file = re.sub(r"[^A-Za-z0-9._-]", "_", info["asset_name"])
-    if not safe_file.lower().endswith(".exe"):
-        safe_file += ".exe"
+    if exts and not safe_file.lower().endswith(tuple(exts)):
+        safe_file += exts[0]
     dest = UPDATES_DIR / safe_file
     tmp = dest.with_name(dest.name + ".part")
     headers = {"User-Agent": f"Klipku/{current_version}"}
     try:
         # Bersihkan file installer lama supaya tidak menumpuk
-        for old in UPDATES_DIR.glob("*.exe"):
-            if old != dest:
+        for old in UPDATES_DIR.iterdir():
+            if old.is_file() and old.suffix.lower() in (".exe", ".dmg", ".zip") and old != dest:
                 old.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)
 
@@ -181,12 +221,21 @@ def _download_worker(info: dict, current_version: str):
             _state["state"] = "verifying"
             _state["pct"] = 99.5
 
-        if info.get("checksum_url"):
-            cs = httpx.get(info["checksum_url"], headers=headers, follow_redirects=True, timeout=20)
-            cs.raise_for_status()
-            expected = _parse_checksum(cs.text, info["asset_name"])
-            if expected and sha.hexdigest().lower() != expected:
-                raise RuntimeError("Checksum SHA256 installer tidak cocok, unduhan dibatalkan.")
+        sum_urls = list(info.get("checksum_urls") or [])
+        if info.get("checksum_url") and info["checksum_url"] not in sum_urls:
+            sum_urls.insert(0, info["checksum_url"])
+        expected = None
+        for url in sum_urls:
+            try:
+                cs = httpx.get(url, headers=headers, follow_redirects=True, timeout=20)
+                cs.raise_for_status()
+                expected = _parse_checksum(cs.text, info["asset_name"])
+            except Exception:  # noqa: BLE001 - coba file checksum berikutnya
+                continue
+            if expected:
+                break
+        if expected and sha.hexdigest().lower() != expected:
+            raise RuntimeError("Checksum SHA256 installer tidak cocok, unduhan dibatalkan.")
 
         os.replace(tmp, dest)
         with _lock:

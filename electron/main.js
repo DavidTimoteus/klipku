@@ -13,10 +13,21 @@ let backendInfo = null;
 let lastLog = [];
 
 function engineDir() {
-  // Saat terpasang: <install>\resources\engine. Saat dev: <repo>\engine.
+  // Saat terpasang: <install>/resources/engine. Saat dev: <repo>/engine.
   return app.isPackaged
     ? path.join(process.resourcesPath, 'engine')
     : path.join(__dirname, '..', 'engine');
+}
+
+function pythonBin() {
+  // Windows: engine/python/python.exe. macOS: engine/python/bin/python3 (python-build-standalone).
+  const eng = engineDir();
+  const candidates = [
+    path.join(eng, 'python', 'python.exe'),
+    path.join(eng, 'python', 'bin', 'python3'),
+    path.join(eng, 'python', 'bin', 'python'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || candidates[0];
 }
 
 function freePort() {
@@ -38,7 +49,7 @@ function log(line) {
 
 async function startBackend() {
   const eng = engineDir();
-  const py = path.join(eng, 'python', 'python.exe');
+  const py = pythonBin();
   const server = path.join(eng, 'backend', 'server.py');
   if (!fs.existsSync(py)) throw new Error(`Python tidak ditemukan: ${py}`);
 
@@ -119,13 +130,21 @@ ipcMain.handle('app:installUpdate', (_e, installerPath) => {
   const updatesDir = path.resolve(path.join(app.getPath('appData'), 'Klipku', 'updates'));
   const target = path.resolve(String(installerPath || ''));
   const rel = path.relative(updatesDir, target);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !target.toLowerCase().endsWith('.exe') || !fs.existsSync(target)) {
+  const isWin = process.platform === 'win32';
+  const allowed = isWin ? ['.exe'] : ['.dmg', '.zip'];
+  const validExt = allowed.some((ext) => target.toLowerCase().endsWith(ext));
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !validExt || !fs.existsSync(target)) {
     throw new Error('File installer update tidak valid.');
   }
   stopBackend();
   setTimeout(() => {
-    const child = spawn(target, [], { detached: true, stdio: 'ignore' });
-    child.unref();
+    if (isWin) {
+      const child = spawn(target, [], { detached: true, stdio: 'ignore' });
+      child.unref();
+    } else {
+      // macOS: Finder mounts .dmg / membuka .zip, lalu user menyeret Klipku.app ke Applications.
+      shell.openPath(target).catch(() => {});
+    }
     app.exit(0);
   }, 250);
   return { ok: true };

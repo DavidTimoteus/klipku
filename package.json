@@ -7,7 +7,11 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis --x64 --publish never"
+    "dist": "electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:mac:arm64": "electron-builder --mac --arm64 --publish never",
+    "dist:mac:x64": "electron-builder --mac --x64 --publish never",
+    "engine:mac": "bash scripts/fetch-engine.sh"
   },
   "devDependencies": {
     "electron": "33.2.1",
@@ -47,6 +51,19 @@
       "artifactName": "Klipku-Setup-${version}-win-x64.${ext}",
       "icon": "build/icon.png"
     },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "Klipku-${version}-mac-${arch}.${ext}",
+      "icon": "build/icon.icns",
+      "category": "public.app-category.video",
+      "identity": null
+    },
+    "dmg": {
+      "title": "Klipku ${version}"
+    },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
@@ -56,5 +73,8 @@
       "createStartMenuShortcut": true,
       "runAfterFinish": true
     }
+  },
+  "allowScripts": {
+    "electron@33.2.1": true
   }
 }
