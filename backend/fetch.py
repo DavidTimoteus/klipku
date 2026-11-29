@@ -13,10 +13,27 @@ def safe_name(text: str, limit=60) -> str:
     return (text[:limit] or "video").strip()
 
 
+def build_format(resolution: str, language: str | None = None) -> str:
+    """Bangun selector format yt-dlp yang mengutamakan audio asli (non-dubbing)."""
+    max_h = RES_HEIGHT.get(resolution, 1080)
+    v = f"bv*[height<={max_h}]"
+    fmt_parts = []
+    if language in ("id", "en"):
+        fmt_parts.append(f"{v}+ba[language^={language}][format_note*=original]")
+        fmt_parts.append(f"{v}+ba[language^={language}][format_note!*=?dubbed]")
+    fmt_parts.extend([
+        f"{v}+ba[format_note*=original]",
+        f"{v}+ba[format_note!*=?dubbed]",
+        f"{v}+ba",
+        f"b[height<={max_h}]",
+        "bv*+ba",
+        "b",
+    ])
+    return "/".join(fmt_parts)
+
+
 def download(url: str, work: Path, resolution: str, job, emit, language: str | None = None) -> dict:
     import yt_dlp
-
-    max_h = RES_HEIGHT.get(resolution, 1080)
 
     def hook(d):
         if job.cancelled.is_set():
@@ -28,22 +45,8 @@ def download(url: str, work: Path, resolution: str, job, emit, language: str | N
                 emit("progress", stage="fetch", pct=round(got * 100 / total, 1),
                      detail=f"Mengunduh video · {got / 1e6:.0f} dari {total / 1e6:.0f} MB")
 
-    # Utamakan audio asli (bukan auto-dubbing YouTube yang sering mengganti audio Indo jadi Inggris).
-    v = f"bv*[height<={max_h}]"
-    fmt_parts = []
-    if language in ("id", "en"):
-        fmt_parts.append(f"{v}+ba[language^={language}][format_note*=original]")
-        fmt_parts.append(f"{v}+ba[language^={language}][format_note!*?=dubbed]")
-    fmt_parts.extend([
-        f"{v}+ba[format_note*=original]",
-        f"{v}+ba[format_note!*?=dubbed]",
-        f"{v}+ba",
-        f"b[height<={max_h}]",
-        "bv*+ba",
-        "b",
-    ])
     opts = {
-        "format": "/".join(fmt_parts),
+        "format": build_format(resolution, language),
         "merge_output_format": "mp4",
         "outtmpl": str(work / "source.%(ext)s"),
         "ffmpeg_location": str(BIN),

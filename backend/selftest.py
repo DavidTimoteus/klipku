@@ -84,10 +84,14 @@ def selftest():
     except Exception as e:  # noqa: BLE001
         results.append({"test": "YuNet face detector", "ok": False, "detail": str(e)})
 
-    # 5. yt-dlp (paket Python, bukan exe) + deno
+    # 5. yt-dlp (paket Python, bukan exe) + deno + validasi selector format
     try:
+        import fetch
         import yt_dlp
 
+        with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
+            for lang in (None, "id", "en"):
+                ydl.build_format_selector(fetch.build_format("1080p", lang))
         ok_dn, dn = run([DENO, "--version"])
         results.append({"test": "yt-dlp + deno", "ok": ok_dn,
                         "detail": f"yt-dlp {yt_dlp.version.__version__}; {first_line(dn)}"})
