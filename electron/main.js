@@ -137,13 +137,13 @@ ipcMain.handle('app:installUpdate', (_e, installerPath) => {
     throw new Error('File installer update tidak valid.');
   }
   stopBackend();
-  setTimeout(() => {
+  setTimeout(async () => {
     if (isWin) {
       const child = spawn(target, [], { detached: true, stdio: 'ignore' });
       child.unref();
     } else {
-      // macOS: Finder mounts .dmg / membuka .zip, lalu user menyeret Klipku.app ke Applications.
-      shell.openPath(target).catch(() => {});
+      // macOS: tunggu Finder membuka .dmg / .zip sebelum aplikasi keluar.
+      await shell.openPath(target).catch(() => {});
     }
     app.exit(0);
   }, 250);

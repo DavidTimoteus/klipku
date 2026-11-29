@@ -53,6 +53,7 @@ fetch() {
 # 1. Python standalone (python-build-standalone, relokatable).
 py_tar="$dl/$py_asset"
 fetch "$py_url" "$py_tar"
+rm -rf "$dl/python-$arch"
 mkdir -p "$dl/python-$arch"
 tar -xzf "$py_tar" -C "$dl/python-$arch"
 cp -R "$dl/python-$arch/python" "$engine/python"

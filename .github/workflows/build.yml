@@ -90,13 +90,11 @@ jobs:
           $sum = (Resolve-Path dist\SHA256SUMS.txt).Path
           $ErrorActionPreference = 'Continue'
           gh release view $tag *> $null
-          $exists = ($LASTEXITCODE -eq 0)
-          $ErrorActionPreference = 'Stop'
-          if ($exists) {
-            gh release upload $tag "$exe" "$sum" --clobber
-          } else {
-            gh release create $tag "$exe" "$sum" --title "Klipku $tag" --generate-notes
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Klipku $tag" --generate-notes *> $null
           }
+          $ErrorActionPreference = 'Stop'
+          gh release upload $tag "$exe" "$sum" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Gagal publish GitHub Release $tag" }
 
   build-macos:
@@ -157,7 +155,9 @@ jobs:
         run: npm run dist:mac -- --${{ matrix.arch }}
 
       - name: Checksum
-        run: shasum -a 256 dist/*.dmg dist/*.zip > "dist/SHA256SUMS-mac-${{ matrix.arch }}.txt"
+        run: |
+          (cd dist && shasum -a 256 *.dmg *.zip > "SHA256SUMS-mac-${{ matrix.arch }}.txt")
+          cat "dist/SHA256SUMS-mac-${{ matrix.arch }}.txt"
 
       - uses: actions/upload-artifact@v4
         with:
