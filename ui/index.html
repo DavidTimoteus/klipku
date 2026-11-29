@@ -405,12 +405,13 @@
         </div>
         <div>
           <label class="lbl" for="model">Model</label>
-          <input id="model" list="models">
+          <input id="model" list="models" placeholder="Ketik atau pilih model di bawah">
           <datalist id="models"></datalist>
+          <div id="model-chips" class="model-chips"></div>
         </div>
       </div>
       <h3>API key</h3>
-      <p class="hint">Disimpan aman di Keychain / Credential Manager sistem, tidak di file. Key Groq juga dipakai untuk transkrip online.</p>
+      <p class="hint">Disimpan aman di Keychain / Credential Manager sistem, tidak di file. Key Groq juga dipakai untuk transkrip online (kalau hanya pakai key Gemini/OpenRouter, ubah Mode Transkrip di bawah ke <b>Offline</b>).</p>
       <div id="keys"></div>
     </div>
     <div class="panel">

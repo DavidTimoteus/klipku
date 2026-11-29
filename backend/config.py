@@ -33,7 +33,7 @@ PROVIDERS = {
     "gemini": {
         "label": "Gemini",
         "base": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
+        "models": ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"],
         "key_url": "https://aistudio.google.com/apikey",
     },
     "openrouter": {
@@ -45,3 +45,4 @@ PROVIDERS = {
 }
 GROQ_STT_MODEL = "whisper-large-v3-turbo"
 GITHUB_REPO = "creative273/klipku"
+SHELL_VERSION = os.environ.get("KLIPKU_SHELL_VERSION", "").strip()

@@ -1184,6 +1184,29 @@ td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top
   gap: 4px;
   flex-wrap: wrap;
 }
+.model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.model-chips button {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.model-chips button:hover {
+  color: #fff;
+  border-color: var(--line-2);
+}
+.model-chips button.on {
+  background: rgba(245, 179, 1, 0.16);
+  border-color: rgba(245, 179, 1, 0.55);
+  color: #fde68a;
+}
 
 /* ---------- toast ---------- */
 .toast {

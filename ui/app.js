@@ -525,8 +525,8 @@ async function loadSettings() {
   const prov = $('provider');
   prov.innerHTML = '';
   for (const [k, p] of Object.entries(st.providers)) prov.append(el('option', { value: k, selected: k === st.settings.provider }, p.label));
-  fillModels(st.settings.provider);
   $('model').value = st.settings.model;
+  fillModels(st.settings.provider);
   $('outdir').textContent = st.settings.output_dir_effective;
 
   const keys = $('keys');
@@ -549,17 +549,40 @@ async function loadSettings() {
   }
 }
 
+function syncModelChips() {
+  const cur = $('model').value.trim();
+  document.querySelectorAll('#model-chips button').forEach((b) => b.classList.toggle('on', b.dataset.m === cur));
+}
+
 function fillModels(provider) {
   const dl = $('models');
+  const chips = $('model-chips');
   dl.innerHTML = '';
-  (settingsCache.providers[provider].models || []).forEach((m) => dl.append(el('option', { value: m })));
+  if (chips) chips.innerHTML = '';
+  const list = (settingsCache.providers[provider] && settingsCache.providers[provider].models) || [];
+  list.forEach((m) => {
+    dl.append(el('option', { value: m }));
+    if (chips) {
+      chips.append(el('button', {
+        type: 'button', 'data-m': m, class: $('model').value.trim() === m ? 'on' : '',
+        onclick: async () => {
+          $('model').value = m;
+          syncModelChips();
+          await api('/settings', { method: 'PUT', body: { model: m } });
+          toast(`Model ${m} dipilih.`);
+          refreshRunNote();
+        },
+      }, m));
+    }
+  });
+  syncModelChips();
 }
 
 $('provider').addEventListener('change', async () => {
   const p = $('provider').value;
-  fillModels(p);
   const model = settingsCache.providers[p].models[0];
   $('model').value = model;
+  fillModels(p);
   await api('/settings', { method: 'PUT', body: { provider: p, model } });
   toast('Provider diganti.');
   refreshRunNote();
@@ -567,6 +590,7 @@ $('provider').addEventListener('change', async () => {
 $('model').addEventListener('change', async () => {
   const m = $('model').value.trim();
   if (!m) return;
+  syncModelChips();
   await api('/settings', { method: 'PUT', body: { model: m } });
   toast('Model disimpan.');
   refreshRunNote();
@@ -1573,7 +1597,9 @@ $('yt-update').onclick = async () => {
 
 const APP_UP = { info: null, dl: null, timer: null };
 
-function fmtMb(bytes) {
+function fmtSize(bytes) {
+  if (!bytes) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
@@ -1593,13 +1619,14 @@ function renderAppUpdate() {
 
   const hasUp = Boolean(info && info.has_update && info.latest);
   const busy = dl.state === 'downloading' || dl.state === 'verifying';
-  const ready = dl.state === 'ready' && Boolean(dl.installer_path);
+  const isPatch = (dl.mode || (info && info.update_mode)) === 'patch';
+  const ready = dl.state === 'ready' && (dl.mode === 'patch' || Boolean(dl.installer_path));
 
   if (hasUp || busy || ready) {
     sideBtn.classList.remove('hidden');
     if (dl.state === 'downloading') sideLbl.textContent = `Mengunduh ${Math.floor(dl.pct || 0)}%`;
     else if (dl.state === 'verifying') sideLbl.textContent = 'Memverifikasi…';
-    else if (ready) sideLbl.textContent = `Pasang v${dl.version || info.latest}`;
+    else if (ready) sideLbl.textContent = dl.mode === 'patch' ? `Restart v${dl.version || info.latest}` : `Pasang v${dl.version || info.latest}`;
     else sideLbl.textContent = `Update v${info.latest}`;
   } else {
     sideBtn.classList.add('hidden');
@@ -1608,8 +1635,9 @@ function renderAppUpdate() {
   if (info) {
     st.dataset.checked = '1';
     if (hasUp) {
-      const sz = info.asset_size ? ` · ${fmtMb(info.asset_size)}` : '';
-      st.textContent = `Tersedia v${info.latest} (terpasang v${info.current}${sz})`;
+      const sz = info.asset_size ? ` · ${fmtSize(info.asset_size)}` : '';
+      const modeTag = info.update_mode === 'patch' ? ' · update cepat tanpa installer' : '';
+      st.textContent = `Tersedia v${info.latest} (terpasang v${info.current}${sz}${modeTag})`;
       st.className = 'ok';
     } else if (!info.latest) {
       st.textContent = `Versi ${info.current} · ${info.message || 'Belum ada rilis di GitHub'}`;
@@ -1621,16 +1649,21 @@ function renderAppUpdate() {
   }
 
   dlBtn.classList.toggle('hidden', !hasUp || busy || ready);
-  if (hasUp) dlBtn.textContent = info.can_download ? 'Update sekarang' : 'Buka rilis ↗';
+  if (hasUp) {
+    dlBtn.textContent = info.can_download
+      ? (info.update_mode === 'patch' ? 'Update cepat' : 'Update sekarang')
+      : 'Buka rilis ↗';
+  }
   instBtn.classList.toggle('hidden', !ready);
+  if (ready) instBtn.textContent = dl.mode === 'patch' ? 'Restart sekarang' : 'Pasang & restart';
   $('app-check-update').disabled = busy;
 
   const showBox = busy || ready || dl.state === 'error';
   box.classList.toggle('hidden', !showBox);
   cancelBtn.classList.toggle('hidden', dl.state !== 'downloading');
   if (dl.state === 'downloading') {
-    const prog = dl.total ? `${fmtMb(dl.bytes || 0)} / ${fmtMb(dl.total)}` : fmtMb(dl.bytes || 0);
-    txt.textContent = `Mengunduh Klipku v${dl.version} · ${prog}`;
+    const prog = dl.total ? `${fmtSize(dl.bytes || 0)} / ${fmtSize(dl.total)}` : fmtSize(dl.bytes || 0);
+    txt.textContent = `${isPatch ? 'Mengunduh update cepat' : 'Mengunduh Klipku'} v${dl.version} · ${prog}`;
     txt.className = 'hint';
     pct.textContent = `${Math.floor(dl.pct || 0)}%`;
     bar.style.width = `${dl.pct || 0}%`;
@@ -1640,7 +1673,9 @@ function renderAppUpdate() {
     pct.textContent = '99%';
     bar.style.width = '99%';
   } else if (ready) {
-    txt.textContent = `Klipku v${dl.version} siap dipasang (terverifikasi SHA256).`;
+    txt.textContent = dl.mode === 'patch'
+      ? `Update cepat v${dl.version} terpasang (terverifikasi SHA256). Klik Restart sekarang untuk memakai versi baru.`
+      : `Klipku v${dl.version} siap dipasang (terverifikasi SHA256).`;
     txt.className = 'ok hint';
     pct.textContent = '100%';
     bar.style.width = '100%';
@@ -1658,9 +1693,11 @@ async function pollAppUpdate() {
     APP_UP.dl = await api('/engine/app-update/status');
     renderAppUpdate();
     if (APP_UP.dl.state === 'downloading' || APP_UP.dl.state === 'verifying') {
-      APP_UP.timer = setTimeout(pollAppUpdate, 500);
+      APP_UP.timer = setTimeout(pollAppUpdate, 400);
     } else if (APP_UP.dl.state === 'ready') {
-      toast(`Klipku v${APP_UP.dl.version} selesai diunduh! Klik "Pasang & restart" untuk memperbarui.`);
+      toast(APP_UP.dl.mode === 'patch'
+        ? `Update cepat v${APP_UP.dl.version} siap! Klik "Restart sekarang" (tanpa installer).`
+        : `Klipku v${APP_UP.dl.version} selesai diunduh! Klik "Pasang & restart" untuk memperbarui.`);
     } else if (APP_UP.dl.state === 'error') {
       toast(APP_UP.dl.error || 'Unduh update gagal.', true);
     }
@@ -1722,12 +1759,18 @@ $('app-up-cancel').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 $('app-install-update').onclick = async () => {
-  const path = APP_UP.dl && APP_UP.dl.installer_path;
-  if (!path || !K || !K.installUpdate) return;
+  const dl = APP_UP.dl;
+  if (!dl || !K) return;
   if (ACTIVE_ID && !confirm('Sedang ada proses video berjalan. Tutup Klipku dan pasang update sekarang?')) return;
   try {
+    if (dl.mode === 'patch') {
+      toast(`Membuka ulang Klipku dengan v${dl.version}…`);
+      await K.relaunch();
+      return;
+    }
+    if (!dl.installer_path || !K.installUpdate) return;
     toast('Menutup Klipku dan menjalankan installer pembaruan…');
-    await K.installUpdate(path);
+    await K.installUpdate(dl.installer_path);
   } catch (e) { toast(e.message, true); }
 };
 $('side-update').onclick = () => {

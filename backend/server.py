@@ -10,13 +10,19 @@ import platform
 import sys
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel
+# Pastikan folder backend yang dijalankan (termasuk folder hot-patch) selalu jadi prioritas pertama di sys.path
+# mengalahkan entri ..\backend di python311._pth Windows embeddable.
+_BACKEND_DIR = str(Path(__file__).resolve().parent)
+if sys.path[:1] != [_BACKEND_DIR]:
+    sys.path.insert(0, _BACKEND_DIR)
 
-import config
-import ytdlp_update
+from fastapi import FastAPI, HTTPException, Request  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
+
+import config  # noqa: E402
+import ytdlp_update  # noqa: E402
 
 ytdlp_update.activate()  # harus sebelum yt_dlp di-import di mana pun
 
@@ -24,10 +30,10 @@ import db  # noqa: E402
 import keys  # noqa: E402
 import pipeline  # noqa: E402
 import styles  # noqa: E402
-from config import DENO, FFMPEG, GITHUB_REPO, PROVIDERS, TOKEN, YUNET  # noqa: E402
+from config import DENO, FFMPEG, GITHUB_REPO, PROVIDERS, SHELL_VERSION, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "1.4.4"
+VERSION = "1.5.0"
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.add_middleware(
     CORSMiddleware,
