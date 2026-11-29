@@ -677,6 +677,30 @@ class PreviewIn(ClipPatch):
 
 
 _preview_slot = threading.BoundedSemaphore(1)
+PREVIEW_ANALYSIS_MAX_S = 120.0
+PREVIEW_ANALYSIS_MAX_SEGMENTS = 12
+PREVIEW_ANALYSIS_TIMEOUT_S = 12.0
+
+
+def _preview_analysis(src: Path, info: dict, segs: list[tuple[float, float]]) -> dict | None:
+    """Run bounded on-demand face/shot analysis for an eligible draft timeline without touching DB."""
+    from proc import Cancelled, Job
+
+    total_s = sum(max(0.0, se - ss) for ss, se in segs)
+    if not segs or len(segs) > PREVIEW_ANALYSIS_MAX_SEGMENTS or total_s > PREVIEW_ANALYSIS_MAX_S:
+        return None
+    job = Job()
+    timer = threading.Timer(PREVIEW_ANALYSIS_TIMEOUT_S, job.cancel)
+    timer.daemon = True
+    timer.start()
+    try:
+        return pipeline.analyze_segments(src, info["width"], info["height"], info.get("fps") or 30.0, segs, job)
+    except (Cancelled, OSError, RuntimeError, ImportError, ValueError):
+        return None
+    except Exception:  # noqa: BLE001  OpenCV/YuNet failure falls back to provisional framing
+        return None
+    finally:
+        timer.cancel()
 
 
 @app.post("/clips/{cid}/preview")
@@ -694,7 +718,7 @@ def clip_preview(cid: str, body: PreviewIn):
         raise HTTPException(404, "Video sumber sudah tidak tersedia")
     draft = {**row, **body.model_dump(exclude_none=True, exclude={"timestamp"})}
     for key in ("start_s", "end_s", "peak_s"):
-        if draft[key] is not None and not math.isfinite(draft[key]):
+        if draft.get(key) is not None and not math.isfinite(draft[key]):
             raise HTTPException(400, "Waktu klip tidak valid")
     duration = row["duration_s"]
     if body.segments is not None:
@@ -705,7 +729,7 @@ def clip_preview(cid: str, body: PreviewIn):
         draft["format_options"] = json.dumps(draft["format_options"])
     if body.gaming_crop is not None:
         draft["gaming_crop"] = _clean_gaming_crop(body.gaming_crop)
-    if not 0 <= draft["start_s"] < draft["end_s"] <= duration:
+    if duration is not None and not 0 <= draft["start_s"] < draft["end_s"] <= duration:
         raise HTTPException(400, "Rentang klip di luar video sumber")
 
     if not _preview_slot.acquire(blocking=False):
@@ -713,13 +737,24 @@ def clip_preview(cid: str, body: PreviewIn):
     try:
         info = probe(src)
         analysis = None
-        tracked = (draft["format"] in pipeline.TRACKED and draft["face_tracking"]
-                   and not (draft["format"] == "gaming916"
-                            and json.loads(draft["gaming_crop"]).get("mode") == "manual"))
+        gc_mode = json.loads(draft.get("gaming_crop") or "{}").get("mode")
+        framing = json.loads(draft.get("format_options") or "{}").get(draft["format"]) or {}
+        tracked = (
+            draft["format"] in pipeline.TRACKED
+            and bool(draft["face_tracking"])
+            and (
+                gc_mode != "manual"
+                if draft["format"] == "gaming916"
+                else framing.get("mode", "auto") == "auto"
+            )
+        )
+        segs = clip_segments(draft, duration)
         if (tracked and row["analysis"] and
                 (info["width"], info["height"]) == (row["width"], row["height"]) and
-                clip_segments(draft, duration) == clip_segments(row, duration)):
+                segs == clip_segments(row, duration)):
             analysis = json.loads(row["analysis"])
+        elif tracked:
+            analysis = _preview_analysis(src, info, segs)
         with TemporaryDirectory(prefix="klipku-preview-") as tmp:
             image = render_preview(src, info["width"], info["height"], draft, json.loads(row["words"] or "[]"),
                                    body.timestamp, Path(tmp), Job(), styles.get(draft["caption_style_id"]),

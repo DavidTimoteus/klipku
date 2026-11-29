@@ -453,36 +453,39 @@ def _analysis(sid, s, c, src, job, on_progress=None):
     return a
 
 
+def analyze_segments(src, width, height, fps, segs, job, on_progress=None):
+    """Analyze faces and shots across clip segments without reading or writing DB state."""
+    if len(segs) == 1:
+        ss, se = segs[0]
+        return analyze(src, ss, se - ss, width, height, job, fps or 30.0, on_progress)
+    # Hook 5 detik di depan + segmen cerita utama: analisis keduanya lalu gabungkan timeline shot
+    tot = sum(max(0.1, se - ss) for ss, se in segs)
+    shots, samples, fc = [], 0, None
+    facecams = []
+    offset = 0.0
+    for ss, se in segs:
+        d = max(0.1, se - ss)
+        sub_cb = (lambda frac, off=offset, d=d: on_progress((off + frac * d) / tot)) if on_progress else None
+        part = analyze(src, ss, d, width, height, job, fps or 30.0, sub_cb)
+        for sh in part["shots"]:
+            shots.append({**sh, "s": round(sh["s"] + offset, 4), "e": round(sh["e"] + offset, 4)})
+        facecams.append({"s": offset, "e": offset + d, "facecam": part.get("facecam")})
+        samples += part.get("samples", 0)
+        if part.get("facecam"):
+            fc = part["facecam"]
+        offset += d
+    return {"shots": shots, "facecam": fc, "facecams": facecams, "samples": samples}
+
+
 def compute_analysis(sid, s, c, src, job, on_progress=None):
     segs = clip_segments(c, s.get("duration_s"))
     try:
-        if len(segs) == 1:
-            ss, se = segs[0]
-            a = analyze(src, ss, se - ss, s["width"], s["height"], job, s["fps"] or 30.0, on_progress)
-        else:
-            # Hook 5 detik di depan + segmen cerita utama: analisis keduanya lalu gabungkan timeline shot
-            tot = sum(max(0.1, se - ss) for ss, se in segs)
-            shots, samples, fc = [], 0, None
-            facecams = []
-            offset = 0.0
-            for ss, se in segs:
-                d = max(0.1, se - ss)
-                sub_cb = (lambda frac, off=offset, d=d: on_progress((off + frac * d) / tot)) if on_progress else None
-                part = analyze(src, ss, d, s["width"], s["height"], job, s["fps"] or 30.0, sub_cb)
-                for sh in part["shots"]:
-                    shots.append({**sh, "s": round(sh["s"] + offset, 4), "e": round(sh["e"] + offset, 4)})
-                facecams.append({"s": offset, "e": offset + d, "facecam": part.get("facecam")})
-                samples += part.get("samples", 0)
-                if part.get("facecam"):
-                    fc = part["facecam"]
-                offset += d
-            a = {"shots": shots, "facecam": fc, "facecams": facecams, "samples": samples}
+        return analyze_segments(src, s["width"], s["height"], s["fps"] or 30.0, segs, job, on_progress)
     except Cancelled:
         raise
     except Exception as e:  # noqa: BLE001  tracking gagal: render tetap jalan dengan crop tengah
         log_line(sid, f"Klip {c['rank']}: deteksi wajah gagal ({e}), pakai crop tengah.")
         return None
-    return a
 
 
 def cleanup_work(session_id):
