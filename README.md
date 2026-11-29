@@ -82,7 +82,9 @@ Buka halaman **[Releases](https://github.com/creative273/klipku/releases/latest)
 
 **Windows**
 1. Unduh **`Klipku-Setup-1.4.1-win-x64.exe`** lalu jalankan installer seperti biasa.
-2. > **Catatan Windows SmartScreen:** Karena aplikasi ini gratis & open-source (belum menggunakan sertifikat berbayar), Windows mungkin menampilkan *"Windows protected your PC"*. Klik **More info → Run anyway** untuk melanjutkan.
+2. > **Catatan Microsoft Edge & Windows SmartScreen:** Karena aplikasi ini gratis & open-source (belum menggunakan sertifikat *Code Signing* berbayar), browser/Windows mungkin menahan file `.exe` versi baru:
+   > - **Di Microsoft Edge** (*"isn't commonly downloaded"*): arahkan kursor ke file di daftar Downloads → klik ikon titik tiga **`...`** → **Keep** → **Show more** → **Keep anyway**.
+   > - **Saat installer dibuka** (*"Windows protected your PC"*): klik **More info** → **Run anyway**.
 
 **macOS (Apple Silicon / Intel)**
 1. Unduh **`Klipku-1.4.1-mac-arm64.dmg`** (Apple Silicon) atau **`Klipku-1.4.1-mac-x64.dmg`** (Intel). Tersedia juga file `.zip` sebagai alternatif.
