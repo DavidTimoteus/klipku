@@ -536,7 +536,8 @@ class FramingIn(BaseModel):
     x: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.5
     y: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.5
     zoom: Annotated[float, Field(ge=1, le=3, allow_inf_nan=False)] = 1
-    background: Literal["black", "blur"] | None = None
+    background: Literal["black", "solid", "blur"] | None = None
+    color: Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$")] = "#000000"
     blur: Annotated[int, Field(ge=2, le=48)] = 24
     dim: Annotated[float, Field(ge=0, le=0.5, allow_inf_nan=False)] = 0.08
 

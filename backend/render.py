@@ -75,9 +75,9 @@ def _layout_filter(seg, W, H, tag):
     return _crop(seg["boxes"][0], W, H)
 
 
-def _fit_filter(w, h, y=0.5):
+def _fit_filter(w, h, y=0.5, color="#000000"):
     return (f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)*{y},setsar=1")
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)*{y}:color={color},setsar=1")
 
 
 def segments_graph(segs, W, H):
@@ -150,7 +150,10 @@ def format_layout(fmt, src_w, src_h, W, H, gaming_split=0.40, analysis=None, gam
     mode = opts.get("mode", "auto")
     if fmt == "blurbg916" or mode == "fit" or (fmt == "landscape" and mode == "auto"):
         kind = "blur" if (opts.get("background") or ("blur" if fmt == "blurbg916" else "black")) == "blur" else "fit"
-        return [{"s": 0.0, "e": 0.0, "kind": kind, "y": opts.get("y", 0.5),
+        color = opts.get("color")
+        if opts.get("background") != "solid" or not isinstance(color, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+            color = "#000000"
+        return [{"s": 0.0, "e": 0.0, "kind": kind, "y": opts.get("y", 0.5), "color": color,
                  "blur": opts.get("blur", 24), "dim": opts.get("dim", 0.08)}]
     if fmt != "gaming916" and mode == "fill":
         box = manual_fill(src_w, src_h, W / H, opts)
@@ -216,12 +219,12 @@ def video_graph(fmt, src_w, src_h, W, H, gaming_split=0.40, analysis=None, gamin
     shot = segs[0]
     y = shot.get("y", 0.5)
     if shot["kind"] == "fit":
-        return f"[0:v]{_fit_filter(W, H, y)}[base]", None
+        return f"[0:v]{_fit_filter(W, H, y, shot['color'])}[base]", None
     if shot["kind"] == "blur":
-        radius = shot["blur"]
+        radius = min(shot["blur"], min(W, H) // 4)
         dim = shot["dim"]
         return (f"[0:v]split=2[bg][fg];"
-                f"[bg]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur={radius}:2,eq=brightness=-{dim}[bgb];"
+                f"[bg]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur={radius}:2,drawbox=0:0:iw:ih:color=black@{dim}:t=fill[bgb];"
                 f"[fg]{fit}[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)*{y},setsar=1[base]"), None
 
 

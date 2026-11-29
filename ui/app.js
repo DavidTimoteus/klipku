@@ -823,7 +823,7 @@ function drawLayoutFrame(canvas, video) {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const ctx = canvas.getContext('2d');
   const vw = video.videoWidth, vh = video.videoHeight;
-  ctx.fillStyle = 'black';
+  ctx.fillStyle = shot.color || 'black';
   ctx.fillRect(0, 0, w, h);
   if (shot.boxes) {
     const sx = vw / layout.source_width, sy = vh / layout.source_height;
@@ -1277,13 +1277,14 @@ function edHookUi() {
   $('ed-peak-info').textContent = ED.timeline.map(sg => `${fmtDurDec(sg.s)}–${fmtDurDec(sg.e)}`).join(' → ');
 
 }
-const FRAMING_FIELDS = ['mode', 'x', 'y', 'zoom', 'background', 'blur', 'dim'];
+const FRAMING_FIELDS = ['mode', 'x', 'y', 'zoom', 'background', 'color', 'blur', 'dim'];
 
 function framingSettings() {
+  const background = ED.formatOptions?.[ED.format]?.background;
   return {
-    mode: 'auto', x: 0.5, y: 0.5, zoom: 1, blur: 24, dim: 0.08,
+    mode: 'auto', x: 0.5, y: 0.5, zoom: 1, blur: 24, dim: 0.08, color: '#000000',
     ...(ED.formatOptions?.[ED.format] || {}),
-    background: ED.formatOptions?.[ED.format]?.background || (ED.format === 'blurbg916' ? 'blur' : 'black'),
+    background: background === 'black' ? 'solid' : background || (ED.format === 'blurbg916' ? 'blur' : 'solid'),
   };
 }
 
@@ -1323,7 +1324,7 @@ function showFraming() {
   const fit = blurPreset || options.mode === 'fit' || (ED.format === 'landscape' && options.mode === 'auto');
   const fill = !blurPreset && options.mode === 'fill';
   const visible = { mode: !blurPreset, x: fill, y: fill || fit, zoom: fill,
-    background: fit, blur: fit && options.background === 'blur', dim: fit && options.background === 'blur' };
+    background: fit, color: fit && options.background === 'solid', blur: fit && options.background === 'blur', dim: fit && options.background === 'blur' };
   $('ed-framing').classList.toggle('hidden', ED.format === 'gaming916');
   for (const key of FRAMING_FIELDS) {
     $(`ed-framing-${key}`).value = options[key];
