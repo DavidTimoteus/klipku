@@ -285,6 +285,8 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
     segs = clip_segments(clip, source_dur)
     multi = len(segs) >= 2
     graph, cap_pos = video_graph(fmt, src_w, src_h, W, H, clip.get("gaming_split", 0.40), analysis, gaming_crop=gc)
+    # FFmpeg autorotates each input. Materialize square pixels before any pixel-based crop.
+    graph = graph.replace("[0:v]", f"[0:v]scale={src_w}:{src_h},setsar=1,", 1)
     start, end = float(clip["start_s"]), float(clip["end_s"])
     dur = sum(max(0.0, e - s) for s, e in segs)
 

@@ -297,10 +297,10 @@ def _run_pipeline(sid, opts, job: Job):
     emit(sid, "clips")
 
     # 4. render
-    _run_render(sid, None, job)
+    _run_render(sid, None, job, info)
 
 
-def _run_render(sid, clip_ids, job: Job):
+def _run_render(sid, clip_ids, job: Job, info=None):
     s = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
     tr = db.one("SELECT words FROM transcripts WHERE session_id=?", (sid,))
     if not tr:
@@ -313,6 +313,14 @@ def _run_render(sid, clip_ids, job: Job):
     src = Path(s["source_path"])
     if not src.exists():
         raise RuntimeError(f"Video sumber sudah tidak ada: {src}")
+    # Older sessions stored coded dimensions. Rebuild tracks made from stretched frames.
+    info = info or probe(src)
+    if (s["width"], s["height"]) != (info["width"], info["height"]):
+        with db.conn() as conn:
+            conn.execute("DELETE FROM crop_tracks WHERE clip_id IN (SELECT id FROM clips WHERE session_id=?)", (sid,))
+            conn.execute("UPDATE sessions SET width=?, height=?, updated_at=? WHERE id=?",
+                         (info["width"], info["height"], db.now(), sid))
+        s.update(width=info["width"], height=info["height"])
     work = work_dir(sid, s["output_dir"])
     work.mkdir(parents=True, exist_ok=True)
     res = result_dir(s)
