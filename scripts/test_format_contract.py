@@ -2,6 +2,8 @@
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
@@ -9,7 +11,8 @@ from fastapi.testclient import TestClient
 
 import config
 import server
-from render import format_layout, video_graph
+from proc import Job
+from render import format_layout, render_clip, render_preview, video_graph
 
 
 class FormatContractTest(unittest.TestCase):
@@ -59,6 +62,37 @@ class FormatContractTest(unittest.TestCase):
         after = format_layout("face916", 640, 360, 720, 1280, analysis=analysis, framing=opts)
         self.assertNotEqual(before[0]["boxes"], after[0]["boxes"])
         self.assertEqual(before[1], after[1])
+
+    @unittest.skipUnless(config.FFMPEG.exists(), "FFmpeg engine required")
+    def test_render_frame_matches_export_after_hook_cut(self):
+        import cv2
+
+        ffmpeg = config.FFMPEG
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            src = work / "source.mp4"
+            subprocess.run([
+                ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=10:duration=4",
+                "-f", "lavfi", "-i", "sine=duration=4", "-c:v", "libx264", "-c:a", "aac", src,
+            ], check=True)
+            for fmt in ("face916", "gaming916", "blurbg916", "square", "landscape"):
+                with self.subTest(format=fmt):
+                    clip = dict(id="test", format=fmt, resolution="720p", start_s=0, end_s=4,
+                                segments='[{"s":0,"e":1},{"s":1.5,"e":2.5}]', hook_clip_on=True, peak_s=3,
+                                subtitle_on=True, title_overlay=True, hook_title="Klipku")
+                    words = [{"s": 0.1, "e": 0.9, "t": "Caption"}]
+                    timestamp = 1.4  # sesudah potongan hook 3–4 detik
+                    wm = {"mode": "text", "text": "Klipku", "position": "br"}
+                    out = work / "export.mp4"
+                    render_clip(src, 640, 360, clip, words, out, work, Job(), watermark=wm, source_dur=4)
+                    data = render_preview(src, 640, 360, clip, words, timestamp, work, Job(), None, None, wm, 4)
+                    actual = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                    sample = subprocess.check_output([ffmpeg, "-v", "error", "-ss", str(timestamp), "-i", out,
+                                                      "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"])
+                    expected = np.frombuffer(sample, np.uint8).reshape(actual.shape)
+                    delta = np.abs(actual.astype(np.int16) - expected)
+                    self.assertLess(delta.mean(), 8)
+                    (work / "preview.jpg").unlink()
 
     def test_api_rejects_invalid_geometry_before_writing(self):
         client = TestClient(server.app)
