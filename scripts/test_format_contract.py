@@ -114,7 +114,7 @@ class FormatContractTest(unittest.TestCase):
         read = server.pipeline.read_tracking_cache
         self.assertIsNone(read('{"facecam":null}', "gaming916", timeline))
         self.assertEqual(read('{"facecam":null}', "gaming916", timeline[:1]), {"facecam": None})
-        cached = '{"facecams":[{"facecam":null},{"facecam":null}]}'
+        cached = '{"facecams":[{"s":0,"e":1,"facecam":null},{"s":1,"e":2,"facecam":null}]}'
         self.assertEqual(len(read(cached, "gaming916", timeline)["facecams"]), 2)
 
     def test_api_rejects_invalid_geometry_before_writing(self):

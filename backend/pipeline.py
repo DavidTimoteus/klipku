@@ -362,7 +362,10 @@ def _run_render(sid, clip_ids, job: Job, info=None):
         label = f"Klip {i + 1} dari {n}"
         manual_gaming = c["format"] == "gaming916" and json.loads(c.get("gaming_crop") or "{}").get("mode") == "manual"
         use_track = bool(c["face_tracking"]) and c["format"] in TRACKED and not manual_gaming
-        needs_track = use_track and not db.one("SELECT 1 FROM crop_tracks WHERE clip_id=?", (c["id"],))
+        track_row = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (c["id"],)) if use_track else None
+        needs_track = use_track and read_tracking_cache(
+            track_row["path"] if track_row else None, c["format"], clip_segments(c, s.get("duration_s"))
+        ) is None
         split = 0.35 if needs_track else 0.0
 
         def track_prog(frac, i=i, n=n, label=label, split=split):
@@ -428,10 +431,17 @@ def watermark_settings():
 def read_tracking_cache(raw, fmt, segments):
     if not raw:
         return None
-    analysis = json.loads(raw)
+    try:
+        analysis = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(analysis, dict):
+        return None
     if fmt == "gaming916" and len(segments) > 1:
         cameras = analysis.get("facecams")
-        if not isinstance(cameras, list) or len(cameras) != len(segments):
+        if (not isinstance(cameras, list) or len(cameras) != len(segments)
+                or any(not isinstance(camera, dict) or not {"s", "e", "facecam"} <= camera.keys()
+                       for camera in cameras)):
             return None
     return analysis
 
