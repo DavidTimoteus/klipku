@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from config import DENO, FFMPEG, FFPROBE, YUNET, DEFAULT_OUTPUT as OUTPUT
+from config import DENO, FFMPEG, FFPROBE, WEB, YUNET, DEFAULT_OUTPUT as OUTPUT
 from server_util import first_line, run
 
 ASS_TEMPLATE = """[Script Info]
@@ -96,13 +96,21 @@ def selftest():
 
     # 6. keyring (Credential Manager di Windows / Keychain di macOS) tulis-baca-hapus
     try:
-        import keyring
+        if WEB:
+            import keys
 
-        keyring.set_password("Klipku-selftest", "probe", "ok")
-        val = keyring.get_password("Klipku-selftest", "probe")
-        keyring.delete_password("Klipku-selftest", "probe")
-        results.append({"test": "keyring (Keychain / Credential Manager)", "ok": val == "ok",
-                        "detail": type(keyring.get_keyring()).__name__})
+            keys.set_("selftest", "ok")
+            val = keys.get("selftest")
+            keys.set_("selftest", "")
+            results.append({"test": "API key web (memori)", "ok": val == "ok", "detail": "Tulis, baca, hapus"})
+        else:
+            import keyring
+
+            keyring.set_password("Klipku-selftest", "probe", "ok")
+            val = keyring.get_password("Klipku-selftest", "probe")
+            keyring.delete_password("Klipku-selftest", "probe")
+            results.append({"test": "keyring (Keychain / Credential Manager)", "ok": val == "ok",
+                            "detail": type(keyring.get_keyring()).__name__})
     except Exception as e:  # noqa: BLE001
         # CI macOS berjalan tanpa sesi Keychain interaktif: tidak bisa menguji keyring.
         skipped = sys.platform == "darwin" and not sys.stdin.isatty()

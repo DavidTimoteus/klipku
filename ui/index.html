@@ -171,7 +171,7 @@
         <p class="hint" id="s-meta"></p>
       </div>
       <div class="row">
-        <button class="ghost" id="s-folder">Buka folder hasil</button>
+        <button class="ghost desktop-only" id="s-folder">Buka folder hasil</button>
         <button class="ghost" id="s-render">Render ulang semua</button>
       </div>
     </div>
@@ -410,7 +410,8 @@
         </div>
       </div>
       <h3>API key</h3>
-      <p class="hint">Disimpan aman di Keychain / Credential Manager sistem, tidak di file. Key Groq juga dipakai untuk transkrip online.</p>
+      <p class="hint desktop-only">Disimpan aman di Keychain / Credential Manager sistem, tidak di file. Key Groq juga dipakai untuk transkrip online.</p>
+      <p class="hint hidden" id="web-keys-note">Key yang dimasukkan di sini berlaku sampai container dimulai ulang. Key Groq juga dipakai untuk transkrip online.</p>
       <div id="keys"></div>
     </div>
     <div class="panel">
@@ -472,11 +473,11 @@
     </div>
     <div class="panel">
       <h2>Folder hasil</h2>
-      <div class="row"><code id="outdir"></code><button class="ghost sm" id="pick-out">Ganti folder</button></div>
+      <div class="row"><code id="outdir"></code><button class="ghost sm desktop-only" id="pick-out">Ganti folder</button></div>
     </div>
     <div class="panel" id="panel-engine">
       <h2>Mesin aplikasi</h2>
-      <div class="row between">
+      <div class="row between desktop-only">
         <div class="min0">
           <b>Versi Klipku</b> <span id="app-ver-status" class="hint">Memuat versi…</span>
           <p class="hint">Unduh &amp; pasang pembaruan Klipku langsung dari dalam aplikasi (terverifikasi SHA256).</p>
@@ -497,7 +498,7 @@
         </div>
         <span class="meter big"><span id="app-up-bar"></span></span>
       </div>
-      <div class="row between sep">
+      <div class="row between sep desktop-only">
         <div><b>yt-dlp</b> <span id="yt-ver" class="hint">Mengecek versi…</span><p class="hint">Kalau download YouTube mulai gagal, update dulu lalu buka ulang app.</p></div>
         <button class="ghost sm" id="yt-update">Update yt-dlp</button>
       </div>

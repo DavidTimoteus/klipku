@@ -1,6 +1,17 @@
 // Klipku UI (tanpa framework).
 const $ = (id) => document.getElementById(id);
-const K = window.klipku;
+const isWeb = !window.klipku;
+const K = window.klipku || {
+  backendInfo: async () => {
+    const res = await fetch('/web-info');
+    if (!res.ok) throw new Error('Mesin web gagal dihubungi.');
+    return res.json();
+  },
+  openExternal: (url) => window.open(url, '_blank', 'noopener,noreferrer'),
+  pickVideo: () => pickBrowserFile('.mp4,.mov,.mkv,.webm,.m4v,.avi'),
+  pickImage: () => pickBrowserFile('.png,.jpg,.jpeg,.webp'),
+  pathForFile: (file) => file,
+};
 
 // Konfigurasi Kreator untuk layar awal & tombol "Dukung Kreator".
 const CREATOR = {
@@ -12,6 +23,7 @@ const CREATOR = {
 let B = null; // { url, token }
 let APP_VERSION = '';
 let filePath = null;
+let submitting = false;
 let current = null; // id sesi yang sedang dibuka
 let es = null; // EventSource progres
 let settingsCache = null;
@@ -37,6 +49,26 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 const media = (path) => `${B.url}${path}${path.includes('?') ? '&' : '?'}t=${B.token}`;
+
+function pickBrowserFile(accept) {
+  return new Promise((resolve) => {
+    const input = el('input', { type: 'file', accept });
+    input.onchange = () => resolve(input.files[0]);
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
+
+async function uploadFile(kind, file, options) {
+  const headers = { 'X-Klipku-Token': B.token };
+  if (options) headers['X-Klipku-Session'] = encodeURIComponent(JSON.stringify(options));
+  const res = await fetch(`${B.url}/web-upload/${kind}?filename=${encodeURIComponent(file.name)}`, {
+    method: 'POST', headers, body: file,
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `HTTP ${res.status}`);
+  return result;
+}
 
 let toastTimer;
 function toast(msg, bad = false) {
@@ -116,12 +148,12 @@ document.querySelectorAll('.nav').forEach((n) => n.addEventListener('click', () 
 
 function setFile(p) {
   filePath = p;
-  const name = p ? p.split(/[\\/]/).pop() : '';
+  const name = p ? (isWeb ? p.name : p.split(/[\\/]/).pop()) : '';
   $('drop').classList.toggle('has-file', !!p);
   $('file-chip').classList.toggle('hidden', !p);
   $('source-alt').classList.toggle('hidden', !!p);
   $('file-name').textContent = name;
-  $('file-name').title = p || '';
+  $('file-name').title = isWeb ? name : p || '';
   if (p) $('url').value = '';
   updateRunButton();
 }
@@ -173,7 +205,7 @@ $('compile-mode').addEventListener('change', updateMoreSummary);
 
 function updateRunButton() {
   const hasSource = !!($('url').value.trim() || filePath);
-  $('run').disabled = !hasSource || !ready.ok;
+  $('run').disabled = submitting || !hasSource || !ready.ok;
   $('run').title = !hasSource ? 'Tempel link atau pilih file dulu' : !ready.ok ? 'Lengkapi pengaturan dulu' : '';
 }
 
@@ -201,30 +233,33 @@ async function refreshRunNote() {
 }
 
 $('run').onclick = async () => {
+  if (submitting) return;
   const url = $('url').value.trim();
   if (!url && !filePath) return toast('Tempel link video atau pilih file dulu.', true);
+  submitting = true;
   $('run').disabled = true;
   try {
     const compile = $('compile-mode').checked;
-    const s = await api('/sessions', {
-      method: 'POST',
-      body: {
-        url: url || null,
-        file_path: url ? null : filePath,
-        clip_count: compile ? 1 : Math.max(1, Math.min(10, parseInt($('count').value, 10) || 5)),
-        clip_duration: durChoice.get(),
-        format: fmtChoice.get(),
-        resolution: $('res').value,
-        language: $('lang').value || null,
-        subtitle_on: $('subs').checked,
-        gaming_split: Number($('split').value) / 100,
-        caption_style_id: createStyleId,
-        title_overlay: $('title-ov').checked,
-        hook_clip_on: $('hook-clip').checked,
-        prompt: $('prompt').value.trim() || null,
-        compile_mode: compile,
-      },
-    });
+    const options = {
+      url: url || null,
+      file_path: url || isWeb ? null : filePath,
+      clip_count: compile ? 1 : Math.max(1, Math.min(10, parseInt($('count').value, 10) || 5)),
+      clip_duration: durChoice.get(),
+      format: fmtChoice.get(),
+      resolution: $('res').value,
+      language: $('lang').value || null,
+      subtitle_on: $('subs').checked,
+      gaming_split: Number($('split').value) / 100,
+      caption_style_id: createStyleId,
+      title_overlay: $('title-ov').checked,
+      hook_clip_on: $('hook-clip').checked,
+      prompt: $('prompt').value.trim() || null,
+      compile_mode: compile,
+    };
+    if (isWeb && !url) toast('Mengunggah video…');
+    const s = isWeb && !url
+      ? await uploadFile('video', filePath, options)
+      : await api('/sessions', { method: 'POST', body: options });
     $('url').value = '';
     $('prompt').value = '';
     $('compile-mode').checked = false;
@@ -235,6 +270,7 @@ $('run').onclick = async () => {
   } catch (e) {
     toast(e.message, true);
   } finally {
+    submitting = false;
     updateRunButton();
   }
 };
@@ -397,7 +433,8 @@ function clipCard(c, running) {
     note ? el('div', { class: 'sub' }, note) : null,
     el('div', { class: 'actions' },
       el('button', { class: 'primary sm', disabled: running, onclick: () => openEditor(c.id) }, 'Edit'),
-      c.output_path ? el('button', { class: 'ghost sm', onclick: () => K.showItem(c.output_path) }, 'Tampilkan file') : null,
+      c.output_path && isWeb ? el('a', { class: 'ghost sm', href: media(`/clips/${c.id}/video`), download: c.output_path.split('/').pop() }, 'Unduh MP4') : null,
+      c.output_path && !isWeb ? el('button', { class: 'ghost sm', onclick: () => K.showItem(c.output_path) }, 'Tampilkan file') : null,
       c.status === 'failed' ? el('button', { class: 'ghost sm', disabled: running, onclick: () => rerenderClip(c) }, 'Render ulang') : null));
 }
 
@@ -521,7 +558,7 @@ async function loadSettings() {
   if (APP_VERSION && !$('app-ver-status').dataset.checked) {
     $('app-ver-status').textContent = `Versi ${APP_VERSION}`;
   }
-  loadYtdlp();
+  if (!isWeb) loadYtdlp();
   const prov = $('provider');
   prov.innerHTML = '';
   for (const [k, p] of Object.entries(st.providers)) prov.append(el('option', { value: k, selected: k === st.settings.provider }, p.label));
@@ -1525,7 +1562,8 @@ $('wm-pick').onclick = async () => {
   const p = await K.pickImage();
   if (!p) return;
   try {
-    await api('/settings/watermark-image', { method: 'PUT', body: { path: p } });
+    if (isWeb) await uploadFile('logo', p);
+    else await api('/settings/watermark-image', { method: 'PUT', body: { path: p } });
     const img = $('wm-preview');
     img.src = media('/settings/watermark-image') + `&v=${Date.now()}`;
     img.classList.remove('hidden');
@@ -1833,8 +1871,11 @@ async function checkWelcome() {
 // ---------- start ----------
 
 async function init() {
-  if (!K) return;
-  B = await K.backendInfo();
+  if (isWeb) {
+    document.querySelectorAll('.desktop-only').forEach((node) => node.classList.add('hidden'));
+    $('web-keys-note').classList.remove('hidden');
+  }
+  try { B = await K.backendInfo(); } catch (e) { toast(e.message, true); return; }
   if (!B) { toast('Mesin app gagal start. Tutup lalu buka lagi Klipku.', true); return; }
   for (let i = 0; i < 60; i++) {
     try {
@@ -1846,7 +1887,7 @@ async function init() {
       updateMoreSummary();
       pollActive();
       checkWelcome();
-      setTimeout(() => checkAppUpdate(true), 2500);
+      if (!isWeb) setTimeout(() => checkAppUpdate(true), 2500);
       return;
     } catch { await new Promise((r) => setTimeout(r, 500)); }
   }

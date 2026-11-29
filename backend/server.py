@@ -427,9 +427,17 @@ def render_all(sid: str):
 
 @app.delete("/sessions/{sid}")
 def delete_session(sid: str):
+    if config.WEB:
+        row = db.one("SELECT source_path FROM sessions WHERE id=?", (sid,))
     pipeline.cancel(sid)
     pipeline.cleanup_work(sid)
     db.exec_("DELETE FROM sessions WHERE id=?", (sid,))
+    if config.WEB and row and row["source_path"]:
+        import shutil
+
+        directory = Path(row["source_path"]).resolve().parent
+        if directory.parent == (config.DATA / "uploads").resolve() and directory.name.startswith("upload-"):
+            shutil.rmtree(directory, ignore_errors=True)
     return {"ok": True}
 
 
