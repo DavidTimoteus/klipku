@@ -213,6 +213,13 @@
         <button class="primary" id="ed-render">Simpan &amp; render</button>
       </div>
     </div>
+    <details class="card" id="ed-exports">
+      <summary>Ekspor beberapa format</summary>
+      <fieldset><legend>Format</legend><div id="export-formats"></div></fieldset>
+      <fieldset><legend>Resolusi</legend><div id="export-resolutions"></div></fieldset>
+      <button id="export-submit">Simpan &amp; ekspor pilihan</button>
+      <div id="export-list"></div>
+    </details>
     <div class="editor">
       <div class="ed-left">
         <div class="stage" id="ed-stage">
@@ -592,5 +599,6 @@
 
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 <script src="app.js"></script>
+<script src="exports.js"></script>
 </body>
 </html>

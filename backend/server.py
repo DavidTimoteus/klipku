@@ -12,6 +12,7 @@ import sys
 import threading
 from tempfile import TemporaryDirectory
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Request
@@ -28,11 +29,13 @@ import db  # noqa: E402
 import keys  # noqa: E402
 import pipeline  # noqa: E402
 import styles  # noqa: E402
+from variants import Format, Resolution, router as export_router  # noqa: E402
 from config import DENO, FFMPEG, GITHUB_REPO, PROVIDERS, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
 VERSION = "1.4.3"
 app = FastAPI(title="Klipku backend", version=VERSION)
+app.include_router(export_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["null", "file://"],
@@ -101,8 +104,6 @@ def selftest_route():
 
 # ---------- settings ----------
 
-Resolution = Literal["720p", "1080p", "2k", "4k"]
-Format = Literal["face916", "gaming916", "blurbg916", "square", "landscape"]
 GamingSplit = Annotated[float, Field(ge=0.25, le=0.60, allow_inf_nan=False)]
 
 
@@ -193,10 +194,13 @@ def put_watermark_image(body: PathIn):
     src = Path(body.path)
     if not src.is_file():
         raise HTTPException(400, "File gambar tidak ditemukan")
-    ok, out = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-frames:v", "1",
-                   "-vf", "scale='min(1200,iw)':-2", pipeline.WATERMARK_IMG])
-    if not ok:
-        raise HTTPException(400, f"Gambar tidak bisa dibaca: {out[-200:]}")
+    with TemporaryDirectory(dir=pipeline.WATERMARK_IMG.parent) as directory:
+        logo = Path(directory) / "watermark.png"
+        ok, out = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-frames:v", "1",
+                       "-vf", "scale='min(1200,iw)':-2", logo])
+        if not ok:
+            raise HTTPException(400, f"Gambar tidak bisa dibaca: {out[-200:]}")
+        logo.replace(pipeline.WATERMARK_IMG)
     return {"ok": True}
 
 
@@ -608,10 +612,15 @@ def patch_clip(cid: str, body: ClipPatch):
             raise HTTPException(400, "Durasi klip minimal 3 detik")
         data["start_s"] = s_
         data["end_s"] = e_
-    db.update("clips", cid, data)
-    if any(k in data for k in ("start_s", "end_s", "hook_clip_on", "peak_s", "segments")):
-        db.exec_("DELETE FROM crop_tracks WHERE clip_id=?", (cid,))  # rentang/susunan berubah: analisis ulang
-    return db.one("SELECT * FROM clips WHERE id=?", (cid,))
+    with db.conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+        if not current:
+            raise HTTPException(404, "klip tidak ada")
+        if pipeline.clip_segments(current, max_dur) != pipeline.clip_segments({**current, **data}, max_dur):
+            conn.execute("DELETE FROM crop_tracks WHERE clip_id=?", (cid,))
+        db.update("clips", cid, data, transaction=conn)
+        return db.one("SELECT * FROM clips WHERE id=?", (cid,))
 
 
 class LayoutIn(BaseModel):

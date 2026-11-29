@@ -1226,6 +1226,7 @@ async function openEditor(cid) {
   show('editor');
   const c = ED.clip;
   $('ed-head').textContent = `Edit klip #${c.rank}`;
+  initExports(c);
   ED.format = c.format;
   edFmt.set(c.format);
   edGmode.set(ED.gamingCrop.mode);
@@ -1690,7 +1691,8 @@ async function edSave(render) {
       toast(`Klip #${ED.clip.rank} masuk antrian render.`);
       pollActive();
       openSession(ED.clip.session_id);
-    } else toast('Tersimpan.');
+    } else if (render === false) toast('Tersimpan.');
+    return true;
   } catch (e) { toast(e.message, true); }
 }
 $('ed-save').onclick = () => edSave(false);

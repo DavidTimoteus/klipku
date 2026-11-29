@@ -35,6 +35,7 @@ def init():
     if not exists:
         c.executescript(SCHEMA.read_text(encoding="utf-8"))
     _migrate(c)
+    c.executescript(SCHEMA.with_name("export_schema.sql").read_text(encoding="utf-8"))
     # sesi yang terputus karena app ditutup paksa: tandai error, jangan menggantung
     c.execute(
         "UPDATE sessions SET stage='error', error='App ditutup saat proses berjalan', updated_at=? "
@@ -142,14 +143,15 @@ def exec_(sql, args=()):
     c.commit()
 
 
-def update(table: str, id_: str, fields: dict, key: str = "id"):
+def update(table: str, id_: str, fields: dict, key: str = "id", *, transaction=None):
     if not fields:
         return
     fields = {**fields}
     if table in ("sessions", "clips", "caption_styles"):
         fields["updated_at"] = now()
     cols = ", ".join(f"{k}=?" for k in fields)
-    exec_(f"UPDATE {table} SET {cols} WHERE {key}=?", (*fields.values(), id_))
+    execute = exec_ if transaction is None else transaction.execute
+    execute(f"UPDATE {table} SET {cols} WHERE {key}=?", (*fields.values(), id_))
 
 
 # ---------- settings (key-value JSON) ----------

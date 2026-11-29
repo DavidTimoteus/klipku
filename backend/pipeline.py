@@ -201,6 +201,10 @@ def cancel(session_id):
         job.cancel()
 
 
+def queue_variant(vid, attempt):
+    _q.put(("variant", vid, {"attempt": attempt}))
+
+
 def start_worker():
     threading.Thread(target=_worker, name="klipku-worker", daemon=True).start()
 
@@ -210,6 +214,15 @@ def start_worker():
 def _worker():
     while True:
         kind, sid, opts = _q.get()
+        if kind == "variant":
+            import variants
+            try:
+                variants.run(sid, opts["attempt"])
+            except Exception:
+                traceback.print_exc()
+            finally:
+                _q.task_done()
+            continue
         job = _jobs.get(sid) or Job()
         try:
             if kind == "pipeline":
@@ -410,12 +423,33 @@ def watermark_settings():
 
 def _analysis(sid, s, c, src, job, on_progress=None):
     """Ambil analisis wajah dari cache, atau hitung (status klip: tracking)."""
-    row = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (c["id"],))
-    if row:
-        return json.loads(row["path"])
+    timeline = clip_segments(c, s.get("duration_s"))
+    with db.conn() as conn:
+        conn.execute("BEGIN")
+        current = db.one("SELECT * FROM clips WHERE id=?", (c["id"],))
+        row = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (c["id"],))
+        if row and current and clip_segments(current, s.get("duration_s")) == timeline:
+            return json.loads(row["path"])
     db.update("clips", c["id"], {"status": "tracking"})
     emit(sid, "clip", id=c["id"], status="tracking")
     t0 = time.time()
+    a = compute_analysis(sid, s, c, src, job, on_progress)
+    if a is None:
+        return None
+    with db.conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = db.one("SELECT * FROM clips WHERE id=?", (c["id"],))
+        if current and clip_segments(current, s.get("duration_s")) == timeline:
+            conn.execute(
+                "INSERT OR REPLACE INTO crop_tracks(clip_id, mode, path, shots, created_at) VALUES(?,?,?,?,?)",
+                (c["id"], "auto", json.dumps(a), json.dumps([sh["s"] for sh in a["shots"]]), db.now()))
+    n2 = sum(1 for sh in a["shots"] if len(sh["tracks"]) >= 2)
+    log_line(sid, f"Klip {c['rank']}: {len(a['shots'])} shot, {n2} shot 2 orang, "
+                  f"facecam {'ketemu' if a.get('facecam') else 'tidak ketemu'} ({time.time() - t0:.0f} dtk)")
+    return a
+
+
+def compute_analysis(sid, s, c, src, job, on_progress=None):
     segs = clip_segments(c, s.get("duration_s"))
     try:
         if len(segs) == 1:
@@ -444,11 +478,6 @@ def _analysis(sid, s, c, src, job, on_progress=None):
     except Exception as e:  # noqa: BLE001  tracking gagal: render tetap jalan dengan crop tengah
         log_line(sid, f"Klip {c['rank']}: deteksi wajah gagal ({e}), pakai crop tengah.")
         return None
-    db.exec_("INSERT OR REPLACE INTO crop_tracks(clip_id, mode, path, shots, created_at) VALUES(?,?,?,?,?)",
-             (c["id"], "auto", json.dumps(a), json.dumps([sh["s"] for sh in a["shots"]]), db.now()))
-    n2 = sum(1 for sh in a["shots"] if len(sh["tracks"]) >= 2)
-    log_line(sid, f"Klip {c['rank']}: {len(a['shots'])} shot, {n2} shot 2 orang, "
-                  f"facecam {'ketemu' if a.get('facecam') else 'tidak ketemu'} ({time.time() - t0:.0f} dtk)")
     return a
 
 

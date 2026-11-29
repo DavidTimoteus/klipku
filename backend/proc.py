@@ -37,8 +37,8 @@ class Job:
         on_progress(frac 0..1): untuk ffmpeg, tambahkan "-progress pipe:1 -nostats" di args;
         baris out_time_us dibaca selama proses berjalan.
         """
-        self.check()
         with self._lock:
+            self.check()
             self._proc = subprocess.Popen(
                 [str(a) for a in args],
                 stdout=subprocess.PIPE,
