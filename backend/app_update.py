@@ -221,20 +221,31 @@ def _download_worker(info: dict, current_version: str):
             _state["state"] = "verifying"
             _state["pct"] = 99.5
 
+        # Fail closed: checksum MUST be fetched and verified before accepting
         sum_urls = list(info.get("checksum_urls") or [])
         if info.get("checksum_url") and info["checksum_url"] not in sum_urls:
             sum_urls.insert(0, info["checksum_url"])
+        if not sum_urls:
+            raise RuntimeError("Tidak ada file checksum di rilis ini, unduhan dibatalkan demi keamanan.")
         expected = None
+        fetch_error = None
         for url in sum_urls:
             try:
                 cs = httpx.get(url, headers=headers, follow_redirects=True, timeout=20)
                 cs.raise_for_status()
                 expected = _parse_checksum(cs.text, info["asset_name"])
-            except Exception:  # noqa: BLE001 - coba file checksum berikutnya
+            except Exception as exc:  # noqa: BLE001 - coba file checksum berikutnya
+                fetch_error = exc
                 continue
             if expected:
                 break
-        if expected and sha.hexdigest().lower() != expected:
+        if not expected:
+            detail = f" ({fetch_error})" if fetch_error else ""
+            raise RuntimeError(
+                f"Checksum untuk {info['asset_name']} tidak ditemukan atau gagal diunduh{detail}, "
+                "unduhan dibatalkan demi keamanan."
+            )
+        if sha.hexdigest().lower() != expected:
             raise RuntimeError("Checksum SHA256 installer tidak cocok, unduhan dibatalkan.")
 
         os.replace(tmp, dest)

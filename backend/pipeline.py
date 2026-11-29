@@ -182,6 +182,14 @@ def retry(session_id):
 
 
 def render_again(session_id, clip_ids=None):
+    # Guard: refuse to enqueue a rerender if the session already has an active
+    # pipeline or render job running — replacing its Job would orphan the
+    # running work and lose the ability to cancel it.
+    existing = _jobs.get(session_id)
+    if existing and not existing.cancelled.is_set():
+        s = db.one("SELECT stage FROM sessions WHERE id=?", (session_id,))
+        if s and s["stage"] in ("queued", "fetch", "transcribe", "detect", "render"):
+            raise RuntimeError("Sesi ini masih dalam proses, tunggu selesai atau batalkan dulu.")
     _jobs[session_id] = Job()
     _q.put(("render", session_id, {"clip_ids": clip_ids}))
 
@@ -370,9 +378,19 @@ def _run_render(sid, clip_ids, job: Job, info=None):
             emit(sid, "clip", id=c["id"], status="failed", error=str(e)[-300:])
             log_line(sid, f"Klip {c['rank']} gagal: {e}")
     progress(sid, "render", 100, f"{len(clips)} klip selesai", force=True)
-    db.update("sessions", sid, {"stage": "done", "error": f"{failed} klip gagal" if failed else None})
-    emit(sid, "stage", stage="done", failed=failed)
-    log_line(sid, "Selesai.")
+    # Aggregate failures: if ALL clips failed, the session is an error, not done
+    if failed and failed >= len(clips):
+        db.update("sessions", sid, {"stage": "error", "error": f"Semua {failed} klip gagal dirender"})
+        emit(sid, "stage", stage="error", error=f"Semua {failed} klip gagal dirender")
+        log_line(sid, f"ERROR: semua {failed} klip gagal.")
+    elif failed:
+        db.update("sessions", sid, {"stage": "done", "error": f"{failed} dari {len(clips)} klip gagal"})
+        emit(sid, "stage", stage="done", failed=failed)
+        log_line(sid, f"Selesai dengan {failed} dari {len(clips)} klip gagal.")
+    else:
+        db.update("sessions", sid, {"stage": "done", "error": None})
+        emit(sid, "stage", stage="done", failed=0)
+        log_line(sid, "Selesai.")
 
 
 TRACKED = {"face916", "square", "gaming916"}
