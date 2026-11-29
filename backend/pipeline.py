@@ -425,6 +425,17 @@ def watermark_settings():
     return wm
 
 
+def read_tracking_cache(raw, fmt, segments):
+    if not raw:
+        return None
+    analysis = json.loads(raw)
+    if fmt == "gaming916" and len(segments) > 1:
+        cameras = analysis.get("facecams")
+        if not isinstance(cameras, list) or len(cameras) != len(segments):
+            return None
+    return analysis
+
+
 def _analysis(sid, s, c, src, job, on_progress=None):
     """Ambil analisis wajah dari cache, atau hitung (status klip: tracking)."""
     timeline = clip_segments(c, s.get("duration_s"))
@@ -433,7 +444,9 @@ def _analysis(sid, s, c, src, job, on_progress=None):
         current = db.one("SELECT * FROM clips WHERE id=?", (c["id"],))
         row = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (c["id"],))
         if row and current and clip_segments(current, s.get("duration_s")) == timeline:
-            return json.loads(row["path"])
+            cached = read_tracking_cache(row["path"], c["format"], timeline)
+            if cached is not None:
+                return cached
     db.update("clips", c["id"], {"status": "tracking"})
     emit(sid, "clip", id=c["id"], status="tracking")
     t0 = time.time()

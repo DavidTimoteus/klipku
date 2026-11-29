@@ -94,6 +94,29 @@ class FormatContractTest(unittest.TestCase):
                     self.assertLess(delta.mean(), 8)
                     (work / "preview.jpg").unlink()
 
+    def test_solid_background_color_matches_rendered_padding(self):
+        ffmpeg = config.FFMPEG if config.FFMPEG.exists() else shutil.which("ffmpeg")
+        framing = {"mode": "fit", "background": "solid", "color": "#ff0000"}
+        for fmt, w, h in [("blurbg916", 360, 640), ("square", 360, 360), ("landscape", 640, 360)]:
+            sw, sh = (360, 640) if fmt == "landscape" else (640, 360)
+            self.assertEqual(format_layout(fmt, sw, sh, w, h, framing=framing)[0]["color"], "#ff0000")
+            graph, _ = video_graph(fmt, sw, sh, w, h, framing=framing)
+            pixels = subprocess.check_output([
+                ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"color=black:s={sw}x{sh}",
+                "-filter_complex", graph, "-map", "[base]", "-frames:v", "1", "-f", "rawvideo",
+                "-pix_fmt", "rgb24", "-",
+            ])
+            self.assertGreater(pixels[0], 240)
+            self.assertLess(max(pixels[1:3]), 15)
+
+    def test_legacy_gaming_cache_requires_per_segment_cameras(self):
+        timeline = [(0, 1), (2, 3)]
+        read = server.pipeline.read_tracking_cache
+        self.assertIsNone(read('{"facecam":null}', "gaming916", timeline))
+        self.assertEqual(read('{"facecam":null}', "gaming916", timeline[:1]), {"facecam": None})
+        cached = '{"facecams":[{"facecam":null},{"facecam":null}]}'
+        self.assertEqual(len(read(cached, "gaming916", timeline)["facecams"]), 2)
+
     def test_api_rejects_invalid_geometry_before_writing(self):
         client = TestClient(server.app)
         for path, method in [("/sessions", "post"), ("/clips/test", "patch"),

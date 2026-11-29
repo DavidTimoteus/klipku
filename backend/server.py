@@ -664,7 +664,7 @@ def clip_layout(cid: str, body: LayoutIn):
                and not (body.format == "gaming916" and body.gaming_crop.get("mode") == "manual"))
     analysis = None
     if tracked and row["analysis"] and clip_segments(draft, row["duration_s"]) == clip_segments(row, row["duration_s"]):
-        analysis = json.loads(row["analysis"])
+        analysis = pipeline.read_tracking_cache(row["analysis"], body.format, clip_segments(draft, row["duration_s"]))
     W, H = out_size(body.format, row["resolution"])
     return {"width": W, "height": H, "source_width": sw, "source_height": sh,
             "provisional": tracked and analysis is None,
@@ -752,8 +752,8 @@ def clip_preview(cid: str, body: PreviewIn):
         if (tracked and row["analysis"] and
                 (info["width"], info["height"]) == (row["width"], row["height"]) and
                 segs == clip_segments(row, duration)):
-            analysis = json.loads(row["analysis"])
-        elif tracked:
+            analysis = pipeline.read_tracking_cache(row["analysis"], draft["format"], segs)
+        if tracked and analysis is None:
             analysis = _preview_analysis(src, info, segs)
         with TemporaryDirectory(prefix="klipku-preview-") as tmp:
             image = render_preview(src, info["width"], info["height"], draft, json.loads(row["words"] or "[]"),

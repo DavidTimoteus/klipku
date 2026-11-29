@@ -14,7 +14,7 @@ import subprocess
 
 import numpy as np
 
-from config import FFMPEG, NO_WINDOW, YUNET
+from config import FFMPEG, YUNET
 
 FPS = 8
 AW = 640                  # lebar frame analisis
@@ -32,8 +32,7 @@ def _frames(src, start, dur, src_w, src_h, job, fps=FPS):
     ah = max(2, int(round(AW * src_h / src_w / 2)) * 2)
     args = [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
             "-i", str(src), "-an", "-vf", (f"fps={fps}," if fps else "") + f"scale={AW}:{ah},setsar=1", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
-    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                         creationflags=NO_WINDOW)
+    p = job.spawn(args, stderr=subprocess.DEVNULL)
     size = AW * ah * 3
     i = 0
     try:

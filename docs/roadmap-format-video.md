@@ -7,9 +7,9 @@ Estimasi di bawah menggunakan hari kerja efektif untuk satu engineer yang menang
 ## Status implementasi di branch petrel
 
 - **M0.** Geometri sumber dinormalisasi untuk rotasi dan sample aspect ratio. Blur BG memakai Fit pada kedua dimensi. API memvalidasi format, resolusi, split Gaming, dan koordinat crop. Smoke test memeriksa dimensi, SAR, dan audio pada kelima preset.
-- **M1.** Preview editor menggunakan rencana framing dari backend. Playhead dan subtitle memakai susunan segmen ekspor, termasuk hook. Tombol **Cek hasil render** menghasilkan frame FFmpeg dengan caption dan watermark. Preview menandai framing sementara saat cache analisis untuk potongan tersebut belum tersedia.
-- **M2.** Face 9:16 punya Fit, crop manual, serta koreksi dan reset pada shot yang sudah dianalisis. Gaming punya Gameplay Utuh, pilihan urutan panel, fallback Gameplay Saja, dan analisis facecam per segmen pada kompilasi yang baru dianalisis.
-- **M3.** Blur BG, Square, dan Landscape menyimpan pilihan framing per format. Kontrol mencakup Fit, Fill, posisi, zoom, latar hitam atau blur, dan pengaturan blur sesuai preset.
+- **M1.** Preview editor menggunakan rencana framing dari backend. Playhead dan subtitle memakai susunan segmen ekspor, termasuk hook. Tombol **Cek hasil render** menghasilkan frame FFmpeg dengan caption dan watermark. Cek hasil render menganalisis draft yang belum punya cache hingga 120 detik atau 12 segmen, dengan batas waktu 12 detik untuk analisis. Editor menandai framing sementara bila analisis tidak menghasilkan data.
+- **M2.** Face 9:16 punya Fit, crop manual, serta koreksi dan reset pada shot yang sudah dianalisis. Gaming punya Gameplay Utuh, pilihan urutan panel, fallback Gameplay Saja, dan analisis facecam per segmen. Render dan ekspor varian menghitung ulang cache Gaming kompilasi lama yang belum punya data per segmen.
+- **M3.** Blur BG, Square, dan Landscape menyimpan pilihan framing per format. Kontrol mencakup Fit, Fill, posisi, zoom, warna latar solid atau blur, dan pengaturan blur sesuai preset.
 - **M4.** Editor mengantrekan beberapa pasangan format dan resolusi dari satu revisi klip. Tiap varian punya progres, pembatalan, retry, dan unduhan. Output dari varian lain tetap tersedia saat sebuah varian gagal atau dibatalkan.
 - **Stabilitas.** Updater memerlukan checksum yang terverifikasi. Antrean menolak render atau retry ganda saat job sesi masih aktif. Status sesi merangkum kegagalan dari semua klip.
 

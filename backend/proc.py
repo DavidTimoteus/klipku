@@ -31,23 +31,22 @@ class Job:
             if self._proc and self._proc.poll() is None:
                 self._proc.kill()
 
-    def run(self, args, timeout=None, cwd=None, on_progress=None, total_s=None) -> str:
-        """Jalankan, kembalikan output. Raise RuntimeError kalau gagal.
-
-        on_progress(frac 0..1): untuk ffmpeg, tambahkan "-progress pipe:1 -nostats" di args;
-        baris out_time_us dibaca selama proses berjalan.
-        """
+    def spawn(self, args, *, cwd=None, stderr=subprocess.STDOUT):
         with self._lock:
             self.check()
             self._proc = subprocess.Popen(
                 [str(a) for a in args],
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=stderr,
                 stdin=subprocess.DEVNULL,
                 cwd=cwd,
                 creationflags=NO_WINDOW,
             )
-        p = self._proc
+            return self._proc
+
+    def run(self, args, timeout=None, cwd=None, on_progress=None, total_s=None) -> str:
+        """Jalankan dan baca progres FFmpeg dari out_time_us bila tersedia."""
+        p = self.spawn(args, cwd=cwd)
         progress_mode = "-progress" in [str(a) for a in args]
         tail = []
         deadline = time.time() + timeout if timeout else None

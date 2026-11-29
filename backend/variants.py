@@ -167,18 +167,22 @@ def run(vid, attempt):
             analysis = None
             manual = clip["format"] == "gaming916" and json.loads(clip["gaming_crop"]).get("mode") == "manual"
             if clip["face_tracking"] and clip["format"] in pipeline.TRACKED and not manual:
+                segments = pipeline.clip_segments(clip, session["duration_s"])
                 key = json.dumps([str(src), snap["source_signature"], info["width"], info["height"],
-                                  session["fps"], pipeline.clip_segments(clip, session["duration_s"])])
-                cached = row["analysis"] if same_geometry and row["analysis_key"] is None else None
-                if cached is None:
+                                  session["fps"], segments])
+                raw = row["analysis"] if same_geometry and row["analysis_key"] in (None, key) else None
+                analysis = pipeline.read_tracking_cache(raw, clip["format"], segments)
+                if analysis is None:
                     previous = db.one(
-                        "SELECT analysis FROM export_revisions WHERE clip_id=? AND analysis_key=?",
-                        (clip["id"], key),
+                        "SELECT analysis FROM export_revisions WHERE clip_id=? AND analysis_key=? "
+                        "AND id<>? ORDER BY rowid DESC",
+                        (clip["id"], key, row["revision"]),
                     )
-                    cached = previous["analysis"] if previous else None
-                analysis = json.loads(cached) if cached else pipeline.compute_analysis(
-                    session["id"], session, clip, src, job)
-                if analysis is not None and row["analysis_key"] != key:
+                    analysis = pipeline.read_tracking_cache(previous["analysis"] if previous else None,
+                                                            clip["format"], segments)
+                if analysis is None:
+                    analysis = pipeline.compute_analysis(session["id"], session, clip, src, job)
+                if analysis is not None:
                     db.exec_("UPDATE export_revisions SET analysis=?,analysis_key=? WHERE id=?",
                              (json.dumps(analysis), key, row["revision"]))
             render_clip(src, session["width"], session["height"], clip, snap["words"], work / name, work, job,
