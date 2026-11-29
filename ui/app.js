@@ -757,11 +757,82 @@ function gcRenderBoxes() {
   }
 }
 
+let layoutRequest = 0;
+let layoutTimer;
+let currentLayout;
+
+function refreshLayout() {
+  const revision = ++layoutRequest;
+  clearTimeout(layoutTimer);
+  currentLayout = null;
+  if (!ED.clip || gcIsManual()) return;
+  const cid = ED.clip.id;
+  const body = {
+    format: ED.format, face_tracking: $('ed-face').checked, gaming_split: gcSplit(),
+    start_s: ED.start_s, end_s: ED.end_s, segments: ED.segments,
+    hook_clip_on: $('ed-hook-clip').checked, peak_s: Number($('ed-peak').value),
+  };
+  $('ed-stage-hint').textContent = 'Memuat framing…';
+  layoutTimer = setTimeout(async () => {
+    try {
+      const layout = await api(`/clips/${cid}/layout`, { method: 'POST', body });
+      if (revision !== layoutRequest) return;
+      currentLayout = layout;
+      $('ed-stage-hint').textContent = layout.provisional
+        ? 'Framing sementara. Render akan menganalisis wajah untuk potongan ini.'
+        : 'Preview mengikuti susunan panel dan area crop ekspor.';
+      drawOverlay();
+    } catch (err) {
+      if (revision === layoutRequest) $('ed-stage-hint').textContent = `Framing belum tersedia. ${err.message}`;
+    }
+  }, 80);
+}
+
+function currentShot() {
+  if (!currentLayout) return null;
+  const t = edRel();
+  return currentLayout.shots.find((s) => s.e > t) || currentLayout.shots.at(-1);
+}
+
+function drawLayoutFrame(canvas, video) {
+  const layout = currentLayout;
+  const shot = currentShot();
+  if (!shot || video.readyState < 2) return;
+  const stage = $('ed-stage');
+  const w = Math.max(2, Math.round(stage.clientWidth * devicePixelRatio));
+  const h = Math.max(2, Math.round(stage.clientHeight * devicePixelRatio));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const ctx = canvas.getContext('2d');
+  const vw = video.videoWidth, vh = video.videoHeight;
+  ctx.fillStyle = 'black';
+  ctx.fillRect(0, 0, w, h);
+  if (shot.boxes) {
+    const sx = vw / layout.source_width, sy = vh / layout.source_height;
+    const top = shot.boxes.length === 1 ? h : Math.round(h * (shot.top || layout.height / 2) / layout.height);
+    shot.boxes.forEach(([bw, bh, x, y], i) => {
+      ctx.drawImage(video, x * sx, y * sy, bw * sx, bh * sy, 0, i ? top : 0, w, i ? h - top : top);
+    });
+    return;
+  }
+  if (shot.kind === 'blur') {
+    const fill = Math.max(w / vw, h / vh);
+    ctx.save();
+    ctx.filter = `blur(${Math.max(1, 24 * w / layout.width)}px) brightness(88%)`;
+    ctx.drawImage(video, (w - vw * fill) / 2, (h - vh * fill) / 2, vw * fill, vh * fill);
+    ctx.restore();
+  }
+  const fit = Math.min(w / vw, h / vh);
+  ctx.drawImage(video, (w - vw * fit) / 2, (h - vh * fit) / 2, vw * fit, vh * fit);
+}
+
 function gcDrawCanvases() {
   const manual = gcIsManual();
   const prev = $('ed-gaming-preview');
-  prev.classList.toggle('hidden', !manual);
-  if (!manual) return;
+  prev.classList.toggle('hidden', !manual && !currentLayout);
+  if (!manual) {
+    if (currentLayout) drawLayoutFrame(prev, $('ed-video'));
+    return;
+  }
   gcEnsureBoxes();
   const v = $('ed-video');
   const hasVideo = v && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0;
@@ -1048,6 +1119,7 @@ function edOnRangeUpdated() {
     ED.end_s = Math.max(...ED.segments.map((x) => x.e));
   }
   edRenderDurUi();
+  refreshLayout();
   edRefreshWords();
   drawOverlay();
 }
@@ -1203,11 +1275,15 @@ function edFormatUi() {
     ? 'Preview langsung sesuai area Facecam (atas) dan Gameplay (bawah) yang kamu pilih.'
     : 'Preview memakai video sumber dengan crop tengah. Posisi wajah dan layout 2 orang terlihat di hasil render.';
   edStageShape();
+  refreshLayout();
   edHookUi();
   if (manual) gcRenderBoxes();
   drawOverlay();
 }
 $('ed-split').addEventListener('input', edFormatUi);
+$('ed-face').addEventListener('change', edFormatUi);
+$('ed-hook-clip').addEventListener('change', refreshLayout);
+$('ed-peak').addEventListener('input', refreshLayout);
 $('ed-hook-clip').addEventListener('change', edHookUi);
 $('ed-peak').addEventListener('input', () => {
   edHookUi();
@@ -1229,6 +1305,7 @@ function drawOverlay() {
   const cap = $('ed-ov-cap');
   cap.innerHTML = '';
   let y = st.position_y;
+  if (currentShot()?.kind === 'dual') y = 0.5;
   if (ED.format === 'gaming916') y = Number($('ed-split').value) / 100;
   cap.style.top = `${y * 100}%`;
   if ($('ed-subs').checked) {

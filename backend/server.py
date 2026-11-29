@@ -6,14 +6,16 @@ atau query ?t= untuk <video>/<img> yang tidak bisa kirim header).
 import argparse
 import asyncio
 import json
+import math
 import platform
 import sys
 from pathlib import Path
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import config
 import ytdlp_update
@@ -96,6 +98,11 @@ def selftest_route():
 
 # ---------- settings ----------
 
+Resolution = Literal["720p", "1080p", "2k", "4k"]
+Format = Literal["face916", "gaming916", "blurbg916", "square", "landscape"]
+GamingSplit = Annotated[float, Field(ge=0.25, le=0.60, allow_inf_nan=False)]
+
+
 class WatermarkIn(BaseModel):
     mode: str = "off"
     text: str = ""
@@ -114,7 +121,7 @@ class SettingsIn(BaseModel):
     output_dir: str | None = None
     clip_count: int | None = None
     clip_duration: str | None = None
-    resolution: str | None = None
+    resolution: Resolution | None = None
     welcome_seen: bool | None = None
 
 
@@ -131,6 +138,8 @@ def get_settings():
 @app.put("/settings")
 def put_settings(body: SettingsIn):
     data = body.model_dump(exclude_unset=True)
+    if "resolution" in data and data["resolution"] is None:
+        raise HTTPException(400, "Pilih resolusi video")
     if "provider" in data and data["provider"] not in PROVIDERS:
         raise HTTPException(400, "provider tidak dikenal")
     if "transcribe_mode" in data and data["transcribe_mode"] not in ("online", "offline"):
@@ -301,10 +310,10 @@ class SessionIn(BaseModel):
     model: str | None = None
     clip_count: int | None = None
     clip_duration: str | None = None
-    format: str | None = None
-    resolution: str | None = None
+    format: Format | None = None
+    resolution: Resolution | None = None
     subtitle_on: bool = True
-    gaming_split: float | None = None
+    gaming_split: GamingSplit | None = None
     language: str | None = None
     caption_style_id: str | None = None
     title_overlay: bool = False
@@ -448,6 +457,8 @@ def _clean_rect(v):
         x, y, w, h = (float(n) for n in v)
     except (TypeError, ValueError):
         return None
+    if not all(math.isfinite(n) for n in (x, y, w, h)):
+        raise HTTPException(400, "Koordinat crop harus berupa angka terbatas")
     w = max(0.05, min(1.0, w))
     h = max(0.05, min(1.0, h))
     x = max(0.0, min(1.0 - w, x))
@@ -500,10 +511,10 @@ class ClipPatch(BaseModel):
     segments: list[dict] | None = None
     hook_title: str | None = None
     face_tracking: bool | None = None
-    format: str | None = None
+    format: Format | None = None
     subtitle_on: bool | None = None
-    resolution: str | None = None
-    gaming_split: float | None = None
+    resolution: Resolution | None = None
+    gaming_split: GamingSplit | None = None
     gaming_crop: dict | None = None
     start_s: float | None = None
     end_s: float | None = None
@@ -517,6 +528,8 @@ def patch_clip(cid: str, body: ClipPatch):
     sess = db.one("SELECT duration_s FROM sessions WHERE id=?", (c["session_id"],))
     max_dur = float(sess["duration_s"]) if sess and sess.get("duration_s") else None
     data = body.model_dump(exclude_unset=True)
+    if any(k in data and data[k] is None for k in ("resolution", "gaming_split")):
+        raise HTTPException(400, "Resolusi dan tinggi facecam wajib diisi")
     if "format" in data and data["format"] not in FORMATS:
         raise HTTPException(400, "format tidak dikenal")
     if "subtitle_on" in data:
@@ -568,9 +581,43 @@ def patch_clip(cid: str, body: ClipPatch):
     return db.one("SELECT * FROM clips WHERE id=?", (cid,))
 
 
+class LayoutIn(BaseModel):
+    format: Format
+    face_tracking: bool
+    gaming_split: GamingSplit = 0.40
+    start_s: float
+    end_s: float
+    segments: list[dict] = Field(default_factory=list)
+    hook_clip_on: bool = False
+    peak_s: float | None = None
+
+
+@app.post("/clips/{cid}/layout")
+def clip_layout(cid: str, body: LayoutIn):
+    from render import clip_segments, format_layout, out_size
+
+    row = db.one("SELECT c.*, s.width, s.height, s.duration_s, t.path AS analysis "
+                 "FROM clips c JOIN sessions s ON s.id=c.session_id LEFT JOIN crop_tracks t ON t.clip_id=c.id "
+                 "WHERE c.id=?", (cid,))
+    if not row:
+        raise HTTPException(404, "klip tidak ada")
+    sw, sh = row["width"], row["height"]
+    if not sw or not sh:
+        raise HTTPException(409, "Ukuran video sumber belum tersedia")
+    draft = {**row, **body.model_dump(), "segments": json.dumps(_clean_segments(body.segments, row["duration_s"]))}
+    tracked = body.face_tracking and body.format in pipeline.TRACKED
+    analysis = None
+    if tracked and row["analysis"] and clip_segments(draft, row["duration_s"]) == clip_segments(row, row["duration_s"]):
+        analysis = json.loads(row["analysis"])
+    W, H = out_size(body.format, row["resolution"])
+    return {"width": W, "height": H, "source_width": sw, "source_height": sh,
+            "provisional": tracked and analysis is None,
+            "shots": format_layout(body.format, sw, sh, W, H, body.gaming_split, analysis)}
+
+
 class SessionGamingCropIn(BaseModel):
     gaming_crop: dict
-    gaming_split: float | None = None
+    gaming_split: GamingSplit | None = None
     set_format: bool = True
 
 

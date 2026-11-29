@@ -125,24 +125,17 @@ def _manual_crop_box(rect, ratio, src_w, src_h):
     return tracking._fit(w, h, cx - w / 2, cy - h / 2, src_w, src_h)
 
 
-def video_graph(fmt, src_w, src_h, W, H, gaming_split=0.40, analysis=None, gaming_crop=None):
-    """Kembalikan (filter_complex -> [base], posisi caption [(s, e, y)] atau None)."""
+def format_layout(fmt, src_w, src_h, W, H, gaming_split=0.40, analysis=None, gaming_crop=None):
+    """Koordinat crop (w,h,x,y) dan tinggi panel dalam piksel output untuk editor dan FFmpeg."""
     if fmt in ("face916", "square"):
         if analysis:
             segs = tracking.layout_segments(analysis, W / H, src_w, src_h, allow_dual=(fmt == "face916"))
         else:
             w, h, x, y = center_crop(src_w, src_h, W / H)
             segs = [{"s": 0.0, "e": 0.0, "kind": "single", "boxes": [(w, h, x, y)]}]
-        pos = [(sg["s"], sg["e"], 0.5 if sg["kind"] == "dual" else None) for sg in segs]
-        return segments_graph(segs, W, H), pos
-    if fmt == "landscape":
-        return (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,"
-                f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1[base]"), None
-    if fmt == "blurbg916":
-        return (f"[0:v]split=2[bg][fg];"
-                f"[bg]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=24:2,eq=brightness=-0.08[bgb];"
-                f"[fg]scale={W}:-2:flags=lanczos[fgs];"
-                f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1[base]"), None
+        return segs
+    if fmt in ("landscape", "blurbg916"):
+        return [{"s": 0.0, "e": 0.0, "kind": "blur" if fmt == "blurbg916" else "fit"}]
     if fmt == "gaming916":
         top_h = even(H * gaming_split)
         bot_h = H - top_h
@@ -166,12 +159,28 @@ def video_graph(fmt, src_w, src_h, W, H, gaming_split=0.40, analysis=None, gamin
                 tw, th, _, _ = center_crop(src_w, src_h, W / top_h)
                 tw, th = even(tw * 0.5), even(th * 0.5)
                 tx, ty = even((src_w - tw) / 2), 0
-        y = top_h / H
-        return (f"[0:v]split=2[a][b];"
-                f"[a]crop={tw}:{th}:{tx}:{ty},scale={W}:{top_h}:flags=lanczos[top];"
-                f"[b]crop={bw}:{bh}:{bx}:{by},scale={W}:{bot_h}:flags=lanczos[bot];"
-                f"[top][bot]vstack=inputs=2,setsar=1[base]"), [(0.0, 0.0, y)]
+        return [{"s": 0.0, "e": 0.0, "kind": "gaming", "top": top_h,
+                 "boxes": [(tw, th, tx, ty), (bw, bh, bx, by)]}]
     raise ValueError(f"format tidak dikenal: {fmt}")
+
+
+def video_graph(fmt, src_w, src_h, W, H, gaming_split=0.40, analysis=None, gaming_crop=None):
+    segs = format_layout(fmt, src_w, src_h, W, H, gaming_split, analysis, gaming_crop)
+    if fmt in ("face916", "square"):
+        pos = [(s["s"], s["e"], 0.5 if s["kind"] == "dual" else None) for s in segs]
+        return segments_graph(segs, W, H), pos
+    fit = f"scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos"
+    if fmt == "landscape":
+        return f"[0:v]{fit},pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1[base]", None
+    if fmt == "blurbg916":
+        return (f"[0:v]split=2[bg][fg];"
+                f"[bg]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=24:2,eq=brightness=-0.08[bgb];"
+                f"[fg]{fit}[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1[base]"), None
+    top, bot = segs[0]["boxes"]
+    h = segs[0]["top"]
+    return (f"[0:v]split=2[a][b];[a]{_crop(top, W, h)}[top];[b]{_crop(bot, W, H-h)}[bot];"
+            f"[top][bot]vstack=inputs=2,setsar=1[base]"), [(0.0, 0.0, h / H)]
+
 
 
 def parse_clip_segments(clip: dict) -> list[dict]:
