@@ -3,4 +3,6 @@ dist/
 engine/
 .download/
 selftest-out/
+klipku-offline/
+.DS_Store
 __pycache__/

@@ -3,12 +3,15 @@
   <h1>Klipku</h1>
   <p>
     <strong>Ubah video panjang jadi klip pendek siap upload (TikTok, Reels, YouTube Shorts) otomatis dengan AI.</strong><br/>
-    100% gratis, tanpa langganan, tanpa watermark paksa, jalan lokal di PC Windows-mu.
+    100% gratis, tanpa langganan, tanpa watermark paksa, jalan lokal di Windows atau macOS-mu.
   </p>
 
   <p>
     <a href="https://github.com/creative273/klipku/releases/latest">
       <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v1.4.0)-F5B301?style=for-the-badge&logo=windows&logoColor=140E00" alt="Download Windows x64" />
+    </a>
+    <a href="https://github.com/creative273/klipku/releases/latest">
+      <img src="https://img.shields.io/badge/Download-macOS%20arm64%20%2F%20x64%20(v1.4.0)-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS" />
     </a>
     <a href="https://www.youtube.com/@misterisia?sub_confirmation=1">
       <img src="https://img.shields.io/badge/YouTube-@misterisia-EF4444?style=for-the-badge&logo=youtube&logoColor=white" alt="Subscribe YouTube @misterisia" />
@@ -20,7 +23,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/Gratis-100%25%20Free-34D399?style=flat-square" alt="100% Free" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0EA5E9?style=flat-square" alt="Windows 10/11" />
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%2F%20macOS-0EA5E9?style=flat-square" alt="Windows / macOS" />
     <img src="https://img.shields.io/badge/Transkrip-Online%20%26%20Offline-F59E0B?style=flat-square" alt="Online & Offline" />
   </p>
 </div>
@@ -48,7 +51,7 @@ Capek harus bayar langganan mahal tiap bulan atau kena watermark gede cuma buat 
 - **5 Format Klip + Auto Face Tracking** — Otomatis mengikuti wajah pembicara, bahkan otomatis membagi layar atas-bawah untuk shot 2 orang (podcast/wawancara).
 - **Mode Gaming: Auto Facecam & Crop Manual + Live Preview** — Deteksi kotak webcam otomatis *atau* pilih sendiri area **Facecam (atas)** dan **Gameplay (bawah)** dengan kotak geser/resize interaktif, rasio anti-gepeng, plus 1 klik terapkan ke semua klip dalam satu sesi.
 - **Caption Editor Word-by-Word** — 6 preset gaya caption siap pakai + buat preset warna/font/posisi sendiri, koreksi kata yang salah ketik, overlay judul hook di 3 detik awal, serta watermark logo/teks opsional.
-- **Aman & Praktis** — Semua proses render berjalan lokal dengan FFmpeg. API key disimpan terenkripsi di **Windows Credential Manager**, bukan di file teks. Update `yt-dlp` dan auto-update Klipku bisa langsung dari dalam Pengaturan.
+- **Aman & Praktis** — Semua proses render berjalan lokal dengan FFmpeg. API key disimpan aman di **Keychain (macOS) / Credential Manager (Windows)**, bukan di file teks. Update `yt-dlp` dan auto-update Klipku bisa langsung dari dalam Pengaturan.
 
 <p align="center">
   <img src="docs/screenshots/gaming-crop.png" alt="Mode Crop Manual Format Gaming dengan Live Preview 9:16" width="92%" />
@@ -75,9 +78,16 @@ Resolusi output tersedia mulai dari **720p**, **1080p**, **2K**, hingga **4K**.
 ## Cara Mulai dalam 3 Menit
 
 ### 1. Download & Install
-1. Buka halaman **[Releases](https://github.com/creative273/klipku/releases/latest)** (atau tab **[Actions](https://github.com/creative273/klipku/actions)** untuk build terbaru) lalu unduh **`Klipku-Setup-1.4.0-win-x64.exe`**.
-2. Jalankan installer seperti biasa (semua mesin Python, FFmpeg, Deno, dan model deteksi wajah sudah ikut di dalam installer — tidak perlu install apa pun lagi).
-   > **Catatan Windows SmartScreen:** Karena aplikasi ini gratis & open-source (belum menggunakan sertifikat berbayar), Windows mungkin menampilkan *"Windows protected your PC"*. Klik **More info → Run anyway** untuk melanjutkan.
+Buka halaman **[Releases](https://github.com/creative273/klipku/releases/latest)** (atau tab **[Actions](https://github.com/creative273/klipku/actions)** untuk build terbaru). Semua mesin Python, FFmpeg, Deno, dan model deteksi wajah sudah ikut di dalam paket — tidak perlu install apa pun lagi.
+
+**Windows**
+1. Unduh **`Klipku-Setup-1.4.0-win-x64.exe`** lalu jalankan installer seperti biasa.
+2. > **Catatan Windows SmartScreen:** Karena aplikasi ini gratis & open-source (belum menggunakan sertifikat berbayar), Windows mungkin menampilkan *"Windows protected your PC"*. Klik **More info → Run anyway** untuk melanjutkan.
+
+**macOS (Apple Silicon / Intel)**
+1. Unduh **`Klipku-1.4.0-mac-arm64.dmg`** (Apple Silicon) atau **`Klipku-1.4.0-mac-x64.dmg`** (Intel). Tersedia juga file `.zip` sebagai alternatif.
+2. Buka DMG lalu seret **Klipku.app** ke folder **Applications**.
+3. > **Catatan Gatekeeper:** Build open-source ini belum di-notarisasi dengan sertifikat Developer ID berbayar. Jika macOS menolak membuka aplikasi, jalankan di Terminal: `xattr -dr com.apple.quarantine /Applications/Klipku.app`, lalu buka Klipku lagi. API key disimpan di **macOS Keychain**.
 
 ### 2. Pasang API Key Gratis (Cukup Sekali)
 Buka menu **Pengaturan** di dalam Klipku:
@@ -133,11 +143,24 @@ Klipku dibangun dengan arsitektur ringan tanpa framework berat:
 - **`electron/`** — Proses utama Electron + bridge IPC aman (`contextIsolation: true`).
 - **`backend/`** — Server lokal FastAPI (`127.0.0.1` + token acak per sesi), SQLite (`klipku.db`), pipeline `fetch → transcribe → detect → tracking → render` dengan `yt-dlp`, `faster-whisper`, OpenCV YuNet, dan FFmpeg/libass.
 - **`ui/`** — Antarmuka Vanilla HTML/CSS/JS bergaya *frosted glass*.
-- **`scripts/fetch-engine.ps1`** & **`.github/workflows/build.yml`** — Menyiapkan bundle Python embeddable, FFmpeg, Deno, model YuNet, font Google OFL, menjalankan smoke test, dan membangun installer NSIS Windows x64 (`npm run dist`).
+- **`scripts/fetch-engine.ps1`** (Windows) / **`scripts/fetch-engine.sh`** (macOS) & **`.github/workflows/build.yml`** — Menyiapkan bundle Python, FFmpeg, Deno, model YuNet, font Google OFL, menjalankan smoke test, lalu membangun installer NSIS Windows x64 (`npm run dist`) atau DMG + ZIP macOS (`npm run dist:mac`).
 
 ```powershell
-# Di Windows (PowerShell):
+# Windows (PowerShell):
 ./scripts/fetch-engine.ps1
 npm ci
 npm run dist
 ```
+
+```bash
+# macOS (Apple Silicon; build ini juga menghasilkan build/icon.icns):
+./scripts/make-icon.sh
+./scripts/fetch-engine.sh
+npm ci
+npm run dist:mac:arm64
+# Intel: KLIPKU_ARCH=x64 ./scripts/fetch-engine.sh && npm run dist:mac:x64
+
+# Hasil: dist/Klipku-<versi>-mac-<arch>.dmg dan .zip
+```
+
+> **npm 11:** jika `npm ci` melewati postinstall Electron, jalankan `npm install-scripts approve electron` lalu ulangi `npm ci`.
