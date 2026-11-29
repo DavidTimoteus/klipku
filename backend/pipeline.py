@@ -95,12 +95,47 @@ def result_dir(session) -> Path:
 
 # ---------- API dipanggil server ----------
 
+def _ensure_output_dir(requested: str | None, st: dict) -> Path:
+    """Pastikan folder hasil bisa ditulis; jika folder default diblokir (mis. Controlled Folder Access), fallback ke DATA/output."""
+    custom = bool(requested or st.get("output_dir"))
+    target = Path(requested or st.get("output_dir") or DEFAULT_OUTPUT)
+
+    def _try_dir(p: Path):
+        p.mkdir(parents=True, exist_ok=True)
+        probe_f = p / ".klipku-write-test"
+        probe_f.write_text("ok", encoding="utf-8")
+        probe_f.unlink(missing_ok=True)
+
+    try:
+        _try_dir(target)
+        return target
+    except OSError as e:
+        if not custom:
+            fallback = DATA / "output"
+            try:
+                _try_dir(fallback)
+                return fallback
+            except OSError:
+                pass
+        raise ValueError(
+            f"Folder hasil tidak bisa ditulis ({target}): {e}. Buka Pengaturan → Folder hasil → Ganti ke folder lain."
+        ) from None
+
+
 def create_session(params: dict) -> dict:
     st = db.get_settings()
     sid = db.new_id()
-    out = Path(params.get("output_dir") or output_root())
-    out.mkdir(parents=True, exist_ok=True)
+    out = _ensure_output_dir(params.get("output_dir"), st)
     src_type = "url" if params.get("url") else "file"
+    provider = params.get("provider") or st.get("provider") or "groq"
+    model = params.get("model") or st.get("model") or "openai/gpt-oss-120b"
+    tmode = params.get("transcribe_mode") or st.get("transcribe_mode") or "online"
+    if tmode not in ("offline", "online"):
+        tmode = "online"
+    clip_count = max(1, min(10, int(params.get("clip_count") or st.get("clip_count") or 5)))
+    clip_dur = params.get("clip_duration") or st.get("clip_duration") or "30-60"
+    if clip_dur not in ("30", "60", "90", "30-60", "60-90"):
+        clip_dur = "30-60"
     db.exec_(
         "INSERT INTO sessions(id, source_type, source_url, source_path, title, provider, model, transcribe_mode, "
         "clip_count, clip_duration, stage, output_dir, language, created_at, updated_at) "
@@ -108,15 +143,13 @@ def create_session(params: dict) -> dict:
         (
             sid, src_type, params.get("url"), params.get("file_path"),
             Path(params["file_path"]).stem if src_type == "file" else None,
-            params.get("provider") or st["provider"], params.get("model") or st["model"],
-            params.get("transcribe_mode") or st["transcribe_mode"], int(params.get("clip_count") or st["clip_count"]),
-            params.get("clip_duration") or st["clip_duration"], "queued", str(out),
+            provider, model, tmode, clip_count, clip_dur, "queued", str(out),
             params.get("language"), db.now(), db.now(),
         ),
     )
     opts = {
         "format": params.get("format") or "face916",
-        "resolution": params.get("resolution") or st["resolution"],
+        "resolution": params.get("resolution") or st.get("resolution") or "1080p",
         "subtitle_on": 1 if params.get("subtitle_on", True) else 0,
         "gaming_split": float(params.get("gaming_split") or 0.40),
         "caption_style_id": params.get("caption_style_id") or st.get("caption_style_id") or styles.DEFAULT_ID,
@@ -208,7 +241,7 @@ def _run_pipeline(sid, opts, job: Job):
     _stage(sid, "fetch")
     heatmap = []
     if s["source_type"] == "url":
-        got = download(s["source_url"], work, opts["resolution"], job, ev)
+        got = download(s["source_url"], work, opts["resolution"], job, ev, language=s.get("language"))
         src, title, heatmap = got["path"], got["title"], got.get("heatmap") or []
     else:
         src, title = Path(s["source_path"]), s["title"]

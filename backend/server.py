@@ -27,7 +27,7 @@ import styles  # noqa: E402
 from config import DENO, FFMPEG, GITHUB_REPO, PROVIDERS, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.add_middleware(
     CORSMiddleware,
@@ -43,7 +43,12 @@ async def check_token(request: Request, call_next):
         got = request.headers.get("X-Klipku-Token") or request.query_params.get("t")
         if got != TOKEN:
             return JSONResponse({"detail": "token salah"}, status_code=401)
-    return await call_next(request)
+    try:
+        return await call_next(request)
+    except Exception as exc:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        return JSONResponse({"detail": f"Kesalahan server ({exc.__class__.__name__}): {exc}"}, status_code=500)
 
 
 @app.on_event("startup")
@@ -318,15 +323,23 @@ def create_session(body: SessionIn):
         raise HTTPException(400, "Isi salah satu: link video atau file lokal")
     if body.url and not body.url.strip().lower().startswith(("http://", "https://")):
         raise HTTPException(400, "Link harus diawali http:// atau https://")
-    if body.file_path and not Path(body.file_path).is_file():
-        raise HTTPException(400, f"File tidak ditemukan: {body.file_path}")
+    if body.file_path:
+        try:
+            exists = Path(body.file_path).is_file()
+        except OSError as e:
+            raise HTTPException(400, f"File tidak bisa diakses: {e}") from None
+        if not exists:
+            raise HTTPException(400, f"File tidak ditemukan: {body.file_path}")
     if body.format and body.format not in FORMATS:
         raise HTTPException(400, "format tidak dikenal")
     if body.clip_duration and body.clip_duration not in CLIP_DURATIONS:
         raise HTTPException(400, "durasi klip tidak dikenal")
     if body.clip_count is not None and not 1 <= body.clip_count <= 10:
         raise HTTPException(400, "Jumlah klip 1 sampai 10")
-    return pipeline.create_session(body.model_dump())
+    try:
+        return pipeline.create_session(body.model_dump())
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e)) from None
 
 
 @app.get("/sessions")

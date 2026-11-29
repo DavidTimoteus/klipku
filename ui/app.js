@@ -162,9 +162,11 @@ function updateMoreSummary() {
     ? 'Semua potongan yang cocok di seluruh video akan dijahit jadi 1 klip.'
     : 'Kosongkan untuk cari momen viral otomatis seperti biasa.';
   const n = Math.max(1, Math.min(10, parseInt($('count').value, 10) || 5));
-  $('more-sum').textContent = `Durasi ${label} · ${compile ? '1 klip kompilasi' : `${n} klip`} · ${$('res').selectedOptions[0].textContent}`;
+  const lang = $('lang').value;
+  const langTxt = lang === 'id' ? ' · Indonesia' : lang === 'en' ? ' · Inggris' : '';
+  $('more-sum').textContent = `Durasi ${label} · ${compile ? '1 klip kompilasi' : `${n} klip`} · ${$('res').selectedOptions[0].textContent}${langTxt}`;
 }
-['count', 'res'].forEach((id) => $(id).addEventListener('input', updateMoreSummary));
+['count', 'res', 'lang'].forEach((id) => $(id).addEventListener('input', updateMoreSummary));
 $('compile-mode').addEventListener('change', updateMoreSummary);
 
 // ---------- kesiapan + tombol utama ----------
@@ -213,6 +215,7 @@ $('run').onclick = async () => {
         clip_duration: durChoice.get(),
         format: fmtChoice.get(),
         resolution: $('res').value,
+        language: $('lang').value || null,
         subtitle_on: $('subs').checked,
         gaming_split: Number($('split').value) / 100,
         caption_style_id: createStyleId,

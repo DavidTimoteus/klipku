@@ -13,7 +13,7 @@ def safe_name(text: str, limit=60) -> str:
     return (text[:limit] or "video").strip()
 
 
-def download(url: str, work: Path, resolution: str, job, emit) -> dict:
+def download(url: str, work: Path, resolution: str, job, emit, language: str | None = None) -> dict:
     import yt_dlp
 
     max_h = RES_HEIGHT.get(resolution, 1080)
@@ -28,8 +28,22 @@ def download(url: str, work: Path, resolution: str, job, emit) -> dict:
                 emit("progress", stage="fetch", pct=round(got * 100 / total, 1),
                      detail=f"Mengunduh video · {got / 1e6:.0f} dari {total / 1e6:.0f} MB")
 
+    # Utamakan audio asli (bukan auto-dubbing YouTube yang sering mengganti audio Indo jadi Inggris).
+    v = f"bv*[height<={max_h}]"
+    fmt_parts = []
+    if language in ("id", "en"):
+        fmt_parts.append(f"{v}+ba[language^={language}][format_note*=original]")
+        fmt_parts.append(f"{v}+ba[language^={language}][format_note!*?=dubbed]")
+    fmt_parts.extend([
+        f"{v}+ba[format_note*=original]",
+        f"{v}+ba[format_note!*?=dubbed]",
+        f"{v}+ba",
+        f"b[height<={max_h}]",
+        "bv*+ba",
+        "b",
+    ])
     opts = {
-        "format": f"bv*[height<={max_h}]+ba/b[height<={max_h}]/bv*+ba/b",
+        "format": "/".join(fmt_parts),
         "merge_output_format": "mp4",
         "outtmpl": str(work / "source.%(ext)s"),
         "ffmpeg_location": str(BIN),
