@@ -13,7 +13,7 @@ import httpx
 from config import PROVIDERS
 from proc import Cancelled
 
-DURATIONS = {"30": (20, 40), "60": (45, 75), "30-60": (25, 65)}
+DURATIONS = {"30": (20, 40), "60": (45, 75), "90": (70, 105), "30-60": (25, 65), "60-90": (55, 95)}
 WINDOW_WORDS = 1800
 
 SYSTEM = """Kamu editor video pendek (TikTok, Reels, Shorts) yang sangat paham apa yang bikin orang berhenti scroll.
@@ -190,12 +190,13 @@ Aturan memilih potongan:
 Balas HANYA JSON dengan bentuk:
 {"title":"<judul kompilasi max 60 karakter, bahasa sama dengan transkrip, tanpa hashtag/emoji>","snippets":[{"start":<nomor baris awal>,"end":<nomor baris akhir>,"score":<0-100>,"note":"<ringkasan singkat 3-7 kata>"}]}"""
 
-COMPILE_TARGETS = {"30": 35.0, "60": 65.0, "30-60": 55.0}
+COMPILE_TARGETS = {"30": 35.0, "60": 65.0, "90": 90.0, "30-60": 55.0, "60-90": 85.0}
 
 
 def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key, job, emit, heatmap, prompt):
     target_dur = COMPILE_TARGETS.get(clip_duration, 55.0)
-    per_win = max(5, math.ceil(16 / len(wins)) + 2)
+    max_snips = 20 if target_dur >= 75.0 else 14
+    per_win = max(5, math.ceil((max_snips + 2) / len(wins)) + 2)
     focus = prompt or "Momen paling heboh, lucu, dan paling sering diputar ulang di video ini"
     cands = []
     titles = []
@@ -261,7 +262,7 @@ def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key,
                                "Coba lagi, atau ganti model/provider di Pengaturan.")
         raise RuntimeError("AI tidak menemukan potongan yang cocok dengan permintaanmu. Coba ubah deskripsi momennya.")
 
-    # Pilih potongan terkuat tanpa tumpang tindih hingga mencapai target durasi (maks 14 potongan)
+    # Pilih potongan terkuat tanpa tumpang tindih hingga mencapai target durasi
     cands.sort(key=lambda x: x["score"], reverse=True)
     picked = []
     acc_dur = 0.0
@@ -274,7 +275,7 @@ def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key,
             continue
         picked.append(c)
         acc_dur += d
-        if len(picked) >= 14 or acc_dur >= target_dur:
+        if len(picked) >= max_snips or acc_dur >= target_dur:
             break
 
     # Urutkan kronologis dan gabungkan potongan yang jaraknya < 1.2 detik agar transisi halus

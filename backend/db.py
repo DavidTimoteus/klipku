@@ -66,6 +66,60 @@ def _migrate(c):
     if "segments" not in cols:
         c.execute("ALTER TABLE clips ADD COLUMN segments TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(segments))")
     c.commit()
+    _migrate_sessions_duration_check(c)
+
+
+def _migrate_sessions_duration_check(c):
+    """Perluas CHECK constraint sessions.clip_duration pada DB lama agar mendukung '90' dan '60-90'."""
+    row_ = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone()
+    if not row_ or not row_[0] or "'90'" in row_[0] or "clip_duration" not in row_[0]:
+        return
+    c.commit()
+    c.execute("PRAGMA foreign_keys = OFF")
+    try:
+        c.execute("BEGIN")
+        c.execute(
+            """CREATE TABLE sessions_new (
+              id            TEXT PRIMARY KEY,
+              source_type   TEXT NOT NULL CHECK (source_type IN ('url','file')),
+              source_url    TEXT,
+              source_path   TEXT,
+              title         TEXT,
+              duration_s    REAL,
+              width         INTEGER,
+              height        INTEGER,
+              fps           REAL,
+              audio_track   INTEGER NOT NULL DEFAULT 0,
+              language      TEXT,
+              provider      TEXT NOT NULL,
+              model         TEXT NOT NULL,
+              transcribe_mode TEXT NOT NULL CHECK (transcribe_mode IN ('offline','online')),
+              clip_count    INTEGER NOT NULL DEFAULT 5 CHECK (clip_count BETWEEN 1 AND 10),
+              clip_duration TEXT NOT NULL DEFAULT '30-60' CHECK (clip_duration IN ('30','60','90','30-60','60-90')),
+              stage         TEXT NOT NULL DEFAULT 'queued'
+                CHECK (stage IN ('queued','fetch','transcribe','detect','render','done','error','cancelled')),
+              error         TEXT,
+              output_dir    TEXT NOT NULL,
+              opts          TEXT NOT NULL DEFAULT '{}',
+              heatmap       TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(heatmap)),
+              created_at    TEXT NOT NULL,
+              updated_at    TEXT NOT NULL,
+              CHECK ((source_type = 'url' AND source_url IS NOT NULL) OR (source_type = 'file' AND source_path IS NOT NULL))
+            )"""
+        )
+        old_cols = [r[1] for r in c.execute("PRAGMA table_info(sessions)")]
+        col_list = ", ".join(old_cols)
+        c.execute(f"INSERT INTO sessions_new ({col_list}) SELECT {col_list} FROM sessions")
+        c.execute("DROP TABLE sessions")
+        c.execute("ALTER TABLE sessions_new RENAME TO sessions")
+        c.execute("CREATE INDEX IF NOT EXISTS sessions_created_idx ON sessions (created_at DESC)")
+        c.execute("CREATE INDEX IF NOT EXISTS sessions_stage_idx ON sessions (stage)")
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.execute("PRAGMA foreign_keys = ON")
 
 
 def row(r):

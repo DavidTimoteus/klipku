@@ -154,8 +154,8 @@ $('subs').addEventListener('change', () => $('create-presets').classList.toggle(
 
 const durChoice = choice('duration', updateMoreSummary);
 function updateMoreSummary() {
-  const d = durChoice.get();
-  const label = d === '30-60' ? '30–60 dtk' : `${d} dtk`;
+  const d = durChoice.get() || '30-60';
+  const label = d.includes('-') ? `${d.replace('-', '–')} dtk` : `${d} dtk`;
   const compile = $('compile-mode').checked;
   $('count').disabled = compile;
   $('compile-hint').textContent = compile

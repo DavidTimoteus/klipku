@@ -27,7 +27,7 @@ import styles  # noqa: E402
 from config import DENO, FFMPEG, GITHUB_REPO, PROVIDERS, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.add_middleware(
     CORSMiddleware,
@@ -309,6 +309,7 @@ class SessionIn(BaseModel):
 
 
 FORMATS = {"face916", "blurbg916", "square", "landscape", "gaming916"}
+CLIP_DURATIONS = {"30", "60", "90", "30-60", "60-90"}
 
 
 @app.post("/sessions")
@@ -321,6 +322,8 @@ def create_session(body: SessionIn):
         raise HTTPException(400, f"File tidak ditemukan: {body.file_path}")
     if body.format and body.format not in FORMATS:
         raise HTTPException(400, "format tidak dikenal")
+    if body.clip_duration and body.clip_duration not in CLIP_DURATIONS:
+        raise HTTPException(400, "durasi klip tidak dikenal")
     if body.clip_count is not None and not 1 <= body.clip_count <= 10:
         raise HTTPException(400, "Jumlah klip 1 sampai 10")
     return pipeline.create_session(body.model_dump())
