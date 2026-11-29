@@ -21,11 +21,12 @@ import styles
 import variants
 
 server = web.server
-TOKEN = web.config.TOKEN
+TOKEN = "export-variants-test"
 
 
 class ExportVariants(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(server, "TOKEN", TOKEN))
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name, value in {"DATA": self.work, "DB_PATH": self.work / "test.db",
                             "_local": threading.local()}.items():

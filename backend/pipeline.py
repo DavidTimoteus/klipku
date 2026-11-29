@@ -175,11 +175,15 @@ def retry(session_id):
             "caption_style_id": st.get("caption_style_id") or styles.DEFAULT_ID, "title_overlay": 0,
             "hook_clip_on": 0, "prompt": "", "compile_mode": 0, **opts}
     # pakai pengaturan terbaru: biasanya user baru memperbaiki key/mode/provider sebelum Coba lagi
-    db.update("sessions", session_id, {"stage": "queued", "error": None, "transcribe_mode": st["transcribe_mode"],
-                                       "provider": st["provider"], "model": st["model"]})
-    _jobs[session_id] = Job()
-    _q.put(("pipeline", session_id, opts))
-    emit(session_id, "stage", stage="queued")
+    with _jobs_lock:
+        if session_id in _jobs:
+            raise SessionBusy("Sesi ini masih dalam proses, tunggu hingga selesai.")
+        db.update("sessions", session_id, {"stage": "queued", "error": None,
+                                           "transcribe_mode": st["transcribe_mode"],
+                                           "provider": st["provider"], "model": st["model"]})
+        _jobs[session_id] = Job()
+        emit(session_id, "stage", stage="queued")
+        _q.put(("pipeline", session_id, opts))
 
 
 class SessionBusy(RuntimeError):

@@ -19,6 +19,7 @@ from render import render_clip
 router = APIRouter()
 _lock = threading.Lock()
 _active = {}
+_progress = {}
 
 
 Format = Literal["face916", "gaming916", "blurbg916", "square", "landscape"]
@@ -74,8 +75,12 @@ def create(cid: str, body: Batch):
 
 @router.get("/clips/{cid}/exports")
 def listing(cid: str):
-    return db.all_("SELECT j.id,revision,format,resolution,status,error FROM export_jobs j "
+    rows = db.all_("SELECT j.id,revision,format,resolution,status,error FROM export_jobs j "
                    "JOIN export_revisions r ON j.revision=r.id WHERE r.clip_id=? ORDER BY j.rowid DESC", (cid,))
+    with _lock:
+        for row in rows:
+            row["progress"] = 100 if row["status"] == "done" else _progress.get(row["id"], 0)
+    return rows
 
 
 @router.post("/exports/{vid}/cancel")
@@ -129,6 +134,11 @@ def run(vid, attempt):
         ).rowcount:
             return
         _active[vid] = job
+        _progress[vid] = 0
+    def on_progress(frac):
+        with _lock:
+            _progress[vid] = min(99, round(frac * 100))
+
     try:
         row = db.one("SELECT j.*,r.snapshot,r.analysis,r.analysis_key FROM export_jobs j "
                      "JOIN export_revisions r ON j.revision=r.id WHERE j.id=?", (vid,))
@@ -172,7 +182,8 @@ def run(vid, attempt):
                     db.exec_("UPDATE export_revisions SET analysis=?,analysis_key=? WHERE id=?",
                              (json.dumps(analysis), key, row["revision"]))
             render_clip(src, session["width"], session["height"], clip, snap["words"], work / name, work, job,
-                        style=snap["style"], analysis=analysis, watermark=wm, source_dur=session["duration_s"])
+                        style=snap["style"], analysis=analysis, watermark=wm, on_progress=on_progress,
+                        source_dur=session["duration_s"])
             with _lock:
                 job.check()
                 if source_signature(src) != snap["source_signature"]:
@@ -196,3 +207,4 @@ def run(vid, attempt):
     finally:
         with _lock:
             _active.pop(vid, None)
+            _progress.pop(vid, None)

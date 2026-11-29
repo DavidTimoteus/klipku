@@ -156,7 +156,7 @@ def format_layout(fmt, src_w, src_h, W, H, gaming_split=0.40, analysis=None, gam
         box = manual_fill(src_w, src_h, W / H, opts)
         return [{"s": 0.0, "e": 0.0, "kind": "single", "boxes": [box]}]
     if fmt in ("face916", "square"):
-        if analysis:
+        if analysis and analysis.get("shots"):
             segs = tracking.layout_segments(analysis, W / H, src_w, src_h, allow_dual=(fmt == "face916"))
         else:
             w, h, x, y = center_crop(src_w, src_h, W / H)

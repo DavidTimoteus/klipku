@@ -30,7 +30,9 @@ async function refreshExports(cid) {
           catch (e) { toast(e.message, true); }
           refreshExports(cid);
         } }, action === 'cancel' ? 'Batalkan' : 'Coba lagi');
-      return el('div', {}, `${FORMAT_LABEL[job.format]} · ${job.resolution} · ${job.revision.slice(0, 8)} · ${exportStatus[job.status]} `,
+      const size = (FORMAT_SIZES[job.format] || FORMAT_SIZES.vertical)[['720p', '1080p', '2k', '4k'].indexOf(job.resolution)];
+      const progress = job.status === 'running' ? ` · ${job.progress}%` : '';
+      return el('div', {}, `${FORMAT_LABEL[job.format]} · ${size.join('×')} · ${exportStatus[job.status]}${progress} `,
         job.error || '', button);
     }));
     if (jobs.some(job => ['queued', 'running'].includes(job.status))) {

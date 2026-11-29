@@ -416,7 +416,10 @@ def retry_session(sid: str):
         raise HTTPException(404, "sesi tidak ada")
     if s["stage"] not in ("error", "cancelled"):
         raise HTTPException(400, "Sesi ini tidak sedang gagal atau dibatalkan")
-    pipeline.retry(sid)
+    try:
+        pipeline.retry(sid)
+    except pipeline.SessionBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {"ok": True}
 
 
@@ -503,10 +506,12 @@ def _clean_segments(raw, max_dur: float | None = None) -> list[dict]:
         if not isinstance(item, dict):
             continue
         try:
-            s = max(0.0, float(item["s"]))
-            e = max(0.0, float(item["e"]))
+            s, e = float(item["s"]), float(item["e"])
         except (KeyError, TypeError, ValueError):
             continue
+        if not math.isfinite(s) or not math.isfinite(e):
+            continue
+        s, e = max(0.0, s), max(0.0, e)
         if max_dur and max_dur > 0:
             s = min(s, max_dur)
             e = min(e, max_dur)
@@ -563,6 +568,11 @@ def patch_clip(cid: str, body: ClipPatch):
     sess = db.one("SELECT duration_s FROM sessions WHERE id=?", (c["session_id"],))
     max_dur = float(sess["duration_s"]) if sess and sess.get("duration_s") else None
     data = body.model_dump(exclude_unset=True)
+    for key in ("start_s", "end_s"):
+        if key in data and (data[key] is None or not math.isfinite(data[key])):
+            raise HTTPException(400, "Waktu mulai dan akhir klip harus valid")
+    if data.get("peak_s") is not None and not math.isfinite(data["peak_s"]):
+        raise HTTPException(400, "Posisi hook harus valid")
     if any(k in data and data[k] is None for k in ("resolution", "gaming_split")):
         raise HTTPException(400, "Resolusi dan tinggi facecam wajib diisi")
     if "format" in data and data["format"] not in FORMATS:

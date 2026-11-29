@@ -1638,6 +1638,9 @@ function closeRenderedFrame() {
   $('ed-close-frame').classList.add('hidden');
 }
 $('ed-close-frame').onclick = closeRenderedFrame;
+$('ed-show-safe-area').addEventListener('change', (event) => {
+  $('ed-safe-area').classList.toggle('hidden', !event.target.checked);
+});
 $('view-editor').addEventListener('input', closeRenderedFrame);
 
 $('ed-check-frame').onclick = async () => {
