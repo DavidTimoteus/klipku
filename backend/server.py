@@ -33,7 +33,7 @@ import styles  # noqa: E402
 from config import DENO, FFMPEG, GITHUB_REPO, PROVIDERS, SHELL_VERSION, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.add_middleware(
     CORSMiddleware,
@@ -281,6 +281,91 @@ def cancel_app_update():
     return app_update.status()
 
 
+def _filter_provider_models(provider: str, data: list) -> list[str]:
+    import re
+    defaults = list(PROVIDERS[provider]["models"])
+    raw_ids = []
+    for item in data or []:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid:
+            continue
+        if provider == "gemini" and mid.startswith("models/"):
+            mid = mid[7:]
+        raw_ids.append(mid)
+
+    seen = set()
+    uniq = []
+    for m in raw_ids:
+        if m not in seen:
+            seen.add(m)
+            uniq.append(m)
+
+    if provider == "gemini":
+        skip = ("embedding", "imagen", "veo", "aqa", "tts", "whisper", "audio", "lyria",
+                "robotics", "computer-use", "live", "tuning", "image-generation", "deep-research")
+        filtered = [
+            m for m in uniq
+            if m.lower().startswith(("gemini-", "gemma-")) and not any(s in m.lower() for s in skip)
+        ]
+
+        def _gem_key(m: str):
+            ml = m.lower()
+            is_gem = 0 if ml.startswith("gemini-") else 1
+            nums = [int(x) for x in re.findall(r"\d+", ml)[:2]]
+            ver = tuple(-n for n in (nums + [0, 0])[:2])
+            is_preview = 1 if any(t in ml for t in ("preview", "exp", "001", "002")) else 0
+            tier = 0 if "flash" in ml and "lite" not in ml else 1 if "flash-lite" in ml else 2 if "pro" in ml else 3
+            return (is_gem, ver, is_preview, tier, ml)
+
+        filtered.sort(key=_gem_key)
+        return filtered or defaults
+
+    if provider == "groq":
+        skip = ("whisper", "playai-tts", "orpheus", "prompt-guard", "llama-guard", "safeguard")
+        filtered = [m for m in uniq if not any(s in m.lower() for s in skip)]
+        prioritized = [m for m in defaults if m in filtered]
+        rest = sorted(m for m in filtered if m not in prioritized)
+        return (prioritized + rest) or defaults
+
+    if provider == "openrouter":
+        free_models = sorted(m for m in uniq if m.endswith(":free"))
+        others = [m for m in uniq if not m.endswith(":free")]
+        out = []
+        for m in defaults + free_models[:40] + others[:40]:
+            if m not in out:
+                out.append(m)
+        return out or defaults
+
+    return uniq or defaults
+
+
+@app.get("/settings/models/{provider}")
+def list_provider_models(provider: str):
+    """Ambil daftar model chat yang tersedia langsung dari API key pengguna."""
+    import httpx
+    if provider not in PROVIDERS:
+        raise HTTPException(404, "provider tidak dikenal")
+    defaults = list(PROVIDERS[provider]["models"])
+    k = keys.get(provider)
+    if not k:
+        return {"ok": False, "models": defaults, "source": "default", "message": "Key belum diisi"}
+    try:
+        r = httpx.get(PROVIDERS[provider]["base"] + "/models", headers={"Authorization": f"Bearer {k}"}, timeout=20)
+    except httpx.HTTPError as e:
+        return {"ok": False, "models": defaults, "source": "default", "message": f"Tidak bisa terhubung: {e}"}
+    if r.status_code != 200:
+        return {"ok": False, "models": defaults, "source": "default", "message": f"Ditolak (HTTP {r.status_code})"}
+    try:
+        payload = r.json()
+        items = payload.get("data") if isinstance(payload, dict) else []
+    except Exception:  # noqa: BLE001
+        items = []
+    models = _filter_provider_models(provider, items)
+    return {"ok": True, "models": models, "source": "api", "count": len(models)}
+
+
 @app.post("/settings/test-key/{provider}")
 def test_key(provider: str):
     import httpx
@@ -310,6 +395,7 @@ class SessionIn(BaseModel):
     format: str | None = None
     resolution: str | None = None
     subtitle_on: bool = True
+    subtitle_lang: str | None = None
     gaming_split: float | None = None
     language: str | None = None
     caption_style_id: str | None = None
@@ -321,6 +407,7 @@ class SessionIn(BaseModel):
 
 FORMATS = {"face916", "blurbg916", "square", "landscape", "gaming916"}
 CLIP_DURATIONS = {"30", "60", "90", "30-60", "60-90"}
+SUBTITLE_LANGS = {"", "id", "en", "ms", "ja", "ko"}
 
 
 @app.post("/sessions")
@@ -340,6 +427,8 @@ def create_session(body: SessionIn):
         raise HTTPException(400, "format tidak dikenal")
     if body.clip_duration and body.clip_duration not in CLIP_DURATIONS:
         raise HTTPException(400, "durasi klip tidak dikenal")
+    if body.subtitle_lang is not None and body.subtitle_lang.strip().lower() not in SUBTITLE_LANGS:
+        raise HTTPException(400, "bahasa terjemahan subtitle tidak dikenal")
     if body.clip_count is not None and not 1 <= body.clip_count <= 10:
         raise HTTPException(400, "Jumlah klip 1 sampai 10")
     try:
@@ -689,6 +778,61 @@ def regenerate_title(cid: str, body: TitleIn):
     except RuntimeError as e:
         raise HTTPException(400, str(e)) from None
     return {"titles": titles}
+
+
+class TranslateIn(BaseModel):
+    target_lang: str
+    translate_title: bool = True
+    start_s: float | None = None
+    end_s: float | None = None
+    segments: list[dict] | None = None
+
+
+@app.post("/clips/{cid}/translate")
+def translate_clip(cid: str, body: TranslateIn):
+    from proc import Job
+    from render import clip_segments
+    from translate import TARGET_LANGUAGES, translate_clip_words
+
+    lang = (body.target_lang or "").strip().lower()
+    if lang not in TARGET_LANGUAGES:
+        raise HTTPException(400, "Bahasa terjemahan tidak dikenal")
+    c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+    if not c:
+        raise HTTPException(404, "klip tidak ada")
+    s = db.one("SELECT provider, model, duration_s FROM sessions WHERE id=?", (c["session_id"],))
+    tr = db.one("SELECT words FROM transcripts WHERE session_id=?", (c["session_id"],))
+    if not tr:
+        raise HTTPException(400, "Transkrip sesi ini tidak ditemukan")
+    words = json.loads(tr["words"] or "[]")
+    max_dur = float(s["duration_s"]) if s and s.get("duration_s") else None
+
+    if body.segments is not None:
+        cleaned = _clean_segments(body.segments, max_dur=max_dur)
+        segs = [(x["s"], x["e"]) for x in cleaned]
+    elif body.start_s is not None and body.end_s is not None:
+        cs = max(0.0, float(body.start_s))
+        ce = max(cs + 0.5, float(body.end_s))
+        if max_dur and max_dur > 0:
+            ce = min(ce, max_dur)
+        segs = [(cs, ce)]
+    else:
+        segs = clip_segments(c, max_dur)
+
+    if not segs:
+        raise HTTPException(400, "Rentang klip tidak valid untuk diterjemahkan")
+
+    st = db.get_settings()
+    provider = st["provider"] or s["provider"]
+    model = st["model"] or s["model"]
+    try:
+        res = translate_clip_words(
+            words, segs, lang, provider, model, keys.get(provider), Job(),
+            hook_title=c["hook_title"] if body.translate_title else None,
+        )
+    except RuntimeError as e:
+        raise HTTPException(400, str(e)) from None
+    return res
 
 
 # ---------- preset caption & font ----------

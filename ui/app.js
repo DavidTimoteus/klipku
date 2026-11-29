@@ -148,7 +148,10 @@ $('split').addEventListener('input', () => { $('split-val').textContent = `${$('
 // ---------- 3. caption (preset dipilih di sini, dirender oleh renderPresets) ----------
 
 let createStyleId = null;
-$('subs').addEventListener('change', () => $('create-presets').classList.toggle('dim', !$('subs').checked));
+$('subs').addEventListener('change', () => {
+  $('create-presets').classList.toggle('dim', !$('subs').checked);
+  $('sub-lang-box').classList.toggle('dim', !$('subs').checked);
+});
 
 // ---------- opsi lainnya ----------
 
@@ -184,7 +187,7 @@ async function refreshRunNote() {
     const p = st.settings.provider;
     const offline = st.settings.transcribe_mode === 'offline';
     const missing = [];
-    if (!offline && !st.keys.groq) missing.push('API key Groq untuk transkrip');
+    if (!offline && !st.keys.groq) missing.push('API key Groq untuk transkrip online (atau ubah Transkrip ke Offline)');
     if (offline && !st.settings.whisper[st.settings.whisper_model].installed) missing.push('model transkrip offline');
     if (!st.keys[p] && !(p === 'groq' && missing.length)) missing.push(`API key ${st.providers[p].label}`);
     ready = { ok: !missing.length, missing };
@@ -217,6 +220,7 @@ $('run').onclick = async () => {
         resolution: $('res').value,
         language: $('lang').value || null,
         subtitle_on: $('subs').checked,
+        subtitle_lang: $('subs').checked ? ($('sub-lang').value || null) : null,
         gaming_split: Number($('split').value) / 100,
         caption_style_id: createStyleId,
         title_overlay: $('title-ov').checked,
@@ -527,6 +531,9 @@ async function loadSettings() {
   for (const [k, p] of Object.entries(st.providers)) prov.append(el('option', { value: k, selected: k === st.settings.provider }, p.label));
   $('model').value = st.settings.model;
   fillModels(st.settings.provider);
+  if (st.keys[st.settings.provider] && !DYNAMIC_MODELS[st.settings.provider]) {
+    fetchProviderModels(st.settings.provider, true);
+  }
   $('outdir').textContent = st.settings.output_dir_effective;
 
   const keys = $('keys');
@@ -538,16 +545,34 @@ async function loadSettings() {
       el('span', {}, p.label, ' ', el('a', { href: '#', class: 'hint', onclick: (ev) => { ev.preventDefault(); K.openExternal(p.key_url); } }, 'ambil key')),
       inp,
       el('button', { class: 'ghost sm', onclick: async () => {
-        try { await api(`/settings/keys/${k}`, { method: 'PUT', body: { key: inp.value } }); toast(inp.value ? `Key ${p.label} disimpan.` : `Key ${p.label} dihapus.`); loadSettings(); refreshRunNote(); } catch (e) { toast(e.message, true); }
+        try {
+          const val = inp.value.trim();
+          await api(`/settings/keys/${k}`, { method: 'PUT', body: { key: val } });
+          delete DYNAMIC_MODELS[k];
+          let autoSwitched = false;
+          if (val && st.settings.provider !== k && !st.keys[st.settings.provider]) {
+            const defModel = (st.providers[k] && st.providers[k].models[0]) || '';
+            await api('/settings', { method: 'PUT', body: { provider: k, model: defModel } });
+            autoSwitched = true;
+          }
+          if (!val) toast(`Key ${p.label} dihapus.`);
+          else if (autoSwitched) toast(`Key ${p.label} disimpan & dipilih sebagai AI aktif.`);
+          else toast(`Key ${p.label} disimpan.`);
+          await loadSettings();
+          refreshRunNote();
+        } catch (e) { toast(e.message, true); }
       } }, 'Simpan'),
       el('button', { class: 'ghost sm', onclick: async () => {
         stat.textContent = 'mengecek…';
         const r = await api(`/settings/test-key/${k}`, { method: 'POST' });
         stat.textContent = r.message; stat.className = `st ${r.ok ? 'ok' : 'bad'}`;
+        if (r.ok && $('provider').value === k) fetchProviderModels(k, true);
       } }, 'Tes'),
       stat));
   }
 }
+
+const DYNAMIC_MODELS = {};
 
 function syncModelChips() {
   const cur = $('model').value.trim();
@@ -557,12 +582,15 @@ function syncModelChips() {
 function fillModels(provider) {
   const dl = $('models');
   const chips = $('model-chips');
+  const stEl = $('model-status');
   dl.innerHTML = '';
   if (chips) chips.innerHTML = '';
-  const list = (settingsCache.providers[provider] && settingsCache.providers[provider].models) || [];
-  list.forEach((m) => {
+  const dyn = DYNAMIC_MODELS[provider];
+  const list = (dyn && dyn.models) || (settingsCache && settingsCache.providers[provider] && settingsCache.providers[provider].models) || [];
+  if (stEl) stEl.textContent = dyn && dyn.fromApi ? `(${list.length} model dari API key)` : '';
+  list.forEach((m, idx) => {
     dl.append(el('option', { value: m }));
-    if (chips) {
+    if (chips && idx < 18) {
       chips.append(el('button', {
         type: 'button', 'data-m': m, class: $('model').value.trim() === m ? 'on' : '',
         onclick: async () => {
@@ -575,17 +603,48 @@ function fillModels(provider) {
       }, m));
     }
   });
+  if (chips && list.length > 18) {
+    chips.append(el('span', { class: 'hint', style: 'align-self:center;font-size:11.5px' }, `+${list.length - 18} lainnya (ketik di kotak)`));
+  }
   syncModelChips();
 }
 
+async function fetchProviderModels(provider, silent = false) {
+  const btn = $('refresh-models');
+  const stEl = $('model-status');
+  if (btn) btn.disabled = true;
+  if (stEl) stEl.textContent = 'memuat…';
+  try {
+    const r = await api(`/settings/models/${provider}`);
+    if (r.ok && Array.isArray(r.models) && r.models.length) {
+      DYNAMIC_MODELS[provider] = { models: r.models, fromApi: true };
+      if ($('provider').value === provider) fillModels(provider);
+      if (!silent) toast(`${r.models.length} model dimuat dari API key ${settingsCache.providers[provider].label}.`);
+    } else {
+      if (stEl) stEl.textContent = '';
+      if (!silent) toast(r.message || 'Gagal memuat daftar model dari API key.', true);
+    }
+  } catch (e) {
+    if (stEl) stEl.textContent = '';
+    if (!silent) toast(e.message, true);
+  }
+  if (btn) btn.disabled = false;
+}
+
+$('refresh-models').onclick = () => fetchProviderModels($('provider').value, false);
+
 $('provider').addEventListener('change', async () => {
   const p = $('provider').value;
-  const model = settingsCache.providers[p].models[0];
+  const cached = DYNAMIC_MODELS[p] && DYNAMIC_MODELS[p].models;
+  const model = (cached && cached[0]) || settingsCache.providers[p].models[0];
   $('model').value = model;
   fillModels(p);
   await api('/settings', { method: 'PUT', body: { provider: p, model } });
   toast('Provider diganti.');
   refreshRunNote();
+  if (settingsCache && settingsCache.keys[p] && !DYNAMIC_MODELS[p]) {
+    fetchProviderModels(p, true);
+  }
 });
 $('model').addEventListener('change', async () => {
   const m = $('model').value.trim();
@@ -1345,6 +1404,30 @@ function renderWords() {
   }
 }
 $('ed-reset').onclick = () => { ED.overrides = {}; renderWords(); drawOverlay(); };
+$('ed-tr-btn').onclick = async () => {
+  if (!ED.clip) return;
+  const lang = $('ed-tr-lang').value;
+  const langName = $('ed-tr-lang').selectedOptions[0].textContent;
+  const b = $('ed-tr-btn');
+  b.disabled = true;
+  b.textContent = 'Menerjemahkan…';
+  try {
+    const body = { target_lang: lang, translate_title: true };
+    if (edIsCompiled()) body.segments = ED.segments;
+    else { body.start_s = ED.start_s; body.end_s = ED.end_s; }
+    const r = await api(`/clips/${ED.clip.id}/translate`, { method: 'POST', body });
+    const ov = r.overrides || {};
+    for (const [k, v] of Object.entries(ov)) ED.overrides[k] = v;
+    if (r.hook_title) $('ed-title').value = r.hook_title;
+    renderWords();
+    drawOverlay();
+    toast(`Subtitle diterjemahkan ke ${langName}. Cek teks lalu klik Simpan & render.`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+  b.disabled = false;
+  b.textContent = 'Terjemahkan AI';
+};
 
 function presetButton(st, on, onPick) {
   const sample = el('span', {}, st.uppercase ? 'KATA ' : 'Kata ', el('span', { style: `color:${st.highlight_color}` }, st.uppercase ? 'AKTIF' : 'aktif'));

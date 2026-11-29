@@ -106,6 +106,17 @@
         <label class="switch"><input id="title-ov" type="checkbox"><span class="sw"></span>Judul hook di 3 detik awal</label>
         <label class="switch" title="Taruh 5 detik momen viral/Most Replayed di awal klip, lalu lanjut ke cerita sebelum momen itu terjadi"><input id="hook-clip" type="checkbox"><span class="sw"></span>Hook 5 detik di depan</label>
       </div>
+      <div class="inline-opt" id="sub-lang-box">
+        <label for="sub-lang">Terjemah subtitle</label>
+        <select id="sub-lang">
+          <option value="" selected>Tidak (sesuai bahasa video)</option>
+          <option value="id">Terjemahkan ke Indonesia</option>
+          <option value="en">Terjemahkan ke Inggris</option>
+          <option value="ms">Terjemahkan ke Melayu</option>
+          <option value="ja">Terjemahkan ke Jepang</option>
+          <option value="ko">Terjemahkan ke Korea</option>
+        </select>
+      </div>
     </div>
 
     <div class="block">
@@ -376,9 +387,19 @@
           </details>
         </div>
         <div class="panel">
-          <div class="row between">
+          <div class="row between wrap">
             <h2>Teks caption</h2>
-            <button class="ghost sm" id="ed-reset">Kembalikan semua</button>
+            <div class="row wrap">
+              <select id="ed-tr-lang" class="sm-sel" aria-label="Bahasa terjemahan subtitle">
+                <option value="id" selected>Indonesia</option>
+                <option value="en">Inggris</option>
+                <option value="ms">Melayu</option>
+                <option value="ja">Jepang</option>
+                <option value="ko">Korea</option>
+              </select>
+              <button class="ghost sm" id="ed-tr-btn" type="button">Terjemahkan AI</button>
+              <button class="ghost sm" id="ed-reset" type="button">Kembalikan semua</button>
+            </div>
           </div>
           <p class="hint">Klik kata untuk lompat ke posisinya. Ubah kalau transkrip salah, kosongkan untuk menghapus.</p>
           <div class="words" id="ed-words"></div>
@@ -404,14 +425,17 @@
           <select id="provider"></select>
         </div>
         <div>
-          <label class="lbl" for="model">Model</label>
+          <div class="row between">
+            <label class="lbl" for="model">Model <span id="model-status" class="hint"></span></label>
+            <button class="ghost xs" id="refresh-models" type="button" title="Ambil semua model yang aktif di API key kamu">Muat dari API key</button>
+          </div>
           <input id="model" list="models" placeholder="Ketik atau pilih model di bawah">
           <datalist id="models"></datalist>
           <div id="model-chips" class="model-chips"></div>
         </div>
       </div>
       <h3>API key</h3>
-      <p class="hint">Disimpan aman di Keychain / Credential Manager sistem, tidak di file. Key Groq juga dipakai untuk transkrip online (kalau hanya pakai key Gemini/OpenRouter, ubah Mode Transkrip di bawah ke <b>Offline</b>).</p>
+      <p class="hint">Disimpan aman di Keychain / Credential Manager sistem. Kamu bebas pakai <b>Gemini</b>, <b>OpenRouter</b>, atau <b>Groq</b> sebagai AI utama. Key Groq hanya diperlukan untuk transkrip online (tanpa key Groq, pilih Mode Transkrip <b>Offline</b> di bawah).</p>
       <div id="keys"></div>
     </div>
     <div class="panel">

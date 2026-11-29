@@ -147,10 +147,14 @@ def create_session(params: dict) -> dict:
             params.get("language"), db.now(), db.now(),
         ),
     )
+    sub_lang = (params.get("subtitle_lang") or "").strip().lower()
+    if sub_lang not in ("", "id", "en", "ms", "ja", "ko"):
+        sub_lang = ""
     opts = {
         "format": params.get("format") or "face916",
         "resolution": params.get("resolution") or st.get("resolution") or "1080p",
         "subtitle_on": 1 if params.get("subtitle_on", True) else 0,
+        "subtitle_lang": sub_lang,
         "gaming_split": float(params.get("gaming_split") or 0.40),
         "caption_style_id": params.get("caption_style_id") or st.get("caption_style_id") or styles.DEFAULT_ID,
         "title_overlay": 1 if params.get("title_overlay") else 0,
@@ -170,7 +174,8 @@ def retry(session_id):
     s = db.one("SELECT * FROM sessions WHERE id=?", (session_id,))
     opts = json.loads(s.get("opts") or "{}")
     st = db.get_settings()
-    opts = {"format": "face916", "resolution": st["resolution"], "subtitle_on": 1, "gaming_split": 0.40,
+    opts = {"format": "face916", "resolution": st["resolution"], "subtitle_on": 1, "subtitle_lang": "",
+            "gaming_split": 0.40,
             "caption_style_id": st.get("caption_style_id") or styles.DEFAULT_ID, "title_overlay": 0,
             "hook_clip_on": 0, "prompt": "", "compile_mode": 0, **opts}
     # pakai pengaturan terbaru: biasanya user baru memperbaiki key/mode/provider sebelum Coba lagi
@@ -294,6 +299,34 @@ def _run_pipeline(sid, opts, job: Job):
              json.dumps(c.get("segments") or [], ensure_ascii=False), db.now(), db.now()),
         )
     log_line(sid, f"Momen ditemukan: {len(found)}")
+    sub_lang = (opts.get("subtitle_lang") or "").strip().lower()
+    if sub_lang and opts.get("subtitle_on"):
+        from translate import TARGET_LANGUAGES, translate_clip_words
+        if sub_lang in TARGET_LANGUAGES:
+            clip_rows = db.all_("SELECT * FROM clips WHERE session_id=? ORDER BY rank", (sid,))
+            log_line(sid, f"Menerjemahkan subtitle ke {TARGET_LANGUAGES[sub_lang]} ({len(clip_rows)} klip)")
+            for ci, crow in enumerate(clip_rows):
+                job.check()
+                progress(sid, "detect", round(90 + (ci / max(1, len(clip_rows))) * 10, 1),
+                         f"Menerjemahkan subtitle klip {ci + 1} dari {len(clip_rows)}", force=True)
+                try:
+                    segs = clip_segments(crow, info["duration"])
+                    res_tr = translate_clip_words(
+                        tr["words"], segs, sub_lang,
+                        s["provider"], s["model"], keys.get(s["provider"]), job,
+                        hook_title=crow["hook_title"],
+                    )
+                    upd = {}
+                    if res_tr["overrides"]:
+                        upd["caption_overrides"] = json.dumps(res_tr["overrides"], ensure_ascii=False)
+                    if res_tr.get("hook_title"):
+                        upd["hook_title"] = res_tr["hook_title"]
+                    if upd:
+                        db.update("clips", crow["id"], upd)
+                except Cancelled:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    log_line(sid, f"Klip {crow['rank']}: terjemahan subtitle dilewati ({e}), pakai teks asli.")
     emit(sid, "clips")
 
     # 4. render

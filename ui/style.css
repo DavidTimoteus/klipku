@@ -1184,11 +1184,21 @@ td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top
   gap: 4px;
   flex-wrap: wrap;
 }
+.sm-sel {
+  width: auto;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  border-radius: 8px;
+}
+.inline-opt select { max-width: 280px; }
+.inline-opt.dim { opacity: 0.45; pointer-events: none; }
 .model-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+  max-height: 112px;
+  overflow-y: auto;
 }
 .model-chips button {
   padding: 4px 10px;
