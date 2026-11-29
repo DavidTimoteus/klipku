@@ -647,7 +647,8 @@ def render_clip(cid: str):
 
 
 @app.get("/clips/{cid}/words")
-def clip_words(cid: str, start_s: float | None = None, end_s: float | None = None, segments: str | None = None):
+def clip_words(cid: str, start_s: float | None = None, end_s: float | None = None, segments: str | None = None,
+               hook_clip_on: bool | None = None, peak_s: float | None = None):
     """Kata-kata di rentang klip atau daftar segmen kompilasi, waktu relatif ke timeline klip."""
     c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
     if not c:
@@ -660,54 +661,40 @@ def clip_words(cid: str, start_s: float | None = None, end_s: float | None = Non
     words = json.loads(tr["words"]) if tr else []
     ov = json.loads(c["caption_overrides"] or "{}")
 
-    use_segs = []
+    from render import clip_segments
+
+    draft = dict(c)
+    if start_s is not None:
+        draft["start_s"] = max(0.0, start_s)
+    if end_s is not None:
+        draft["end_s"] = min(end_s, max_dur) if max_dur else end_s
     if segments is not None:
         try:
-            use_segs = _clean_segments(json.loads(segments), max_dur=max_dur)
-        except ValueError:
-            use_segs = []
-    elif start_s is None and end_s is None:
-        try:
-            use_segs = _clean_segments(json.loads(c.get("segments") or "[]"), max_dur=max_dur)
-        except ValueError:
-            use_segs = []
+            draft["segments"] = _clean_segments(json.loads(segments), max_dur=max_dur)
+        except ValueError as exc:
+            raise HTTPException(400, "Segmen tidak valid") from exc
+    if hook_clip_on is not None:
+        draft["hook_clip_on"] = hook_clip_on
+    if peak_s is not None:
+        draft["peak_s"] = peak_s
 
-    out = []
-    if use_segs:
-        offset = 0.0
-        for si, sg in enumerate(use_segs):
-            ss, se = sg["s"], sg["e"]
-            for i, w in enumerate(words):
-                if w["e"] <= ss or w["s"] >= se:
-                    continue
-                ws = max(w["s"], ss)
-                we = min(w["e"], se)
-                out.append({
-                    "i": i, "orig": w["t"], "t": ov.get(str(i), w["t"]),
-                    "s": round(offset + (ws - ss), 3),
-                    "e": round(offset + (we - ss), 3),
-                    "src_s": round(ws, 3),
-                    "seg": si,
-                })
-            offset += max(0.0, se - ss)
-    else:
-        cs = max(0.0, float(start_s)) if start_s is not None else float(c["start_s"])
-        ce = max(cs + 0.5, float(end_s)) if end_s is not None else float(c["end_s"])
-        if max_dur and max_dur > 0:
-            ce = min(ce, max_dur)
+    timeline, out = [], []
+    offset = 0.0
+    for si, (ss, se) in enumerate(clip_segments(draft, max_dur)):
+        timeline.append({"s": ss, "e": se, "offset": round(offset, 3)})
         for i, w in enumerate(words):
-            if w["e"] <= cs or w["s"] >= ce:
+            if w["e"] <= ss or w["s"] >= se:
                 continue
-            ws = max(w["s"], cs)
-            we = min(w["e"], ce)
+            ws, we = max(w["s"], ss), min(w["e"], se)
             out.append({
                 "i": i, "orig": w["t"], "t": ov.get(str(i), w["t"]),
-                "s": round(ws - cs, 3),
-                "e": round(we - cs, 3),
-                "src_s": round(ws, 3),
+                "s": round(offset + ws - ss, 3), "e": round(offset + we - ss, 3),
+                "src_s": round(ws, 3), "seg": si,
             })
+        offset += se - ss
     return {
-        "clip": c, "words": out, "style": styles.get(c["caption_style_id"]),
+        "clip": c, "words": out, "timeline": timeline,
+        "style": styles.get(c["caption_style_id"]),
         "source": {
             "width": s["width"] if s else 1920,
             "height": s["height"] if s else 1080,

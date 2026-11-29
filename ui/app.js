@@ -661,7 +661,7 @@ const ED = {
   clip: null, words: [], overrides: {}, styleId: null, session: null, raf: 0,
   source: { width: 1920, height: 1080, duration_s: 0 }, facecam: null,
   gamingCrop: { mode: 'auto', facecam: null, gameplay: null },
-  start_s: 0, end_s: 30, segments: [], curSeg: 0, wordsTimer: null,
+  start_s: 0, end_s: 30, segments: [], curSeg: 0, timeline: [], peak: null, wordsVersion: 0, wordsTimer: null,
 };
 
 function groupWords(ws, maxWords) {
@@ -770,7 +770,7 @@ function refreshLayout() {
   const body = {
     format: ED.format, face_tracking: $('ed-face').checked, gaming_split: gcSplit(),
     start_s: ED.start_s, end_s: ED.end_s, segments: ED.segments,
-    hook_clip_on: $('ed-hook-clip').checked, peak_s: Number($('ed-peak').value),
+    hook_clip_on: $('ed-hook-clip').checked, peak_s: ED.peak,
   };
   $('ed-stage-hint').textContent = 'Memuat framing…';
   layoutTimer = setTimeout(async () => {
@@ -988,68 +988,58 @@ function edSourceDur() {
   return Math.max(vd, Number(ED.source.duration_s) || 0, ED.end_s || 0, 10);
 }
 function edTotalDur() {
-  if (edIsCompiled()) return Math.max(0.5, ED.segments.reduce((a, x) => a + Math.max(0, x.e - x.s), 0));
-  return Math.max(3, ED.end_s - ED.start_s);
+  const last = ED.timeline.at(-1);
+  return last ? last.offset + (last.e - last.s) : 0;
 }
 function edMapRelToSrc(relT) {
-  if (!edIsCompiled()) return { srcT: Math.max(ED.start_s, Math.min(ED.end_s, ED.start_s + relT)), segIdx: 0 };
-  let acc = 0;
-  for (let i = 0; i < ED.segments.length; i++) {
-    const sg = ED.segments[i];
-    const d = Math.max(0.1, sg.e - sg.s);
-    if (relT <= acc + d || i === ED.segments.length - 1) {
-      return { srcT: Math.max(sg.s, Math.min(sg.e, sg.s + (relT - acc))), segIdx: i };
-    }
-    acc += d;
-  }
-  return { srcT: ED.segments[0].s, segIdx: 0 };
+  const idx = ED.timeline.findIndex((sg, i) => i + 1 === ED.timeline.length || relT < ED.timeline[i + 1].offset);
+  if (idx < 0) return null;
+  const sg = ED.timeline[idx];
+  return {srcT: Math.max(sg.s, Math.min(sg.e, sg.s + (relT - sg.offset))), segIdx: idx};
 }
 function edRel() {
-  const v = $('ed-video');
-  const ct = v ? v.currentTime : 0;
-  if (!edIsCompiled()) return Math.max(0, Math.min(edTotalDur(), ct - ED.start_s));
-  let idx = Math.max(0, Math.min(ED.segments.length - 1, ED.curSeg || 0));
-  const cur = ED.segments[idx];
-  if (!(ct >= cur.s - 0.15 && ct <= cur.e + 0.15)) {
-    const found = ED.segments.findIndex((sg) => ct >= sg.s - 0.15 && ct <= sg.e + 0.15);
-    if (found >= 0) { idx = found; ED.curSeg = found; }
-  }
-  let acc = 0;
-  for (let i = 0; i < idx; i++) acc += Math.max(0, ED.segments[i].e - ED.segments[i].s);
-  const sg = ED.segments[idx];
-  return Math.max(0, acc + Math.max(0, Math.min(sg.e - sg.s, ct - sg.s)));
+  const sg = ED.timeline[ED.curSeg];
+  return sg ? sg.offset + Math.max(0, Math.min(sg.e - sg.s, $('ed-video').currentTime - sg.s)) : 0;
 }
-
+function edSegmentIndex(idx) {
+  return idx + ED.timeline.length - ED.segments.length;
+}
 function edSyncPeakBounds() {
-  if (!ED.clip) return;
-  const total = edTotalDur();
-  const hookDur = Math.min(5, Math.max(2.5, total * 0.25));
-  const peakMin = edIsCompiled() ? ED.segments[0].s : ED.start_s;
-  const peakMax = edIsCompiled()
-    ? Math.max(peakMin, ED.segments[ED.segments.length - 1].e - 2.5)
-    : Math.max(ED.start_s, ED.end_s - hookDur);
-  const cur = Number($('ed-peak').value);
-  $('ed-peak').min = peakMin.toFixed(1);
-  $('ed-peak').max = peakMax.toFixed(1);
-  if (!Number.isFinite(cur) || cur < peakMin || cur > peakMax) {
-    const defPeak = ED.clip.peak_s != null ? ED.clip.peak_s : (peakMin + (peakMax - peakMin) * 0.65);
-    $('ed-peak').value = Math.max(peakMin, Math.min(peakMax, defPeak)).toFixed(1);
-  }
+  const peak = $('ed-peak');
+  peak.min = 0;
+  peak.max = edSourceDur();
+  peak.step = 'any';
+  peak.value = ED.peak ?? (ED.start_s + (ED.end_s - ED.start_s) * 0.65);
 }
 
-function edRefreshWords() {
+function edRefreshWords(segmentIndex = null, sourceTime = null) {
   clearTimeout(ED.wordsTimer);
+  const version = ++ED.wordsVersion;
+  const video = $('ed-video');
+  video.pause();
+  ED.timeline = [];
+  ED.words = [];
+  renderWords();
+  edRenderDurUi();
+  drawOverlay();
   ED.wordsTimer = setTimeout(async () => {
-    if (!ED.clip) return;
     try {
-      const q = edIsCompiled()
-        ? `?segments=${encodeURIComponent(JSON.stringify(ED.segments))}`
-        : `?start_s=${ED.start_s.toFixed(3)}&end_s=${ED.end_s.toFixed(3)}`;
-      const r = await api(`/clips/${ED.clip.id}/words${q}`);
-      ED.words = r.words || [];
+      const q = new URLSearchParams({
+        start_s: ED.start_s, end_s: ED.end_s, segments: JSON.stringify(ED.segments),
+        hook_clip_on: $('ed-hook-clip').checked,
+      });
+      if (ED.peak != null) q.set('peak_s', ED.peak);
+      const r = await api(`/clips/${ED.clip.id}/words?${q}`);
+      if (version !== ED.wordsVersion) return;
+      ED.timeline = r.timeline;
+      ED.words = r.words;
+      ED.curSeg = segmentIndex == null ? 0 : edSegmentIndex(segmentIndex);
+      const sg = ED.timeline[ED.curSeg] || ED.timeline[0];
+      video.currentTime = sourceTime != null && sourceTime >= sg.s && sourceTime < sg.e ? sourceTime : sg.s;
+      edRenderDurUi();
       renderWords();
       drawOverlay();
-    } catch { /* abaikan error sementara */ }
+    } catch (e) { if (version === ED.wordsVersion) toast(e.message, true); }
   }, 150);
 }
 
@@ -1079,18 +1069,17 @@ function edRenderDurUi() {
           const ne = Math.min(lim, Math.max(sg.s + 0.8, sg.e + delta));
           sg.e = Math.round(ne * 100) / 100;
         }
-        ED.curSeg = idx;
-        $('ed-video').currentTime = edge === 's' ? sg.s : Math.max(sg.s, sg.e - 1.5);
-        edOnRangeUpdated();
+        edOnRangeUpdated(idx, edge === 's' ? sg.s : Math.max(sg.s, sg.e - 1.5));
       };
-      box.append(el('div', { class: `seg-item${idx === ED.curSeg ? ' now' : ''}`, 'data-seg': String(idx) },
+      box.append(el('div', { class: `seg-item${edSegmentIndex(idx) === ED.curSeg ? ' now' : ''}`, 'data-seg': String(idx) },
         el('span', { class: 'seg-idx tnum' }, `#${idx + 1}`),
         el('div', { class: 'seg-meta' },
           el('span', { class: 'seg-time tnum' }, `${fmtDurDec(sg.s)} – ${fmtDurDec(sg.e)} (${d.toFixed(1)} dtk)`),
           sg.note ? el('span', { class: 'seg-note', title: sg.note }, sg.note) : null),
         el('div', { class: 'seg-acts' },
           el('button', { type: 'button', class: 'ghost xs', title: 'Putar potongan ini', onclick: () => {
-            ED.curSeg = idx;
+            if (!ED.timeline.length) return;
+            ED.curSeg = edSegmentIndex(idx);
             const v = $('ed-video');
             v.currentTime = sg.s;
             v.play().catch(() => {});
@@ -1103,8 +1092,7 @@ function edRenderDurUi() {
           el('button', { type: 'button', class: 'ghost xs', title: 'Hapus potongan ini', disabled: ED.segments.length <= 1, onclick: () => {
             if (ED.segments.length <= 1) return;
             ED.segments.splice(idx, 1);
-            ED.curSeg = Math.max(0, Math.min(ED.curSeg, ED.segments.length - 1));
-            edOnRangeUpdated();
+            edOnRangeUpdated(Math.min(idx, ED.segments.length - 1));
           } }, '×'))));
     });
   }
@@ -1113,15 +1101,13 @@ function edRenderDurUi() {
   edHookUi();
 }
 
-function edOnRangeUpdated() {
+function edOnRangeUpdated(segmentIndex = null, sourceTime = null) {
   if (edIsCompiled()) {
     ED.start_s = Math.min(...ED.segments.map((x) => x.s));
     ED.end_s = Math.max(...ED.segments.map((x) => x.e));
   }
-  edRenderDurUi();
   refreshLayout();
-  edRefreshWords();
-  drawOverlay();
+  edRefreshWords(segmentIndex, sourceTime);
 }
 
 document.querySelectorAll('[data-trim]').forEach((btn) => {
@@ -1141,7 +1127,7 @@ document.querySelectorAll('[data-trim]').forEach((btn) => {
       ED.end_s = Math.round(ne * 100) / 100;
       $('ed-video').currentTime = Math.max(ED.start_s, ED.end_s - 2.0);
     }
-    edOnRangeUpdated();
+    edOnRangeUpdated(null, $('ed-video').currentTime);
   });
 });
 
@@ -1150,7 +1136,7 @@ $('ed-set-start').onclick = () => {
   const ct = $('ed-video').currentTime;
   const ns = Math.max(0, Math.min(ED.end_s - 3, ct));
   ED.start_s = Math.round(ns * 100) / 100;
-  edOnRangeUpdated();
+  edOnRangeUpdated(null, ct);
   toast(`Awal klip diatur ke ${fmtDurDec(ED.start_s)}.`);
 };
 $('ed-set-end').onclick = () => {
@@ -1159,7 +1145,7 @@ $('ed-set-end').onclick = () => {
   const lim = edSourceDur();
   const ne = Math.min(lim, Math.max(ED.start_s + 3, ct));
   ED.end_s = Math.round(ne * 100) / 100;
-  edOnRangeUpdated();
+  edOnRangeUpdated(null, ct);
   toast(`Akhir klip diatur ke ${fmtDurDec(ED.end_s)}.`);
 };
 $('ed-seg-add').onclick = () => {
@@ -1167,17 +1153,22 @@ $('ed-seg-add').onclick = () => {
   const lim = edSourceDur();
   const s = Math.max(0, Math.min(lim - 1.5, $('ed-video').currentTime || 0));
   const e = Math.min(lim, s + 5.0);
-  ED.segments.push({ s: Math.round(s * 100) / 100, e: Math.round(e * 100) / 100, note: 'Potongan tambahan' });
+  if (ED.segments.length >= 30) return toast('Maksimal 30 potongan.', true);
+  const added = { s: Math.round(s * 100) / 100, e: Math.round(e * 100) / 100, note: 'Potongan tambahan' };
+  ED.segments.push(added);
   ED.segments.sort((a, b) => a.s - b.s);
-  ED.curSeg = ED.segments.findIndex((x) => Math.abs(x.s - Math.round(s * 100) / 100) < 0.05);
-  if (ED.curSeg < 0) ED.curSeg = 0;
-  edOnRangeUpdated();
+  edOnRangeUpdated(ED.segments.indexOf(added));
   toast('Potongan 5 detik ditambahkan.');
 };
 
 async function openEditor(cid) {
+  clearTimeout(ED.wordsTimer);
+  const version = ++ED.wordsVersion;
   let r;
   try { r = await api(`/clips/${cid}/words`); } catch (e) { return toast(e.message, true); }
+  if (version !== ED.wordsVersion) return;
+  ED.timeline = r.timeline;
+  ED.peak = r.clip.peak_s;
   ED.clip = r.clip;
   ED.words = r.words;
   ED.overrides = JSON.parse(r.clip.caption_overrides || '{}');
@@ -1206,7 +1197,6 @@ async function openEditor(cid) {
   $('ed-face').checked = !!c.face_tracking;
   $('ed-split').value = Math.round((c.gaming_split || 0.4) * 100);
   $('ed-hook-clip').checked = !!c.hook_clip_on;
-  $('ed-peak').value = c.peak_s != null ? Number(c.peak_s).toFixed(1) : '';
   edRenderDurUi();
   edFormatUi();
   $('ed-title').value = c.hook_title;
@@ -1218,7 +1208,7 @@ async function openEditor(cid) {
   v.src = media(`/sessions/${c.session_id}/source`);
   v.onloadedmetadata = () => {
     if (Number.isFinite(v.duration) && v.duration > 0 && !ED.source.duration_s) ED.source.duration_s = v.duration;
-    v.currentTime = edIsCompiled() ? ED.segments[0].s : ED.start_s;
+    if (ED.timeline.length) v.currentTime = ED.timeline[0].s;
     edRenderDurUi();
     gcRenderBoxes();
     drawOverlay();
@@ -1247,20 +1237,9 @@ function edHookUi() {
   const on = $('ed-hook-clip').checked;
   $('ed-peak-box').classList.toggle('hidden', !on);
   if (!on) return;
-  const total = edTotalDur();
-  const hookDur = Math.min(5, Math.max(2.5, total * 0.25));
-  const hs = Number($('ed-peak').value || ED.start_s);
-  const he = hs + hookDur;
-  $('ed-peak-val').textContent = fmtDur(hs);
-  if (edIsCompiled()) {
-    $('ed-peak-info').textContent = `0:00–${fmtDur(hookDur)} teaser momen puncak (${fmtDur(hs)}–${fmtDur(he)}) → lanjut ${ED.segments.length} potongan kompilasi`;
-    return;
-  }
-  const mainDur = Math.max(3, total - hookDur);
-  const ms = hs >= 3 ? Math.max(0, hs - mainDur) : ED.start_s;
-  const me = hs >= 3 ? hs : ms + mainDur;
-  $('ed-peak-info').textContent =
-    `0:00–${fmtDur(hookDur)} momen viral (${fmtDur(hs)}–${fmtDur(he)}) → lanjut ${Math.round(me - ms)} dtk sebelumnya (${fmtDur(ms)}–${fmtDur(me)})`;
+  $('ed-peak-val').textContent = fmtDur(Number($('ed-peak').value));
+  $('ed-peak-info').textContent = ED.timeline.map(sg => `${fmtDurDec(sg.s)}–${fmtDurDec(sg.e)}`).join(' → ');
+
 }
 function edFormatUi() {
   const f = ED.format;
@@ -1282,13 +1261,11 @@ function edFormatUi() {
 }
 $('ed-split').addEventListener('input', edFormatUi);
 $('ed-face').addEventListener('change', edFormatUi);
-$('ed-hook-clip').addEventListener('change', refreshLayout);
-$('ed-peak').addEventListener('input', refreshLayout);
-$('ed-hook-clip').addEventListener('change', edHookUi);
+$('ed-hook-clip').addEventListener('change', () => { refreshLayout(); edRefreshWords(); });
 $('ed-peak').addEventListener('input', () => {
-  edHookUi();
-  const v = $('ed-video');
-  if (v && ED.clip) v.currentTime = Number($('ed-peak').value);
+  ED.peak = Number($('ed-peak').value);
+  refreshLayout();
+  edRefreshWords();
 });
 
 function drawOverlay() {
@@ -1309,13 +1286,13 @@ function drawOverlay() {
   if (ED.format === 'gaming916') y = Number($('ed-split').value) / 100;
   cap.style.top = `${y * 100}%`;
   if ($('ed-subs').checked) {
-    const groups = groupWords(edActiveWords(), Math.max(1, st.words_per_line || 3));
+    const groups = groupWords(edActiveWords().filter(w => w.seg === ED.curSeg), Math.max(1, st.words_per_line || 3));
     for (let gi = 0; gi < groups.length; gi++) {
       const g = groups[gi];
-      const nxt = gi + 1 < groups.length ? groups[gi + 1][0].s : dur;
+      const nxt = gi + 1 < groups.length ? groups[gi + 1][0].s : (ED.timeline[ED.curSeg + 1]?.offset ?? dur);
       const hold = Math.min(nxt, g[g.length - 1].e + 0.4);
       if (t < g[0].s || t >= hold) continue;
-      let active = g.length - 1;
+      let active = 0;
       for (let k = 0; k < g.length; k++) if (t >= g[k].s) active = k;
       const line = el('span');
       g.forEach((w, k) => {
@@ -1354,47 +1331,38 @@ function drawOverlay() {
   });
   if (edIsCompiled()) {
     document.querySelectorAll('#ed-segs-list .seg-item').forEach((row, i) => {
-      row.classList.toggle('now', i === ED.curSeg);
+      row.classList.toggle('now', edSegmentIndex(i) === ED.curSeg);
     });
   }
 }
 
 function edLoop() {
   const v = $('ed-video');
-  if (ED.clip) {
-    if (edIsCompiled()) {
-      const sg = ED.segments[ED.curSeg] || ED.segments[0];
-      if (v.currentTime >= sg.e) {
-        if (ED.curSeg + 1 < ED.segments.length) {
-          ED.curSeg += 1;
-          v.currentTime = ED.segments[ED.curSeg].s;
-        } else {
-          v.pause();
-          ED.curSeg = 0;
-          v.currentTime = ED.segments[0].s;
-        }
-      }
-    } else if (v.currentTime >= ED.end_s) {
-      v.pause();
-      v.currentTime = ED.start_s;
-    }
-  }
+  const sg = ED.timeline[ED.curSeg];
+  if (sg && !v.seeking && v.currentTime >= sg.e) edAdvance();
   drawOverlay();
   if (!v.paused) ED.raf = requestAnimationFrame(edLoop);
 }
 
+function edAdvance() {
+  const v = $('ed-video');
+  const next = ED.curSeg + 1;
+  const finished = next >= ED.timeline.length;
+  if (finished) v.pause();
+  ED.curSeg = finished ? 0 : next;
+  v.currentTime = ED.timeline[ED.curSeg].s;
+  if (!finished && v.paused) v.play().catch(() => {});
+}
+
+$('ed-video').addEventListener('ended', () => {
+  if (ED.timeline.length && $('ed-video').ended) edAdvance();
+});
 $('ed-play').onclick = () => {
   const v = $('ed-video');
+  const sg = ED.timeline[ED.curSeg];
+  if (!sg) return;
   if (v.paused) {
-    if (edIsCompiled()) {
-      const sg = ED.segments[ED.curSeg] || ED.segments[0];
-      if (v.currentTime < sg.s || v.currentTime >= sg.e) {
-        ED.curSeg = 0;
-        v.currentTime = ED.segments[0].s;
-      }
-    } else if (v.currentTime < ED.start_s || v.currentTime >= ED.end_s) {
-      v.currentTime = ED.start_s;
-    }
+    if (v.currentTime < sg.s || v.currentTime >= sg.e) v.currentTime = sg.s;
     v.play().catch(() => {});
   } else v.pause();
 };
@@ -1403,6 +1371,7 @@ $('ed-video').addEventListener('pause', () => { $('ed-play').textContent = 'Puta
 $('ed-video').addEventListener('seeked', drawOverlay);
 $('ed-seek').addEventListener('input', () => {
   const m = edMapRelToSrc(Number($('ed-seek').value));
+  if (!m) return;
   ED.curSeg = m.segIdx;
   $('ed-video').currentTime = m.srcT;
 });
@@ -1414,7 +1383,7 @@ function renderWords() {
   box.innerHTML = '';
   for (const w of ED.words) {
     const val = ED.overrides[w.i] ?? w.orig;
-    const inp = el('input', { value: val, placeholder: w.orig, 'data-s': w.s, 'data-e': w.e, 'aria-label': `Kata ${w.orig}`, title: `Asli: ${w.orig}` });
+    const inp = el('input', { value: val, placeholder: w.orig, 'data-i': w.i, 'data-s': w.s, 'data-e': w.e, 'aria-label': `Kata ${w.orig}`, title: `Asli: ${w.orig}` });
     const fit = () => { inp.style.width = `calc(${Math.max(3, (inp.value || w.orig).length + 1)}ch + 14px)`; };
     const mark = () => {
       const v = inp.value;
@@ -1423,12 +1392,19 @@ function renderWords() {
     };
     inp.addEventListener('focus', () => {
       if (w.seg != null) ED.curSeg = w.seg;
-      $('ed-video').currentTime = (w.src_s != null ? w.src_s : ED.start_s + w.s) + 0.01;
+      $('ed-video').currentTime = w.src_s;
     });
     inp.addEventListener('input', () => {
       if (inp.value === w.orig) delete ED.overrides[w.i];
       else ED.overrides[w.i] = inp.value;
-      fit(); mark(); drawOverlay();
+      fit(); mark();
+      for (const copy of box.querySelectorAll(`input[data-i="${w.i}"]`)) {
+        copy.value = inp.value;
+        copy.style.width = inp.style.width;
+        copy.classList.toggle('edited', inp.classList.contains('edited'));
+        copy.classList.toggle('deleted', inp.classList.contains('deleted'));
+      }
+      drawOverlay();
     });
     fit(); mark();
     box.append(inp);
@@ -1542,7 +1518,7 @@ async function edSave(render) {
     format: ED.format, face_tracking: $('ed-face').checked, gaming_split: Number($('ed-split').value) / 100,
     gaming_crop: ED.gamingCrop,
     hook_clip_on: $('ed-hook-clip').checked,
-    peak_s: Number($('ed-peak').value),
+    peak_s: ED.peak,
     start_s: ED.start_s,
     end_s: ED.end_s,
   };
