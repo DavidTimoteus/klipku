@@ -174,7 +174,25 @@ drop.addEventListener('drop', (ev) => {
 
 // ---------- 2. format ----------
 
-const fmtChoice = choice('format', (v) => $('split-box').classList.toggle('hidden', v !== 'gaming916'));
+const FORMAT_SIZES = {
+  vertical: [[720, 1280], [1080, 1920], [1440, 2560], [2160, 3840]],
+  square: [[720, 720], [1080, 1080], [1440, 1440], [2160, 2160]],
+  landscape: [[1280, 720], [1920, 1080], [2560, 1440], [3840, 2160]],
+};
+
+function updateResolutionLabels(format) {
+  const sizes = FORMAT_SIZES[format] || FORMAT_SIZES.vertical;
+  Array.from($('res').options).forEach((option, i) => {
+    const label = { '2k': '2K', '4k': '4K' }[option.value] || option.value;
+    option.textContent = `${label} · ${sizes[i].join('×')}`;
+  });
+}
+
+const fmtChoice = choice('format', (v) => {
+  $('split-box').classList.toggle('hidden', v !== 'gaming916');
+  updateResolutionLabels(v);
+});
+updateResolutionLabels(fmtChoice.get());
 $('split').addEventListener('input', () => { $('split-val').textContent = `${$('split').value}%`; });
 
 // ---------- 3. caption (preset dipilih di sini, dirender oleh renderPresets) ----------
@@ -762,15 +780,16 @@ let layoutTimer;
 let currentLayout;
 
 function refreshLayout() {
+  closeRenderedFrame();
   const revision = ++layoutRequest;
   clearTimeout(layoutTimer);
   currentLayout = null;
   if (!ED.clip || gcIsManual()) return;
   const cid = ED.clip.id;
   const body = {
-    format: ED.format, face_tracking: $('ed-face').checked, gaming_split: gcSplit(),
+    format: ED.format, face_tracking: $('ed-face').checked, gaming_split: gcSplit(), gaming_crop: ED.gamingCrop,
     start_s: ED.start_s, end_s: ED.end_s, segments: ED.segments,
-    hook_clip_on: $('ed-hook-clip').checked, peak_s: ED.peak,
+    hook_clip_on: $('ed-hook-clip').checked, peak_s: ED.peak, format_options: ED.formatOptions,
   };
   $('ed-stage-hint').textContent = 'Memuat framing…';
   layoutTimer = setTimeout(async () => {
@@ -809,7 +828,12 @@ function drawLayoutFrame(canvas, video) {
   if (shot.boxes) {
     const sx = vw / layout.source_width, sy = vh / layout.source_height;
     const top = shot.boxes.length === 1 ? h : Math.round(h * (shot.top || layout.height / 2) / layout.height);
-    shot.boxes.forEach(([bw, bh, x, y], i) => {
+    shot.boxes.forEach((box, i) => {
+      if (!box) {
+        drawVideoFit(ctx, video, w, i ? h - top : top, i ? top : 0);
+        return;
+      }
+      const [bw, bh, x, y] = box;
       ctx.drawImage(video, x * sx, y * sy, bw * sx, bh * sy, 0, i ? top : 0, w, i ? h - top : top);
     });
     return;
@@ -817,12 +841,18 @@ function drawLayoutFrame(canvas, video) {
   if (shot.kind === 'blur') {
     const fill = Math.max(w / vw, h / vh);
     ctx.save();
-    ctx.filter = `blur(${Math.max(1, 24 * w / layout.width)}px) brightness(88%)`;
+    ctx.filter = `blur(${Math.max(1, shot.blur * w / layout.width)}px) brightness(${1 - shot.dim})`;
     ctx.drawImage(video, (w - vw * fill) / 2, (h - vh * fill) / 2, vw * fill, vh * fill);
     ctx.restore();
   }
   const fit = Math.min(w / vw, h / vh);
-  ctx.drawImage(video, (w - vw * fit) / 2, (h - vh * fit) / 2, vw * fit, vh * fit);
+  ctx.drawImage(video, (w - vw * fit) / 2, (h - vh * fit) * (shot.y ?? 0.5), vw * fit, vh * fit);
+}
+
+function drawVideoFit(ctx, video, w, h, y) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const fit = Math.min(w / vw, h / vh);
+  ctx.drawImage(video, (w - vw * fit) / 2, y + (h - vh * fit) / 2, vw * fit, vh * fit);
 }
 
 function gcDrawCanvases() {
@@ -867,15 +897,18 @@ function gcDrawCanvases() {
   ctx2.fillStyle = '#06090f';
   ctx2.fillRect(0, 0, pw, ph);
   if (hasVideo) {
-    const split = gcSplit();
-    const topH = Math.round(ph * split);
-    const botH = ph - topH;
-    const [fx, fy, fw, fh] = ED.gamingCrop.facecam;
-    const [gx, gy, gw, gh] = ED.gamingCrop.gameplay;
-    ctx2.drawImage(v, fx * v.videoWidth, fy * v.videoHeight, fw * v.videoWidth, fh * v.videoHeight, 0, 0, pw, topH);
-    ctx2.drawImage(v, gx * v.videoWidth, gy * v.videoHeight, gw * v.videoWidth, gh * v.videoHeight, 0, topH, pw, botH);
-    ctx2.fillStyle = 'rgba(255, 255, 255, 0.18)';
-    ctx2.fillRect(0, topH - 1, pw, 2);
+    const faceH = Math.round(ph * gcSplit());
+    const gameplayH = ph - faceH;
+    const faceY = ED.gamingCrop.swap ? gameplayH : 0;
+    const gameplayY = ED.gamingCrop.swap ? 0 : faceH;
+    for (const [key, y, h] of [['facecam', faceY, faceH], ['gameplay', gameplayY, gameplayH]]) {
+      if (key === 'gameplay' && ED.gamingCrop.gameplay_fit) {
+        drawVideoFit(ctx2, v, pw, h, y);
+        continue;
+      }
+      const [x, sy, sw, sh] = ED.gamingCrop[key];
+      ctx2.drawImage(v, x * v.videoWidth, sy * v.videoHeight, sw * v.videoWidth, sh * v.videoHeight, 0, y, pw, h);
+    }
   }
 }
 
@@ -1170,6 +1203,7 @@ async function openEditor(cid) {
   ED.timeline = r.timeline;
   ED.peak = r.clip.peak_s;
   ED.clip = r.clip;
+  ED.formatOptions = JSON.parse(r.clip.format_options || '{}');
   ED.words = r.words;
   ED.overrides = JSON.parse(r.clip.caption_overrides || '{}');
   ED.styleId = r.clip.caption_style_id || (r.style && r.style.id);
@@ -1182,6 +1216,7 @@ async function openEditor(cid) {
   let gc = {};
   try { gc = JSON.parse(r.clip.gaming_crop || '{}'); } catch { gc = {}; }
   ED.gamingCrop = {
+    ...gc,
     mode: gc.mode === 'manual' ? 'manual' : 'auto',
     facecam: Array.isArray(gc.facecam) ? gc.facecam : null,
     gameplay: Array.isArray(gc.gameplay) ? gc.gameplay : null,
@@ -1241,12 +1276,82 @@ function edHookUi() {
   $('ed-peak-info').textContent = ED.timeline.map(sg => `${fmtDurDec(sg.s)}–${fmtDurDec(sg.e)}`).join(' → ');
 
 }
+const FRAMING_FIELDS = ['mode', 'x', 'y', 'zoom', 'background', 'blur', 'dim'];
+
+function framingSettings() {
+  return {
+    mode: 'auto', x: 0.5, y: 0.5, zoom: 1, blur: 24, dim: 0.08,
+    ...(ED.formatOptions?.[ED.format] || {}),
+    background: ED.formatOptions?.[ED.format]?.background || (ED.format === 'blurbg916' ? 'blur' : 'black'),
+  };
+}
+
+function showShotFraming() {
+  const shot = currentShot();
+  const options = framingSettings();
+  const panel = $('ed-shot-framing');
+  const visible = ED.format === 'face916' && options.mode === 'auto' && shot?.e > shot?.s;
+  panel.classList.toggle('hidden', !visible);
+  if (!visible) { delete panel.dataset.range; return; }
+  const range = `${shot.s}-${shot.e}`;
+  if (panel.dataset.range === range) return;
+  panel.dataset.range = range;
+  const saved = options.shots?.find((item) => item.s === shot.s && item.e === shot.e);
+  $('ed-shot-range').textContent = `Shot ${fmtDur(shot.s)}–${fmtDur(shot.e)}`;
+  for (const key of ['x', 'y', 'zoom']) $(`ed-shot-${key}`).value = saved?.[key] ?? (key === 'zoom' ? 1 : 0.5);
+}
+
+function setShotFraming(reset) {
+  const shot = currentShot();
+  if (!shot || shot.e <= shot.s) return;
+  const options = framingSettings();
+  const shots = (options.shots || []).filter((item) => item.s !== shot.s || item.e !== shot.e);
+  if (!reset && shots.length >= 150) return toast('Maksimal 150 override shot.', true);
+  if (!reset) shots.push({ s: shot.s, e: shot.e, x: Number($('ed-shot-x').value),
+    y: Number($('ed-shot-y').value), zoom: Number($('ed-shot-zoom').value) });
+  ED.formatOptions.face916 = { ...options, shots };
+  delete $('ed-shot-framing').dataset.range;
+  refreshLayout();
+}
+$('ed-shot-apply').onclick = () => setShotFraming(false);
+$('ed-shot-reset').onclick = () => setShotFraming(true);
+
+function showFraming() {
+  const blurPreset = ED.format === 'blurbg916';
+  const options = framingSettings();
+  const fit = blurPreset || options.mode === 'fit' || (ED.format === 'landscape' && options.mode === 'auto');
+  const fill = !blurPreset && options.mode === 'fill';
+  const visible = { mode: !blurPreset, x: fill, y: fill || fit, zoom: fill,
+    background: fit, blur: fit && options.background === 'blur', dim: fit && options.background === 'blur' };
+  $('ed-framing').classList.toggle('hidden', ED.format === 'gaming916');
+  for (const key of FRAMING_FIELDS) {
+    $(`ed-framing-${key}`).value = options[key];
+    $(`ed-framing-${key}-label`).classList.toggle('hidden', !visible[key]);
+  }
+}
+
+for (const key of FRAMING_FIELDS) {
+  $(`ed-framing-${key}`).addEventListener('input', (event) => {
+    if (!ED.clip) return;
+    const input = event.target;
+    const value = input.type === 'range' ? Number(input.value) : input.value;
+    ED.formatOptions[ED.format] = { ...framingSettings(), [key]: value };
+    if (input.tagName === 'SELECT') showFraming();
+    refreshLayout();
+  });
+}
+
 function edFormatUi() {
   const f = ED.format;
   const isGaming = f === 'gaming916';
   const manual = gcIsManual();
   $('ed-split-box').classList.toggle('hidden', !isGaming);
   $('ed-gmode-box').classList.toggle('hidden', !isGaming);
+  $('ed-gaming-layout').classList.toggle('hidden', !isGaming);
+  $('ed-gameplay-fit').checked = !!ED.gamingCrop.gameplay_fit;
+  $('ed-gaming-swap').checked = !!ED.gamingCrop.swap;
+  $('ed-no-facecam').checked = ED.gamingCrop.no_facecam === 'fit';
+  $('ed-no-facecam').disabled = manual;
   $('ed-crop-box').classList.toggle('hidden', !manual);
   $('ed-split-val').textContent = `${$('ed-split').value}%`;
   $('ed-face').disabled = !['face916', 'square', 'gaming916'].includes(f) || manual;
@@ -1254,6 +1359,7 @@ function edFormatUi() {
     ? 'Preview langsung sesuai area Facecam (atas) dan Gameplay (bawah) yang kamu pilih.'
     : 'Preview memakai video sumber dengan crop tengah. Posisi wajah dan layout 2 orang terlihat di hasil render.';
   edStageShape();
+  showFraming();
   refreshLayout();
   edHookUi();
   if (manual) gcRenderBoxes();
@@ -1261,6 +1367,12 @@ function edFormatUi() {
 }
 $('ed-split').addEventListener('input', edFormatUi);
 $('ed-face').addEventListener('change', edFormatUi);
+for (const [id, key] of [['ed-gameplay-fit', 'gameplay_fit'], ['ed-gaming-swap', 'swap'], ['ed-no-facecam', 'no_facecam']]) {
+  $(id).addEventListener('change', () => {
+    ED.gamingCrop[key] = $(id).checked ? (key === 'no_facecam' ? 'fit' : true) : false;
+    edFormatUi();
+  });
+}
 $('ed-hook-clip').addEventListener('change', () => { refreshLayout(); edRefreshWords(); });
 $('ed-peak').addEventListener('input', () => {
   ED.peak = Number($('ed-peak').value);
@@ -1271,6 +1383,7 @@ $('ed-peak').addEventListener('input', () => {
 function drawOverlay() {
   if (!ED.clip || !$('view-editor').classList.contains('on')) return;
   gcDrawCanvases();
+  showShotFraming();
   const st = edStyle();
   if (!st) return;
   const t = edRel();
@@ -1283,7 +1396,11 @@ function drawOverlay() {
   cap.innerHTML = '';
   let y = st.position_y;
   if (currentShot()?.kind === 'dual') y = 0.5;
-  if (ED.format === 'gaming916') y = Number($('ed-split').value) / 100;
+  if (ED.format === 'gaming916') {
+    const shot = currentShot();
+    if (gcIsManual()) y = ED.gamingCrop.swap ? 1 - gcSplit() : gcSplit();
+    else if (shot?.kind === 'gaming') y = shot.top / currentLayout.height;
+  }
   cap.style.top = `${y * 100}%`;
   if ($('ed-subs').checked) {
     const groups = groupWords(edActiveWords().filter(w => w.seg === ED.curSeg), Math.max(1, st.words_per_line || 3));
@@ -1509,20 +1626,63 @@ $('ed-regen').onclick = async () => {
   b.disabled = false; b.textContent = 'Buat ulang dengan AI';
 };
 
-async function edSave(render) {
-  if (ED.styleId === '__draft') return toast('Simpan preset baru dulu, atau pilih salah satu preset.', true);
+let frameRevision = 0;
+
+function closeRenderedFrame() {
+  frameRevision++;
+  const img = $('ed-frame');
+  if (img.getAttribute('src')) URL.revokeObjectURL(img.src);
+  img.removeAttribute('src');
+  $('ed-frame-result').classList.add('hidden');
+  $('ed-close-frame').classList.add('hidden');
+}
+$('ed-close-frame').onclick = closeRenderedFrame;
+$('view-editor').addEventListener('input', closeRenderedFrame);
+
+$('ed-check-frame').onclick = async () => {
+  if (!ED.clip || ED.styleId === '__draft') return toast('Pilih preset caption yang tersimpan.', true);
+  closeRenderedFrame();
+  const revision = frameRevision;
+  const button = $('ed-check-frame');
+  const draft = edPayload();
+  button.disabled = true;
+  try {
+    const result = await fetch(B.url + `/clips/${ED.clip.id}/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Klipku-Token': B.token },
+      body: JSON.stringify({ ...draft, timestamp: edRel() }),
+    });
+    if (!result.ok) throw new Error((await result.json()).detail);
+    const image = await result.blob();
+    if (revision !== frameRevision) return;
+    $('ed-frame').src = URL.createObjectURL(image);
+    $('ed-frame-msg').textContent = result.headers.get('X-Klipku-Provisional') === 'true'
+      ? 'Framing sementara. Analisis wajah belum tersedia untuk potongan ini.'
+      : 'Frame FFmpeg dengan caption dan watermark.';
+    $('ed-frame-result').classList.remove('hidden');
+    $('ed-close-frame').classList.remove('hidden');
+  } catch (err) {
+    if (revision === frameRevision) toast(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+};
+
+function edPayload() {
   if (gcIsManual()) gcEnsureBoxes();
-  const payload = {
+  return {
     hook_title: $('ed-title').value, title_overlay: $('ed-title-ov').checked, subtitle_on: $('ed-subs').checked,
     caption_style_id: ED.styleId, caption_overrides: ED.overrides,
-    format: ED.format, face_tracking: $('ed-face').checked, gaming_split: Number($('ed-split').value) / 100,
-    gaming_crop: ED.gamingCrop,
-    hook_clip_on: $('ed-hook-clip').checked,
-    peak_s: ED.peak,
-    start_s: ED.start_s,
-    end_s: ED.end_s,
+    format: ED.format, face_tracking: $('ed-face').checked, gaming_split: gcSplit(), gaming_crop: ED.gamingCrop,
+    hook_clip_on: $('ed-hook-clip').checked, peak_s: ED.peak, format_options: ED.formatOptions,
+    start_s: ED.start_s, end_s: ED.end_s,
+    ...(edIsCompiled() ? { segments: ED.segments } : {}),
   };
-  if (edIsCompiled()) payload.segments = ED.segments;
+}
+
+async function edSave(render) {
+  if (ED.styleId === '__draft') return toast('Simpan preset baru dulu, atau pilih salah satu preset.', true);
+  const payload = edPayload();
   try {
     await api(`/clips/${ED.clip.id}`, { method: 'PATCH', body: payload });
     if (render) {

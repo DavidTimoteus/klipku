@@ -243,44 +243,28 @@ class TestConcurrentRerenderGuard:
         # The original job must NOT have been replaced
         assert pipeline._jobs[sid] is active_job
 
-    def test_rerender_allowed_when_done(self):
-        """render_again succeeds when session stage is 'done' (finished)."""
-        import pipeline
-        from proc import Job
-
-        sid = "test-session-done"
-        old_job = Job()
-        pipeline._jobs[sid] = old_job
-
-        with patch.object(pipeline.db, "one", return_value={"stage": "done"}):
-            pipeline.render_again(sid)
-
-        # Job was replaced
-        assert pipeline._jobs[sid] is not old_job
-
-    def test_rerender_allowed_when_cancelled(self):
-        """render_again succeeds when the existing Job has been cancelled."""
+    def test_cancelled_job_cannot_be_replaced_until_worker_finishes(self):
         import pipeline
         from proc import Job
 
         sid = "test-session-cancelled"
-        cancelled_job = Job()
-        cancelled_job.cancel()
-        pipeline._jobs[sid] = cancelled_job
+        job = Job()
+        job.cancel()
+        pipeline._jobs[sid] = job
+        with pytest.raises(pipeline.SessionBusy):
+            pipeline.render_again(sid)
+        assert pipeline._jobs[sid] is job
 
-        pipeline.render_again(sid)
-
-        # Job was replaced
-        assert pipeline._jobs[sid] is not cancelled_job
-
-    def test_rerender_allowed_when_no_prior_job(self):
-        """render_again succeeds when there's no prior Job for the session."""
+    def test_rerender_registers_job_before_it_starts(self):
         import pipeline
 
         sid = "test-session-new"
-        pipeline.render_again(sid)
-
+        with patch.object(pipeline.db, "update"), patch.object(pipeline._q, "put") as put:
+            pipeline.render_again(sid)
+            with pytest.raises(pipeline.SessionBusy):
+                pipeline.render_again(sid)
         assert sid in pipeline._jobs
+        assert put.call_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -354,11 +338,15 @@ class TestAggregateFailureReporting:
         updates_captured = {}
 
         def fake_update(table, id_, fields, key="id"):
+            if table == "clips":
+                next(clip for clip in clips if clip["id"] == id_).update(fields)
             if table == "sessions" and "stage" in fields:
                 updates_captured["stage"] = fields["stage"]
                 updates_captured["error"] = fields.get("error")
 
         def fake_db_one(sql, args=()):
+            if "COUNT(*)" in sql:
+                return {"total": len(clips), "failed": sum(clip["status"] == "failed" for clip in clips)}
             if "transcripts" in sql:
                 return {"words": "[]"}
             if "sessions" in sql:
@@ -373,7 +361,7 @@ class TestAggregateFailureReporting:
         with ExitStack() as stack:
             for p in patches:
                 stack.enter_context(p)
-            pipeline._run_render(sid, None, job)
+            pipeline._run_render(sid, None, job, info={"width": 1920, "height": 1080})
 
         assert updates_captured["stage"] == "error"
         assert "semua" in updates_captured["error"].lower() or "3" in updates_captured["error"]
@@ -404,11 +392,15 @@ class TestAggregateFailureReporting:
             return MagicMock()
 
         def fake_update(table, id_, fields, key="id"):
+            if table == "clips":
+                next(clip for clip in clips if clip["id"] == id_).update(fields)
             if table == "sessions" and "stage" in fields:
                 updates_captured["stage"] = fields["stage"]
                 updates_captured["error"] = fields.get("error")
 
         def fake_db_one(sql, args=()):
+            if "COUNT(*)" in sql:
+                return {"total": len(clips), "failed": sum(clip["status"] == "failed" for clip in clips)}
             if "transcripts" in sql:
                 return {"words": "[]"}
             if "sessions" in sql:
@@ -423,7 +415,7 @@ class TestAggregateFailureReporting:
         with ExitStack() as stack:
             for p in patches:
                 stack.enter_context(p)
-            pipeline._run_render(sid, None, job)
+            pipeline._run_render(sid, None, job, info={"width": 1920, "height": 1080})
 
         assert updates_captured["stage"] == "done"
         assert updates_captured["error"] is not None
@@ -448,11 +440,15 @@ class TestAggregateFailureReporting:
         updates_captured = {}
 
         def fake_update(table, id_, fields, key="id"):
+            if table == "clips":
+                next(clip for clip in clips if clip["id"] == id_).update(fields)
             if table == "sessions" and "stage" in fields:
                 updates_captured["stage"] = fields["stage"]
                 updates_captured["error"] = fields.get("error")
 
         def fake_db_one(sql, args=()):
+            if "COUNT(*)" in sql:
+                return {"total": len(clips), "failed": sum(clip["status"] == "failed" for clip in clips)}
             if "transcripts" in sql:
                 return {"words": "[]"}
             if "sessions" in sql:
@@ -467,7 +463,7 @@ class TestAggregateFailureReporting:
         with ExitStack() as stack:
             for p in patches:
                 stack.enter_context(p)
-            pipeline._run_render(sid, None, job)
+            pipeline._run_render(sid, None, job, info={"width": 1920, "height": 1080})
 
         assert updates_captured["stage"] == "done"
         assert updates_captured["error"] is None

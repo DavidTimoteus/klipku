@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from config import DENO, FFMPEG, FFPROBE, WEB, YUNET, DEFAULT_OUTPUT as OUTPUT
+from config import DENO, FFMPEG, FFPROBE, WEB, YUNET
 from server_util import first_line, run
 
 ASS_TEMPLATE = """[Script Info]
@@ -30,9 +30,11 @@ def ff_filter_path(p: Path) -> str:
 
 
 def selftest():
+    from pipeline import output_root
+
     results = []
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    work = OUTPUT / ".work"
+    output = output_root()
+    work = output / ".work"
     work.mkdir(exist_ok=True)
 
     # 1. ffmpeg punya filter ass + vstack (dipakai format Gaming)
@@ -45,7 +47,7 @@ def selftest():
     # 2. render 3 detik 1080x1920: atas 40% + bawah 60% (simulasi format Gaming) + caption ASS
     ass = work / "selftest.ass"
     ass.write_text(ASS_TEMPLATE, encoding="utf-8")
-    out_mp4 = OUTPUT / "klipku-selftest.mp4"
+    out_mp4 = output / "klipku-selftest.mp4"
     tmp_mp4 = work / "klipku-selftest.part.mp4"
     t0 = time.time()
     graph = (

@@ -27,6 +27,7 @@ _q: "queue.Queue[tuple]" = queue.Queue()
 _jobs: dict[str, Job] = {}
 _events: dict[str, list] = {}
 _cond = threading.Condition()
+_jobs_lock = threading.Lock()
 
 
 # ---------- event ----------
@@ -181,17 +182,17 @@ def retry(session_id):
     emit(session_id, "stage", stage="queued")
 
 
+class SessionBusy(RuntimeError):
+    pass
+
+
 def render_again(session_id, clip_ids=None):
-    # Guard: refuse to enqueue a rerender if the session already has an active
-    # pipeline or render job running — replacing its Job would orphan the
-    # running work and lose the ability to cancel it.
-    existing = _jobs.get(session_id)
-    if existing and not existing.cancelled.is_set():
-        s = db.one("SELECT stage FROM sessions WHERE id=?", (session_id,))
-        if s and s["stage"] in ("queued", "fetch", "transcribe", "detect", "render"):
-            raise RuntimeError("Sesi ini masih dalam proses, tunggu selesai atau batalkan dulu.")
-    _jobs[session_id] = Job()
-    _q.put(("render", session_id, {"clip_ids": clip_ids}))
+    with _jobs_lock:
+        if session_id in _jobs:
+            raise SessionBusy("Sesi ini masih dalam proses, tunggu hingga selesai.")
+        db.update("sessions", session_id, {"stage": "queued", "error": None})
+        _jobs[session_id] = Job()
+        _q.put(("render", session_id, {"clip_ids": clip_ids}))
 
 
 def cancel(session_id):
@@ -217,7 +218,7 @@ def _worker():
                 _run_render(sid, opts.get("clip_ids"), job)
         except Cancelled:
             db.update("sessions", sid, {"stage": "cancelled", "error": None})
-            db.exec_("UPDATE clips SET status='cancelled' WHERE session_id=? AND status IN ('pending','rendering')", (sid,))
+            db.exec_("UPDATE clips SET status='cancelled' WHERE session_id=? AND status IN ('pending','tracking','rendering')", (sid,))
             emit(sid, "stage", stage="cancelled")
             log_line(sid, "Dibatalkan.")
         except Exception as e:  # noqa: BLE001
@@ -226,6 +227,9 @@ def _worker():
             emit(sid, "stage", stage="error", error=msg)
             log_line(sid, "ERROR " + msg + "\n" + traceback.format_exc()[-1500:])
         finally:
+            with _jobs_lock:
+                if _jobs.get(sid) is job:
+                    _jobs.pop(sid)
             _q.task_done()
 
 
@@ -333,7 +337,6 @@ def _run_render(sid, clip_ids, job: Job, info=None):
     work.mkdir(parents=True, exist_ok=True)
     res = result_dir(s)
     res.mkdir(parents=True, exist_ok=True)
-    failed = 0
     for i, c in enumerate(clips):
         job.check()
         db.update("clips", c["id"], {"status": "rendering", "error": None})
@@ -373,20 +376,21 @@ def _run_render(sid, clip_ids, job: Job, info=None):
         except Cancelled:
             raise
         except Exception as e:  # noqa: BLE001  satu klip gagal tidak membatalkan yang lain
-            failed += 1
             db.update("clips", c["id"], {"status": "failed", "error": str(e)[-500:]})
             emit(sid, "clip", id=c["id"], status="failed", error=str(e)[-300:])
             log_line(sid, f"Klip {c['rank']} gagal: {e}")
     progress(sid, "render", 100, f"{len(clips)} klip selesai", force=True)
-    # Aggregate failures: if ALL clips failed, the session is an error, not done
-    if failed and failed >= len(clips):
+    counts = db.one("SELECT COUNT(*) AS total, SUM(status='failed') AS failed "
+                    "FROM clips WHERE session_id=?", (sid,))
+    failed, total = counts["failed"] or 0, counts["total"]
+    if failed and failed == total:
         db.update("sessions", sid, {"stage": "error", "error": f"Semua {failed} klip gagal dirender"})
         emit(sid, "stage", stage="error", error=f"Semua {failed} klip gagal dirender")
         log_line(sid, f"ERROR: semua {failed} klip gagal.")
     elif failed:
-        db.update("sessions", sid, {"stage": "done", "error": f"{failed} dari {len(clips)} klip gagal"})
+        db.update("sessions", sid, {"stage": "done", "error": f"{failed} dari {total} klip gagal"})
         emit(sid, "stage", stage="done", failed=failed)
-        log_line(sid, f"Selesai dengan {failed} dari {len(clips)} klip gagal.")
+        log_line(sid, f"Selesai dengan {failed} dari {total} klip gagal.")
     else:
         db.update("sessions", sid, {"stage": "done", "error": None})
         emit(sid, "stage", stage="done", failed=0)
@@ -421,6 +425,7 @@ def _analysis(sid, s, c, src, job, on_progress=None):
             # Hook 5 detik di depan + segmen cerita utama: analisis keduanya lalu gabungkan timeline shot
             tot = sum(max(0.1, se - ss) for ss, se in segs)
             shots, samples, fc = [], 0, None
+            facecams = []
             offset = 0.0
             for ss, se in segs:
                 d = max(0.1, se - ss)
@@ -428,11 +433,12 @@ def _analysis(sid, s, c, src, job, on_progress=None):
                 part = analyze(src, ss, d, s["width"], s["height"], job, s["fps"] or 30.0, sub_cb)
                 for sh in part["shots"]:
                     shots.append({**sh, "s": round(sh["s"] + offset, 4), "e": round(sh["e"] + offset, 4)})
+                facecams.append({"s": offset, "e": offset + d, "facecam": part.get("facecam")})
                 samples += part.get("samples", 0)
                 if part.get("facecam"):
                     fc = part["facecam"]
                 offset += d
-            a = {"shots": shots, "facecam": fc, "samples": samples}
+            a = {"shots": shots, "facecam": fc, "facecams": facecams, "samples": samples}
     except Cancelled:
         raise
     except Exception as e:  # noqa: BLE001  tracking gagal: render tetap jalan dengan crop tengah

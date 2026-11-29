@@ -53,6 +53,8 @@ def _migrate(c):
     if "heatmap" not in scols:
         c.execute("ALTER TABLE sessions ADD COLUMN heatmap TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(heatmap))")
     cols = {r[1] for r in c.execute("PRAGMA table_info(clips)")}
+    if "format_options" not in cols:
+        c.execute("ALTER TABLE clips ADD COLUMN format_options TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(format_options))")
     if "title_overlay" not in cols:
         c.execute("ALTER TABLE clips ADD COLUMN title_overlay INTEGER NOT NULL DEFAULT 0 CHECK (title_overlay IN (0,1))")
     if "gaming_crop" not in cols:

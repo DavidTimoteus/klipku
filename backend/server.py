@@ -9,12 +9,14 @@ import json
 import math
 import platform
 import sys
+import threading
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 import config
@@ -36,6 +38,7 @@ app.add_middleware(
     allow_origins=["null", "file://"],
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
     allow_headers=["X-Klipku-Token", "Content-Type"],
+    expose_headers=["X-Klipku-Provisional"],
 )
 
 
@@ -430,7 +433,10 @@ def active_session():
 def render_all(sid: str):
     if not db.one("SELECT id FROM sessions WHERE id=?", (sid,)):
         raise HTTPException(404, "sesi tidak ada")
-    pipeline.render_again(sid)
+    try:
+        pipeline.render_again(sid)
+    except pipeline.SessionBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {"ok": True}
 
 
@@ -473,6 +479,11 @@ def _clean_gaming_crop(raw) -> str:
     if mode not in ("auto", "manual"):
         mode = "auto"
     out = {"mode": mode}
+    for key in ("swap", "gameplay_fit"):
+        if raw.get(key) is True:
+            out[key] = True
+    if raw.get("no_facecam") == "fit":
+        out["no_facecam"] = "fit"
     for k in ("facecam", "gameplay"):
         rect = _clean_rect(raw.get(k))
         if rect:
@@ -502,6 +513,25 @@ def _clean_segments(raw, max_dur: float | None = None) -> list[dict]:
     return out
 
 
+class ShotCropIn(BaseModel):
+    s: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+    e: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+    x: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+    y: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+    zoom: Annotated[float, Field(ge=1, le=3, allow_inf_nan=False)]
+
+
+class FramingIn(BaseModel):
+    shots: list[ShotCropIn] = Field(default_factory=list, max_length=150)
+    mode: Literal["auto", "fit", "fill"] = "auto"
+    x: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.5
+    y: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.5
+    zoom: Annotated[float, Field(ge=1, le=3, allow_inf_nan=False)] = 1
+    background: Literal["black", "blur"] | None = None
+    blur: Annotated[int, Field(ge=2, le=48)] = 24
+    dim: Annotated[float, Field(ge=0, le=0.5, allow_inf_nan=False)] = 0.08
+
+
 class ClipPatch(BaseModel):
     caption_style_id: str | None = None
     caption_overrides: dict[str, str] | None = None
@@ -516,6 +546,7 @@ class ClipPatch(BaseModel):
     resolution: Resolution | None = None
     gaming_split: GamingSplit | None = None
     gaming_crop: dict | None = None
+    format_options: dict[Format, FramingIn] | None = None
     start_s: float | None = None
     end_s: float | None = None
 
@@ -545,10 +576,12 @@ def patch_clip(cid: str, body: ClipPatch):
         if max_dur and max_dur > 0:
             pk = min(pk, max_dur)
         data["peak_s"] = pk
+    if "format_options" in data:
+        data["format_options"] = json.dumps(data["format_options"] or {})
     if "gaming_crop" in data:
         data["gaming_crop"] = _clean_gaming_crop(data["gaming_crop"])
     if "caption_overrides" in data:
-        clean = {str(int(k)): str(v)[:60] for k, v in (data["caption_overrides"] or {}).items() if str(k).isdigit()}
+        clean = {str(int(k)): str(v)[:60] for k, v in (data["caption_overrides"] or {}).items() if k.isascii() and k.isdecimal() and len(k) < 12}
         data["caption_overrides"] = json.dumps(clean, ensure_ascii=False)
     if data.get("caption_style_id") and not db.one("SELECT id FROM caption_styles WHERE id=?",
                                                     (data["caption_style_id"],)):
@@ -585,6 +618,8 @@ class LayoutIn(BaseModel):
     format: Format
     face_tracking: bool
     gaming_split: GamingSplit = 0.40
+    gaming_crop: dict = Field(default_factory=dict)
+    format_options: dict[Format, FramingIn] = Field(default_factory=dict)
     start_s: float
     end_s: float
     segments: list[dict] = Field(default_factory=list)
@@ -605,14 +640,78 @@ def clip_layout(cid: str, body: LayoutIn):
     if not sw or not sh:
         raise HTTPException(409, "Ukuran video sumber belum tersedia")
     draft = {**row, **body.model_dump(), "segments": json.dumps(_clean_segments(body.segments, row["duration_s"]))}
-    tracked = body.face_tracking and body.format in pipeline.TRACKED
+    tracked = (body.face_tracking and body.format in pipeline.TRACKED
+               and not (body.format == "gaming916" and body.gaming_crop.get("mode") == "manual"))
     analysis = None
     if tracked and row["analysis"] and clip_segments(draft, row["duration_s"]) == clip_segments(row, row["duration_s"]):
         analysis = json.loads(row["analysis"])
     W, H = out_size(body.format, row["resolution"])
     return {"width": W, "height": H, "source_width": sw, "source_height": sh,
             "provisional": tracked and analysis is None,
-            "shots": format_layout(body.format, sw, sh, W, H, body.gaming_split, analysis)}
+            "shots": format_layout(body.format, sw, sh, W, H, body.gaming_split, analysis, json.loads(_clean_gaming_crop(body.gaming_crop)),
+                                   framing=body.model_dump()["format_options"].get(body.format))}
+
+
+class PreviewIn(ClipPatch):
+    timestamp: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 0
+
+
+_preview_slot = threading.BoundedSemaphore(1)
+
+
+@app.post("/clips/{cid}/preview")
+def clip_preview(cid: str, body: PreviewIn):
+    from proc import Job, probe
+    from render import clip_segments, render_preview
+
+    row = db.one("SELECT c.*, s.source_path, s.width, s.height, s.duration_s, t.path AS analysis, tr.words "
+                 "FROM clips c JOIN sessions s ON s.id=c.session_id LEFT JOIN crop_tracks t ON t.clip_id=c.id "
+                 "LEFT JOIN transcripts tr ON tr.session_id=c.session_id WHERE c.id=?", (cid,))
+    if not row:
+        raise HTTPException(404, "klip tidak ada")
+    src = Path(row["source_path"] or "")
+    if not src.is_file():
+        raise HTTPException(404, "Video sumber sudah tidak tersedia")
+    draft = {**row, **body.model_dump(exclude_none=True, exclude={"timestamp"})}
+    for key in ("start_s", "end_s", "peak_s"):
+        if draft[key] is not None and not math.isfinite(draft[key]):
+            raise HTTPException(400, "Waktu klip tidak valid")
+    duration = row["duration_s"]
+    if body.segments is not None:
+        draft["segments"] = json.dumps(_clean_segments(body.segments, duration))
+    if body.caption_overrides is not None:
+        draft["caption_overrides"] = json.dumps(body.caption_overrides)
+    if body.format_options is not None:
+        draft["format_options"] = json.dumps(draft["format_options"])
+    if body.gaming_crop is not None:
+        draft["gaming_crop"] = _clean_gaming_crop(body.gaming_crop)
+    if not 0 <= draft["start_s"] < draft["end_s"] <= duration:
+        raise HTTPException(400, "Rentang klip di luar video sumber")
+
+    if not _preview_slot.acquire(blocking=False):
+        raise HTTPException(409, "Preview lain sedang diproses")
+    try:
+        info = probe(src)
+        analysis = None
+        tracked = (draft["format"] in pipeline.TRACKED and draft["face_tracking"]
+                   and not (draft["format"] == "gaming916"
+                            and json.loads(draft["gaming_crop"]).get("mode") == "manual"))
+        if (tracked and row["analysis"] and
+                (info["width"], info["height"]) == (row["width"], row["height"]) and
+                clip_segments(draft, duration) == clip_segments(row, duration)):
+            analysis = json.loads(row["analysis"])
+        with TemporaryDirectory(prefix="klipku-preview-") as tmp:
+            image = render_preview(src, info["width"], info["height"], draft, json.loads(row["words"] or "[]"),
+                                   body.timestamp, Path(tmp), Job(), styles.get(draft["caption_style_id"]),
+                                   analysis, pipeline.watermark_settings(), duration)
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(422, f"Preview gagal: {exc}") from exc
+    finally:
+        _preview_slot.release()
+    return Response(image, media_type="image/jpeg", headers={
+        "Cache-Control": "no-store",
+        "X-Klipku-Provisional": str(tracked and analysis is None).lower(),
+    })
 
 
 class SessionGamingCropIn(BaseModel):
@@ -642,7 +741,10 @@ def render_clip(cid: str):
     c = db.one("SELECT session_id FROM clips WHERE id=?", (cid,))
     if not c:
         raise HTTPException(404, "klip tidak ada")
-    pipeline.render_again(c["session_id"], [cid])
+    try:
+        pipeline.render_again(c["session_id"], [cid])
+    except pipeline.SessionBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {"ok": True}
 
 
