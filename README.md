@@ -166,3 +166,17 @@ npm run dist:mac:arm64
 ```
 
 > **npm 11:** jika `npm ci` melewati postinstall Electron, jalankan `npm install-scripts approve electron` lalu ulangi `npm ci`.
+
+## Menjalankan Klipku Web secara lokal dengan Docker
+
+Dari root repo, jalankan:
+
+```bash
+docker compose up -d --build
+```
+
+Buka [http://127.0.0.1:8765](http://127.0.0.1:8765). Port hanya dipublikasikan di loopback host Docker. Untuk mengganti port, gunakan misalnya `KLIPKU_PORT=8766 docker compose up -d`.
+
+- Tempel URL atau pilih file video dari browser. Setelah render, gunakan **Unduh MP4** di kartu klip.
+- Masukkan API key di **Pengaturan**. Key dari UI tersimpan di memori sampai container dimulai ulang. Untuk memuat key pada setiap start, ekspor `KLIPKU_GROQ_API_KEY`, `KLIPKU_GEMINI_API_KEY`, atau `KLIPKU_OPENROUTER_API_KEY` yang diperlukan sebelum menjalankan Compose. Mode transkrip offline tetap memakai API key provider untuk memilih momen.
+- Riwayat, model offline, dan klip tersimpan di volume Docker `klipku-data`. Hentikan layanan dengan `docker compose down`. Untuk memperbarui paket di image, jalankan `docker compose build --pull --no-cache`, lalu `docker compose up -d`.

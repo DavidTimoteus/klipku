@@ -7,6 +7,7 @@ ENGINE = Path(os.environ.get("KLIPKU_ENGINE", Path(__file__).resolve().parent.pa
 DATA = Path(os.environ.get("KLIPKU_DATA", Path.home() / ".klipku"))
 DEFAULT_OUTPUT = Path(os.environ.get("KLIPKU_OUTPUT", Path.home() / "Videos" / "Klipku"))
 TOKEN = os.environ.get("KLIPKU_TOKEN", "")
+WEB = os.environ.get("KLIPKU_WEB") == "1"
 
 BIN = ENGINE / "bin"
 FFMPEG = BIN / f"ffmpeg{EXE}"

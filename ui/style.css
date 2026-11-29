@@ -755,10 +755,27 @@ pre {
   background: #06090f;
 }
 .ov-cap, .ov-title { position: absolute; left: 4%; right: 4%; text-align: center; transform: translateY(-50%); pointer-events: none; line-height: 1.15; z-index: 2; }
+.stage .safe-area { position: absolute; inset: 10% 8%; border: 1px dashed #fff9; pointer-events: none; z-index: 3; }
 .ov-cap span { white-space: pre-wrap; }
 .ov-title span { background: #fff; color: #111; padding: 0.15em 0.35em; font-family: "Poppins ExtraBold", var(--head); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .ed-ctrl { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
 .ed-ctrl input { flex: 1; }
+
+#ed-exports fieldset {
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#ed-exports fieldset > div, #export-list > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+#ed-exports label { display: inline-flex; align-items: center; gap: 6px; }
+#ed-exports input { width: auto; accent-color: var(--accent); }
+#ed-exports input:focus-visible { outline: 2px solid var(--accent); }
+#export-list > div { margin-top: 8px; }
 
 /* ---------- gaming manual crop ---------- */
 button.xs { padding: 4px 9px; font-size: 12px; border-radius: 7px; }

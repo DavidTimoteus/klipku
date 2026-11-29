@@ -27,6 +27,7 @@ _q: "queue.Queue[tuple]" = queue.Queue()
 _jobs: dict[str, Job] = {}
 _events: dict[str, list] = {}
 _cond = threading.Condition()
+_jobs_lock = threading.Lock()
 
 
 # ---------- event ----------
@@ -179,22 +180,38 @@ def retry(session_id):
             "caption_style_id": st.get("caption_style_id") or styles.DEFAULT_ID, "title_overlay": 0,
             "hook_clip_on": 0, "prompt": "", "compile_mode": 0, **opts}
     # pakai pengaturan terbaru: biasanya user baru memperbaiki key/mode/provider sebelum Coba lagi
-    db.update("sessions", session_id, {"stage": "queued", "error": None, "transcribe_mode": st["transcribe_mode"],
-                                       "provider": st["provider"], "model": st["model"]})
-    _jobs[session_id] = Job()
-    _q.put(("pipeline", session_id, opts))
-    emit(session_id, "stage", stage="queued")
+    with _jobs_lock:
+        if session_id in _jobs:
+            raise SessionBusy("Sesi ini masih dalam proses, tunggu hingga selesai.")
+        db.update("sessions", session_id, {"stage": "queued", "error": None,
+                                           "transcribe_mode": st["transcribe_mode"],
+                                           "provider": st["provider"], "model": st["model"]})
+        _jobs[session_id] = Job()
+        emit(session_id, "stage", stage="queued")
+        _q.put(("pipeline", session_id, opts))
+
+
+class SessionBusy(RuntimeError):
+    pass
 
 
 def render_again(session_id, clip_ids=None):
-    _jobs[session_id] = Job()
-    _q.put(("render", session_id, {"clip_ids": clip_ids}))
+    with _jobs_lock:
+        if session_id in _jobs:
+            raise SessionBusy("Sesi ini masih dalam proses, tunggu hingga selesai.")
+        db.update("sessions", session_id, {"stage": "queued", "error": None})
+        _jobs[session_id] = Job()
+        _q.put(("render", session_id, {"clip_ids": clip_ids}))
 
 
 def cancel(session_id):
     job = _jobs.get(session_id)
     if job:
         job.cancel()
+
+
+def queue_variant(vid, attempt):
+    _q.put(("variant", vid, {"attempt": attempt}))
 
 
 def start_worker():
@@ -206,6 +223,15 @@ def start_worker():
 def _worker():
     while True:
         kind, sid, opts = _q.get()
+        if kind == "variant":
+            import variants
+            try:
+                variants.run(sid, opts["attempt"])
+            except Exception:
+                traceback.print_exc()
+            finally:
+                _q.task_done()
+            continue
         job = _jobs.get(sid) or Job()
         try:
             if kind == "pipeline":
@@ -214,7 +240,7 @@ def _worker():
                 _run_render(sid, opts.get("clip_ids"), job)
         except Cancelled:
             db.update("sessions", sid, {"stage": "cancelled", "error": None})
-            db.exec_("UPDATE clips SET status='cancelled' WHERE session_id=? AND status IN ('pending','rendering')", (sid,))
+            db.exec_("UPDATE clips SET status='cancelled' WHERE session_id=? AND status IN ('pending','tracking','rendering')", (sid,))
             emit(sid, "stage", stage="cancelled")
             log_line(sid, "Dibatalkan.")
         except Exception as e:  # noqa: BLE001
@@ -223,6 +249,9 @@ def _worker():
             emit(sid, "stage", stage="error", error=msg)
             log_line(sid, "ERROR " + msg + "\n" + traceback.format_exc()[-1500:])
         finally:
+            with _jobs_lock:
+                if _jobs.get(sid) is job:
+                    _jobs.pop(sid)
             _q.task_done()
 
 
@@ -330,10 +359,10 @@ def _run_pipeline(sid, opts, job: Job):
     emit(sid, "clips")
 
     # 4. render
-    _run_render(sid, None, job)
+    _run_render(sid, None, job, info)
 
 
-def _run_render(sid, clip_ids, job: Job):
+def _run_render(sid, clip_ids, job: Job, info=None):
     s = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
     tr = db.one("SELECT words FROM transcripts WHERE session_id=?", (sid,))
     if not tr:
@@ -346,11 +375,18 @@ def _run_render(sid, clip_ids, job: Job):
     src = Path(s["source_path"])
     if not src.exists():
         raise RuntimeError(f"Video sumber sudah tidak ada: {src}")
+    # Older sessions stored coded dimensions. Rebuild tracks made from stretched frames.
+    info = info or probe(src)
+    if (s["width"], s["height"]) != (info["width"], info["height"]):
+        with db.conn() as conn:
+            conn.execute("DELETE FROM crop_tracks WHERE clip_id IN (SELECT id FROM clips WHERE session_id=?)", (sid,))
+            conn.execute("UPDATE sessions SET width=?, height=?, updated_at=? WHERE id=?",
+                         (info["width"], info["height"], db.now(), sid))
+        s.update(width=info["width"], height=info["height"])
     work = work_dir(sid, s["output_dir"])
     work.mkdir(parents=True, exist_ok=True)
     res = result_dir(s)
     res.mkdir(parents=True, exist_ok=True)
-    failed = 0
     for i, c in enumerate(clips):
         job.check()
         db.update("clips", c["id"], {"status": "rendering", "error": None})
@@ -359,7 +395,10 @@ def _run_render(sid, clip_ids, job: Job):
         label = f"Klip {i + 1} dari {n}"
         manual_gaming = c["format"] == "gaming916" and json.loads(c.get("gaming_crop") or "{}").get("mode") == "manual"
         use_track = bool(c["face_tracking"]) and c["format"] in TRACKED and not manual_gaming
-        needs_track = use_track and not db.one("SELECT 1 FROM crop_tracks WHERE clip_id=?", (c["id"],))
+        track_row = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (c["id"],)) if use_track else None
+        needs_track = use_track and read_tracking_cache(
+            track_row["path"] if track_row else None, c["format"], clip_segments(c, s.get("duration_s"))
+        ) is None
         split = 0.35 if needs_track else 0.0
 
         def track_prog(frac, i=i, n=n, label=label, split=split):
@@ -390,14 +429,25 @@ def _run_render(sid, clip_ids, job: Job):
         except Cancelled:
             raise
         except Exception as e:  # noqa: BLE001  satu klip gagal tidak membatalkan yang lain
-            failed += 1
             db.update("clips", c["id"], {"status": "failed", "error": str(e)[-500:]})
             emit(sid, "clip", id=c["id"], status="failed", error=str(e)[-300:])
             log_line(sid, f"Klip {c['rank']} gagal: {e}")
     progress(sid, "render", 100, f"{len(clips)} klip selesai", force=True)
-    db.update("sessions", sid, {"stage": "done", "error": f"{failed} klip gagal" if failed else None})
-    emit(sid, "stage", stage="done", failed=failed)
-    log_line(sid, "Selesai.")
+    counts = db.one("SELECT COUNT(*) AS total, SUM(status='failed') AS failed "
+                    "FROM clips WHERE session_id=?", (sid,))
+    failed, total = counts["failed"] or 0, counts["total"]
+    if failed and failed == total:
+        db.update("sessions", sid, {"stage": "error", "error": f"Semua {failed} klip gagal dirender"})
+        emit(sid, "stage", stage="error", error=f"Semua {failed} klip gagal dirender")
+        log_line(sid, f"ERROR: semua {failed} klip gagal.")
+    elif failed:
+        db.update("sessions", sid, {"stage": "done", "error": f"{failed} dari {total} klip gagal"})
+        emit(sid, "stage", stage="done", failed=failed)
+        log_line(sid, f"Selesai dengan {failed} dari {total} klip gagal.")
+    else:
+        db.update("sessions", sid, {"stage": "done", "error": None})
+        emit(sid, "stage", stage="done", failed=0)
+        log_line(sid, "Selesai.")
 
 
 TRACKED = {"face916", "square", "gaming916"}
@@ -411,46 +461,87 @@ def watermark_settings():
     return wm
 
 
+def read_tracking_cache(raw, fmt, segments):
+    if not raw:
+        return None
+    try:
+        analysis = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(analysis, dict):
+        return None
+    if fmt == "gaming916" and len(segments) > 1:
+        cameras = analysis.get("facecams")
+        if (not isinstance(cameras, list) or len(cameras) != len(segments)
+                or any(not isinstance(camera, dict) or not {"s", "e", "facecam"} <= camera.keys()
+                       for camera in cameras)):
+            return None
+    return analysis
+
+
 def _analysis(sid, s, c, src, job, on_progress=None):
     """Ambil analisis wajah dari cache, atau hitung (status klip: tracking)."""
-    row = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (c["id"],))
-    if row:
-        return json.loads(row["path"])
+    timeline = clip_segments(c, s.get("duration_s"))
+    with db.conn() as conn:
+        conn.execute("BEGIN")
+        current = db.one("SELECT * FROM clips WHERE id=?", (c["id"],))
+        row = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (c["id"],))
+        if row and current and clip_segments(current, s.get("duration_s")) == timeline:
+            cached = read_tracking_cache(row["path"], c["format"], timeline)
+            if cached is not None:
+                return cached
     db.update("clips", c["id"], {"status": "tracking"})
     emit(sid, "clip", id=c["id"], status="tracking")
     t0 = time.time()
+    a = compute_analysis(sid, s, c, src, job, on_progress)
+    if a is None:
+        return None
+    with db.conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = db.one("SELECT * FROM clips WHERE id=?", (c["id"],))
+        if current and clip_segments(current, s.get("duration_s")) == timeline:
+            conn.execute(
+                "INSERT OR REPLACE INTO crop_tracks(clip_id, mode, path, shots, created_at) VALUES(?,?,?,?,?)",
+                (c["id"], "auto", json.dumps(a), json.dumps([sh["s"] for sh in a["shots"]]), db.now()))
+    n2 = sum(1 for sh in a["shots"] if len(sh["tracks"]) >= 2)
+    log_line(sid, f"Klip {c['rank']}: {len(a['shots'])} shot, {n2} shot 2 orang, "
+                  f"facecam {'ketemu' if a.get('facecam') else 'tidak ketemu'} ({time.time() - t0:.0f} dtk)")
+    return a
+
+
+def analyze_segments(src, width, height, fps, segs, job, on_progress=None):
+    """Analyze faces and shots across clip segments without reading or writing DB state."""
+    if len(segs) == 1:
+        ss, se = segs[0]
+        return analyze(src, ss, se - ss, width, height, job, fps or 30.0, on_progress)
+    # Hook 5 detik di depan + segmen cerita utama: analisis keduanya lalu gabungkan timeline shot
+    tot = sum(max(0.1, se - ss) for ss, se in segs)
+    shots, samples, fc = [], 0, None
+    facecams = []
+    offset = 0.0
+    for ss, se in segs:
+        d = max(0.1, se - ss)
+        sub_cb = (lambda frac, off=offset, d=d: on_progress((off + frac * d) / tot)) if on_progress else None
+        part = analyze(src, ss, d, width, height, job, fps or 30.0, sub_cb)
+        for sh in part["shots"]:
+            shots.append({**sh, "s": round(sh["s"] + offset, 4), "e": round(sh["e"] + offset, 4)})
+        facecams.append({"s": offset, "e": offset + d, "facecam": part.get("facecam")})
+        samples += part.get("samples", 0)
+        if part.get("facecam"):
+            fc = part["facecam"]
+        offset += d
+    return {"shots": shots, "facecam": fc, "facecams": facecams, "samples": samples}
+
+
+def compute_analysis(sid, s, c, src, job, on_progress=None):
     segs = clip_segments(c, s.get("duration_s"))
     try:
-        if len(segs) == 1:
-            ss, se = segs[0]
-            a = analyze(src, ss, se - ss, s["width"], s["height"], job, s["fps"] or 30.0, on_progress)
-        else:
-            # Hook 5 detik di depan + segmen cerita utama: analisis keduanya lalu gabungkan timeline shot
-            tot = sum(max(0.1, se - ss) for ss, se in segs)
-            shots, samples, fc = [], 0, None
-            offset = 0.0
-            for ss, se in segs:
-                d = max(0.1, se - ss)
-                sub_cb = (lambda frac, off=offset, d=d: on_progress((off + frac * d) / tot)) if on_progress else None
-                part = analyze(src, ss, d, s["width"], s["height"], job, s["fps"] or 30.0, sub_cb)
-                for sh in part["shots"]:
-                    shots.append({**sh, "s": round(sh["s"] + offset, 4), "e": round(sh["e"] + offset, 4)})
-                samples += part.get("samples", 0)
-                if part.get("facecam"):
-                    fc = part["facecam"]
-                offset += d
-            a = {"shots": shots, "facecam": fc, "samples": samples}
+        return analyze_segments(src, s["width"], s["height"], s["fps"] or 30.0, segs, job, on_progress)
     except Cancelled:
         raise
     except Exception as e:  # noqa: BLE001  tracking gagal: render tetap jalan dengan crop tengah
         log_line(sid, f"Klip {c['rank']}: deteksi wajah gagal ({e}), pakai crop tengah.")
         return None
-    db.exec_("INSERT OR REPLACE INTO crop_tracks(clip_id, mode, path, shots, created_at) VALUES(?,?,?,?,?)",
-             (c["id"], "auto", json.dumps(a), json.dumps([sh["s"] for sh in a["shots"]]), db.now()))
-    n2 = sum(1 for sh in a["shots"] if len(sh["tracks"]) >= 2)
-    log_line(sid, f"Klip {c['rank']}: {len(a['shots'])} shot, {n2} shot 2 orang, "
-                  f"facecam {'ketemu' if a.get('facecam') else 'tidak ketemu'} ({time.time() - t0:.0f} dtk)")
-    return a
 
 
 def cleanup_work(session_id):
