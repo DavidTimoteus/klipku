@@ -107,13 +107,54 @@ def windows(units, limit=WINDOW_WORDS):
     return out
 
 
+def _extract_json_values(text: str) -> list:
+    dec = json.JSONDecoder()
+    vals, pos, n = [], 0, len(text)
+    while pos < n:
+        m = re.search(r"[\{\[]", text[pos:])
+        if not m:
+            break
+        start = pos + m.start()
+        try:
+            obj, end = dec.raw_decode(text, start)
+            vals.append(obj)
+            pos = end
+        except json.JSONDecodeError:
+            pos = start + 1
+    return vals
+
+
 def parse_json(text):
-    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
-    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
-    i, j = text.find("{"), text.rfind("}")
-    if i < 0 or j < 0:
-        raise ValueError("tidak ada JSON")
-    return json.loads(text[i:j + 1])
+    cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    cleaned = re.sub(r"```(?:json)?|```", "", cleaned, flags=re.I).strip()
+    cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
+    vals = _extract_json_values(cleaned)
+    if not vals:
+        raise ValueError("tidak ada JSON valid dalam respons AI")
+    # 1. Prioritaskan dict yang memiliki key skema Klipku (clips / snippets / titles / items)
+    for v in vals:
+        if isinstance(v, dict) and any(k in v for k in ("clips", "snippets", "titles", "items")):
+            return v
+    # 2. Jika LLM membalas beberapa objek klip terpisah {start,end}\n{start,end} -> gabungkan
+    clip_objs = [v for v in vals if isinstance(v, dict) and "start" in v and "end" in v]
+    if clip_objs:
+        return {"clips": clip_objs}
+    # 3. Jika LLM membalas array JSON langsung [...] -> bungkus sebagai {"clips": [...]}
+    if isinstance(vals[0], list):
+        return {"clips": vals[0]}
+    if isinstance(vals[0], dict):
+        return vals[0]
+    raise ValueError("format JSON tidak dikenali")
+
+
+def _chat_json(provider, model, key, system, user, job, *, task_type="detect", word_count=0, emit=None) -> dict:
+    """Panggil AI dan parse JSON dengan auto-retry (json_mode=False) + fallback jika JSON cacat."""
+    raw = chat(provider, model, key, system, user, job, json_mode=True, task_type=task_type, word_count=word_count, emit=emit)
+    try:
+        return parse_json(raw)
+    except ValueError:
+        raw2 = chat(provider, model, key, system, user, job, json_mode=False, task_type=task_type, word_count=word_count, emit=emit)
+        return parse_json(raw2)
 
 
 class AuthError(RuntimeError):
@@ -189,9 +230,8 @@ def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key,
              detail=f"AI mencari potongan kompilasi bagian {wi + 1} dari {len(wins)}" if len(wins) > 1
              else "AI mencari potongan kompilasi")
         try:
-            raw = chat(provider, model, key, COMPILE_SYSTEM, user, job,
-                       task_type="compile", word_count=sum(len(units[i]["text"].split()) for i in idxs), emit=emit)
-            data = parse_json(raw)
+            data = _chat_json(provider, model, key, COMPILE_SYSTEM, user, job,
+                              task_type="compile", word_count=sum(len(units[i]["text"].split()) for i in idxs), emit=emit)
         except (AuthError, Cancelled):
             raise
         except Exception as e:  # noqa: BLE001
@@ -325,9 +365,8 @@ def detect(transcript, total_dur, clip_count, clip_duration, provider, model, ke
         emit("progress", stage="detect", pct=round(wi * 100 / len(wins), 1),
              detail=f"AI membaca transkrip bagian {wi + 1} dari {len(wins)}" if len(wins) > 1 else None)
         try:
-            raw = chat(provider, model, key, sys_prompt, user, job,
-                       task_type="detect", word_count=total_words, emit=emit)
-            data = parse_json(raw)
+            data = _chat_json(provider, model, key, sys_prompt, user, job,
+                              task_type="detect", word_count=total_words, emit=emit)
         except (AuthError, Cancelled):
             raise
         except Exception as e:  # noqa: BLE001  satu bagian gagal: lewati, lanjut bagian lain
