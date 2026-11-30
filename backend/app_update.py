@@ -231,7 +231,9 @@ def _verify_sha(sha_hex: str, filename: str, info: dict, headers: dict):
             continue
         if expected:
             break
-    if expected and sha_hex.lower() != expected:
+    if not expected:
+        raise RuntimeError(f"Checksum untuk {filename} tidak ditemukan atau gagal diunduh.")
+    if sha_hex.lower() != expected:
         raise RuntimeError("Checksum SHA256 file pembaruan tidak cocok, unduhan dibatalkan.")
 
 

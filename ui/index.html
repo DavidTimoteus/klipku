@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:*; img-src 'self' data: http://127.0.0.1:*; media-src http://127.0.0.1:*; font-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:*; img-src 'self' data: blob: http://127.0.0.1:*; media-src http://127.0.0.1:*; font-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'">
 <title>Klipku</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -182,7 +182,7 @@
         <p class="hint" id="s-meta"></p>
       </div>
       <div class="row">
-        <button class="ghost" id="s-folder">Buka folder hasil</button>
+        <button class="ghost desktop-only" id="s-folder">Buka folder hasil</button>
         <button class="ghost" id="s-render">Render ulang semua</button>
       </div>
     </div>
@@ -224,6 +224,13 @@
         <button class="primary" id="ed-render">Simpan &amp; render</button>
       </div>
     </div>
+    <details class="card" id="ed-exports">
+      <summary>Ekspor beberapa format</summary>
+      <fieldset><legend>Format</legend><div id="export-formats"></div></fieldset>
+      <fieldset><legend>Resolusi</legend><div id="export-resolutions"></div></fieldset>
+      <button id="export-submit">Simpan &amp; ekspor pilihan</button>
+      <div id="export-list"></div>
+    </details>
     <div class="editor">
       <div class="ed-left">
         <div class="stage" id="ed-stage">
@@ -231,11 +238,21 @@
           <canvas id="ed-gaming-preview" class="gaming-prev hidden" aria-hidden="true"></canvas>
           <div class="ov-title hidden" id="ed-ov-title"></div>
           <div class="ov-cap" id="ed-ov-cap"></div>
+          <div class="safe-area hidden" id="ed-safe-area" aria-hidden="true"></div>
         </div>
         <div class="ed-ctrl">
           <button class="ghost sm" id="ed-play">Putar</button>
           <input type="range" id="ed-seek" min="0" max="100" step="0.01" value="0" aria-label="Posisi">
           <span class="hint tnum" id="ed-time">0:00</span>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" id="ed-show-safe-area"> Area aman</label>
+          <button class="ghost sm" type="button" id="ed-check-frame">Cek hasil render</button>
+          <button class="ghost sm hidden" type="button" id="ed-close-frame">Tutup frame</button>
+        </div>
+        <div id="ed-frame-result" class="hidden">
+          <p class="hint" id="ed-frame-msg"></p>
+          <img id="ed-frame" style="max-width: 100%; max-height: 65vh" alt="Frame hasil render">
         </div>
         <p class="hint" id="ed-stage-hint">Preview memakai video sumber dengan crop tengah. Posisi wajah dan layout 2 orang terlihat di hasil render.</p>
       </div>
@@ -262,6 +279,31 @@
             <input id="ed-peak" type="range" min="0" max="60" step="0.5" style="max-width:100%">
             <span class="hint" id="ed-peak-info"></span>
           </div>
+          <div class="inline-opt col hidden" id="ed-framing">
+            <label id="ed-framing-mode-label">Framing <select id="ed-framing-mode">
+              <option value="auto">Otomatis</option><option value="fit">Fit · video utuh</option>
+              <option value="fill">Fill · crop manual</option>
+            </select></label>
+            <label id="ed-framing-x-label">Posisi horizontal <input id="ed-framing-x" type="range" min="0" max="1" step="0.01"></label>
+            <label id="ed-framing-y-label">Posisi vertikal <input id="ed-framing-y" type="range" min="0" max="1" step="0.01"></label>
+            <label id="ed-framing-zoom-label">Zoom <input id="ed-framing-zoom" type="range" min="1" max="3" step="0.05"></label>
+            <label id="ed-framing-background-label">Latar <select id="ed-framing-background">
+              <option value="blur">Blur</option><option value="solid">Warna solid</option>
+            </select></label>
+            <label id="ed-framing-color-label">Warna latar <input id="ed-framing-color" type="color" value="#000000"></label>
+            <label id="ed-framing-blur-label">Kekuatan blur <input id="ed-framing-blur" type="range" min="2" max="48"></label>
+            <label id="ed-framing-dim-label">Redupkan latar <input id="ed-framing-dim" type="range" min="0" max="0.5" step="0.01"></label>
+          </div>
+          <div class="inline-opt col hidden" id="ed-shot-framing">
+            <span class="hint" id="ed-shot-range"></span>
+            <label>Geser horizontal <input id="ed-shot-x" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+            <label>Geser vertikal <input id="ed-shot-y" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+            <label>Zoom shot <input id="ed-shot-zoom" type="range" min="1" max="3" step="0.05" value="1"></label>
+            <div class="row">
+              <button type="button" class="ghost xs" id="ed-shot-apply">Terapkan ke shot</button>
+              <button type="button" class="ghost xs" id="ed-shot-reset">Reset shot ke otomatis</button>
+            </div>
+          </div>
           <div class="inline-opt hidden" id="ed-split-box">
             <label for="ed-split">Tinggi facecam</label>
             <input id="ed-split" type="range" min="25" max="60" step="5">
@@ -273,6 +315,11 @@
               <button type="button" data-v="auto" class="on">Otomatis (Face Track)</button>
               <button type="button" data-v="manual">Crop Manual</button>
             </div>
+          </div>
+          <div class="row gap-l mt hidden" id="ed-gaming-layout">
+            <label><input type="checkbox" id="ed-gameplay-fit"> Gameplay utuh</label>
+            <label><input type="checkbox" id="ed-gaming-swap"> Facecam di bawah</label>
+            <label><input type="checkbox" id="ed-no-facecam"> Gameplay saja jika facecam absen</label>
           </div>
           <div class="crop-wrap hidden" id="ed-crop-box">
             <div class="row between crop-legend">
@@ -435,7 +482,8 @@
         </div>
       </div>
       <h3>API key</h3>
-      <p class="hint">Disimpan aman di Keychain / Credential Manager sistem. Kamu bebas pakai <b>Gemini</b>, <b>OpenRouter</b>, atau <b>Groq</b> sebagai AI utama. Key Groq hanya diperlukan untuk transkrip online (tanpa key Groq, pilih Mode Transkrip <b>Offline</b> di bawah).</p>
+      <p class="hint desktop-only">Disimpan aman di Keychain / Credential Manager sistem. Kamu bebas pakai <b>Gemini</b>, <b>OpenRouter</b>, atau <b>Groq</b> sebagai AI utama. Key Groq hanya diperlukan untuk transkrip online (tanpa key Groq, pilih Mode Transkrip <b>Offline</b> di bawah).</p>
+      <p class="hint hidden" id="web-keys-note">Key yang dimasukkan di sini berlaku sampai container dimulai ulang. Key Groq juga dipakai untuk transkrip online.</p>
       <div id="keys"></div>
     </div>
     <div class="panel">
@@ -497,11 +545,11 @@
     </div>
     <div class="panel">
       <h2>Folder hasil</h2>
-      <div class="row"><code id="outdir"></code><button class="ghost sm" id="pick-out">Ganti folder</button></div>
+      <div class="row"><code id="outdir"></code><button class="ghost sm desktop-only" id="pick-out">Ganti folder</button></div>
     </div>
     <div class="panel" id="panel-engine">
       <h2>Mesin aplikasi</h2>
-      <div class="row between">
+      <div class="row between desktop-only">
         <div class="min0">
           <b>Versi Klipku</b> <span id="app-ver-status" class="hint">Memuat versi…</span>
           <p class="hint">Unduh &amp; pasang pembaruan Klipku langsung dari dalam aplikasi (terverifikasi SHA256).</p>
@@ -522,7 +570,7 @@
         </div>
         <span class="meter big"><span id="app-up-bar"></span></span>
       </div>
-      <div class="row between sep">
+      <div class="row between sep desktop-only">
         <div><b>yt-dlp</b> <span id="yt-ver" class="hint">Mengecek versi…</span><p class="hint">Kalau download YouTube mulai gagal, update dulu lalu buka ulang app.</p></div>
         <button class="ghost sm" id="yt-update">Update yt-dlp</button>
       </div>
@@ -579,5 +627,6 @@
 
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 <script src="app.js"></script>
+<script src="exports.js"></script>
 </body>
 </html>
