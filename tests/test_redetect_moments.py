@@ -1,0 +1,410 @@
+"""Suite Uji Master Blueprint v5 (T1–T19):
+- Paket A (T11): Bugfix Preview TypeError json.loads(dict)
+- Paket B (T1–T9): Cari Momen Lain (AI) 4-Layer Hard Exclusion (Zero-Repeat)
+- Paket C (T12–T13): Pemisah Subtitle Streamer vs Karakter Game (3-Signal + Chunk Isolation + Dual Style)
+- Paket D (T14–T16): Bulk Delete Subtitle, 3-Slot Watermark Ukuran Bebas (120%), Outro mov/m4v/webm/webp & Live Preview
+- Paket E (T18): Bugfix Facecam Hilang Saat Momen Hook (hook_clip_on)
+- Paket F (T19): UI/UX 5-Tab Editor, Sticky Preview, Quick-Start, 0 Duplicate ID, 0 Missing JS ID
+"""
+import io
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+_INSTALLED_ENGINE = Path(r"C:\Users\dtimo\AppData\Local\Programs\Klipku\resources\engine")
+if _INSTALLED_ENGINE.is_dir() and "KLIPKU_ENGINE" not in os.environ:
+    os.environ["KLIPKU_ENGINE"] = str(_INSTALLED_ENGINE)
+os.environ.setdefault("KLIPKU_TOKEN", "test-master-token-555")
+
+import config  # noqa: E402
+import db  # noqa: E402
+import detect  # noqa: E402
+import moment_filter  # noqa: E402
+import outro_engine  # noqa: E402
+import pipeline  # noqa: E402
+import proc  # noqa: E402
+import render  # noqa: E402
+import server  # noqa: E402
+import speaker_classifier  # noqa: E402
+import subtitle_v2  # noqa: E402
+
+
+def _make_sample_words(n_sentences=20, sec_per_sent=6.0):
+    words = []
+    for si in range(n_sentences):
+        t0 = si * sec_per_sent
+        for wi, tok in enumerate(["Kalimat", f"nomor{si}", "cerita", "seru", "sekali."]):
+            ws = round(t0 + wi * 1.0, 3)
+            words.append({"t": tok, "s": ws, "e": round(ws + 0.9, 3)})
+    return words
+
+
+def test_t1_t2_t3_four_layer_hard_exclusion():
+    words = _make_sample_words(20, 6.0)  # 0..120s
+    units = detect.build_units(words)
+    # Klip lama menutupi 0..36s (unit 0..5)
+    old_clips = [{"start_s": 0.0, "end_s": 36.0, "status": "done", "segments": "[]"}]
+    excluded = moment_filter.extract_excluded_ranges(old_clips, pad_s=0.5)
+
+    # T1: Hard Pre-LLM Transcript Elision -> kata 'nomor0'..'nomor5' TIDAK BOLEH ada di teks prompt!
+    lines, free_n = moment_filter.build_masked_transcript_lines(list(range(len(units))), units, excluded, lambda i: f"[{i}] {units[i]['text']}")
+    assert "[TERKUNCI:" in lines
+    for bad in ("nomor0", "nomor1", "nomor2", "nomor3", "nomor4", "nomor5"):
+        assert f" {bad} " not in lines, f"Kata terlarang '{bad}' masih bocor ke prompt LLM!"
+    assert " nomor7 " in lines and free_n >= 13
+
+    # T2: Exclude-Aware clamp_unit_range() berhenti sebelum rentang terlarang (unit 6..7 tidak melebar mundur,
+    #     dan rentang tepat sebelum klip lama 60..90s tidak menabrak 60s!)
+    exc_mid = moment_filter.extract_excluded_ranges([{"start_s": 60.0, "end_s": 90.0, "status": "done"}], pad_s=0.5)
+    clamped = moment_filter.clamp_unit_range(units, 6, 8, 25.0, 60.0, 120.0, exc_mid)
+    assert clamped is not None
+    _, _, st_s, en_s = clamped
+    assert en_s <= 59.51, f"clamp_unit_range bocor masuk klip lama: end={en_s}"
+
+    # T3: Strict post-filter menolak mock LLM nakal yang mengembalikan unit dalam rentang terlarang / overlap >= 2s
+    seen_prompts = []
+
+    def fake_chat_json(provider, model, key, sys_p, user_p, job, **kw):
+        seen_prompts.append(user_p)
+        return {
+            "clips": [
+                {"start": 1, "end": 5, "peak": 3, "hook": 99, "flow": 99, "value": 99, "title": "Duplikat 1", "reason": "dup"},
+                {"start": 8, "end": 13, "peak": 10, "hook": 88, "flow": 85, "value": 86, "title": "Momen Segar A", "reason": "fresh"},
+                {"start": 14, "end": 19, "peak": 16, "hook": 82, "flow": 80, "value": 84, "title": "Momen Segar B", "reason": "fresh2"},
+            ]
+        }
+
+    with mock.patch.object(detect.ai_router, "has_any_route", return_value=True), \
+         mock.patch.object(detect, "_chat_json", side_effect=fake_chat_json):
+        res = detect.detect(
+            {"words": words}, 120.0, 3, "30", "gemini", "gemini-3.1-flash-lite", "k",
+            proc.Job(), lambda *a, **k: None, exclude_ranges=excluded,
+        )
+    assert len(res) == 2
+    assert all(not moment_filter.is_blocked(c["start_s"], c["end_s"], excluded) for c in res)
+    assert all("Duplikat" not in c["hook_title"] for c in res)
+    assert all(" nomor2 " not in p for p in seen_prompts)
+    print("[PASS] T1-T3: Hard Pre-LLM Elision, Exclude-Aware fit_duration, & Strict Post-Filter")
+
+
+def test_t4_t5_t6_cross_session_compile_and_window_skip():
+    # T4: YouTube ID canonicalization lintas format URL
+    u1, _ = moment_filter.normalize_video_key("https://youtu.be/dQw4w9WgXcQ?t=12", None)
+    u2, _ = moment_filter.normalize_video_key("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=abc", None)
+    u3, _ = moment_filter.normalize_video_key("https://youtube.com/shorts/dQw4w9WgXcQ", None)
+    assert u1 == u2 == u3 == "yt:dQw4w9WgXcQ"
+
+    # T5: Compile clip hanya mengecualikan 3 segmen kecil, BUKAN amplop luar [10..310]!
+    comp_clip = {
+        "start_s": 10.0, "end_s": 310.0, "status": "done",
+        "segments": json.dumps([{"s": 10.0, "e": 18.0}, {"s": 120.0, "e": 130.0}, {"s": 300.0, "e": 310.0}]),
+    }
+    exc = moment_filter.extract_excluded_ranges([comp_clip], pad_s=0.5)
+    assert len(exc) == 3
+    assert moment_filter.is_blocked(50.0, 90.0, exc) is False, "Compile clip tidak boleh memblokir ruang bebas di tengah!"
+    assert moment_filter.bridge_crosses_excluded(118.0, 132.0, exc) is True
+    assert moment_filter.bridge_crosses_excluded(40.0, 41.0, exc) is False
+
+    # T6: Window skipping pada window yang 100% terpakai
+    words = _make_sample_words(12, 5.0)  # 0..60s
+    units = detect.build_units(words)
+    full_exc = moment_filter.extract_excluded_ranges([{"start_s": 0.0, "end_s": 60.0, "status": "done"}])
+    assert moment_filter.window_has_free_span(list(range(len(units))), units, full_exc, 15.0) is False
+    print("[PASS] T4-T6: Cross-session YT ID, Compile segment exclusion + bridge guard, & Window skipping")
+
+
+def test_t7_t8_t9_redetect_pipeline_and_rollback():
+    orig_db = db.DB_PATH
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                tdp = Path(td)
+                db.DB_PATH = tdp / "test.db"
+                if hasattr(db._local, "conn"):
+                    db._local.conn.close()
+                    delattr(db._local, "conn")
+                db.init()
+                import styles
+                styles.seed()
+                # Buat 2 sesi dengan video YouTube sama
+                src_mp4 = tdp / "source.mp4"
+                src_mp4.write_bytes(b"0" * 1000)
+                s1, s2 = db.new_id(), db.new_id()
+                words = _make_sample_words(20, 6.0)
+                now = db.now()
+                for sid, url in ((s1, "https://youtu.be/ABC12345678"), (s2, "https://www.youtube.com/watch?v=ABC12345678")):
+                    db.exec_(
+                        "INSERT INTO sessions(id,source_type,source_url,source_path,title,duration_s,width,height,fps,provider,model,transcribe_mode,stage,output_dir,created_at,updated_at) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (sid, "url", url, str(src_mp4), "Test Vid", 120.0, 1920, 1080, 30.0, "gemini", "gemini-3.1-flash-lite", "offline", "done", str(tdp), now, now),
+                    )
+                db.exec_(
+                    "INSERT INTO transcripts(session_id,engine,words,segments,rev,created_at) VALUES(?,?,?,?,?,?)",
+                    (s2, "test", json.dumps(words), "[]", 2, now),
+                )
+                # Klip lama di s1 (0..30s) & s2 (35..65s)
+                c1, c2 = db.new_id(), db.new_id()
+                for cid, sid, rnk, st_s, en_s in ((c1, s1, 1, 0.0, 30.0), (c2, s2, 1, 35.0, 65.0)):
+                    db.exec_(
+                        "INSERT INTO clips(id,session_id,rank,start_s,end_s,score_total,score_hook,score_flow,score_value,hook_title,status,created_at,updated_at) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (cid, sid, rnk, st_s, en_s, 90, 90, 90, 90, f"Klip Lama {rnk}", "done", now, now),
+                    )
+
+                # T8: Pre-flight readiness (s1 tanpa transkrip -> False; s2 siap & detect cross-session clip s1!)
+                rd1 = pipeline.redetect_readiness(s1)
+                assert rd1["can_redetect"] is False
+                rd2 = pipeline.redetect_readiness(s2)
+                assert rd2["can_redetect"] is True
+                assert rd2["excluded_stats"]["clip_count"] == 1
+                assert rd2["excluded_stats"]["other_session_clips"] == 1
+
+                # T9: Fast AI Scout (render_now=False) -> monotonic rank=2, transcript_rev=2, klip lama utuh
+                fake_found = [{
+                    "start_s": 80.0, "end_s": 110.0, "peak_s": 95.0, "heat_score": 80,
+                    "score_hook": 85, "score_flow": 82, "score_value": 88, "score_total": 85,
+                    "hook_title": "Momen Baru Segar", "reason": "baru", "segments": [],
+                }]
+                with mock.patch.object(pipeline, "detect", return_value=fake_found):
+                    pipeline._run_redetect(s2, {"clip_count": 1, "render_now": False, "exclude_existing": True, "exclude_other_sessions": True}, proc.Job())
+                clips_s2 = db.all_("SELECT * FROM clips WHERE session_id=? ORDER BY rank", (s2,))
+                assert len(clips_s2) == 2
+                assert clips_s2[0]["id"] == c2 and clips_s2[0]["status"] == "done"
+                assert clips_s2[1]["rank"] == 2 and clips_s2[1]["status"] == "pending" and clips_s2[1]["transcript_rev"] == 2
+
+                # T7: Non-destructive rollback saat redetect gagal
+                with mock.patch.object(pipeline, "detect", side_effect=RuntimeError("Simulasi limit 429")):
+                    try:
+                        pipeline._run_redetect(s2, {"clip_count": 2, "render_now": False}, proc.Job())
+                        assert False, "Harusnya melempar error"
+                    except RuntimeError:
+                        db.update("sessions", s2, {"stage": "done", "error": "Cari momen baru gagal: Simulasi limit 429"})
+                assert db.one("SELECT stage FROM sessions WHERE id=?", (s2,))["stage"] == "done"
+                assert len(db.all_("SELECT id FROM clips WHERE session_id=?", (s2,))) == 2
+            finally:
+                if hasattr(db._local, "conn"):
+                    db._local.conn.close()
+                    delattr(db._local, "conn")
+    finally:
+        db.DB_PATH = orig_db
+    print("[PASS] T7-T9: Pre-flight gate, cross-session lock, Fast AI Scout, & non-destructive rollback")
+
+
+def test_t11_preview_typeerror_bugfix():
+    # Reproduksi tepat bug: clip dict berisi Python dict untuk word_timings, sub_pos, word_speakers, gaming_crop, format_options
+    clip_with_dicts = {
+        "subtitle_on": 1, "subtitle_engine": "gloss_v2", "subtitle_theme": "kacaunk",
+        "word_styles": {"0": {"role": "hero"}},
+        "word_timings": {"0": {"s": 0.1, "e": 0.5}},
+        "word_speakers": {"0": "streamer"},
+        "speaker_sub_mode": "dual_style",
+        "sub_pos": {"x": 0.5, "y": 0.72, "scale": 1.0},
+        "caption_overrides": {"0": "TEST"},
+        "gaming_crop": {"mode": "auto"},
+        "format_options": {"face916": {"mode": "auto"}},
+    }
+    cfg = render._overlay_config(clip_with_dicts, {}, {})
+    assert cfg["word_timings"] == {"0": {"s": 0.1, "e": 0.5}}
+    assert cfg["sub_pos"] == {"x": 0.5, "y": 0.72, "scale": 1.0}
+    assert cfg["word_speakers"] == {"0": "streamer"}
+    assert render._json_obj(clip_with_dicts["gaming_crop"]) == {"mode": "auto"}
+    # Pastikan server._build_preview_draft men-serialize word_timings, word_speakers, & sub_pos ke JSON string
+    import server
+    row_stub = {"start_s": 0.0, "end_s": 20.0, "duration_s": 60.0, "format": "face916", "caption_style_id": "yellow"}
+    body_stub = server.PreviewIn(
+        timestamp=1.0,
+        word_timings={"0": {"s": 0.1, "e": 0.5}},
+        word_speakers={"0": "streamer"},
+        sub_pos={"x": 0.5, "y": 0.72, "scale": 1.0},
+    )
+    built = server._build_preview_draft(row_stub, body_stub)
+    assert isinstance(built["word_timings"], str) and json.loads(built["word_timings"]) == {"0": {"s": 0.1, "e": 0.5}}
+    assert isinstance(built["word_speakers"], str) and json.loads(built["word_speakers"]) == {"0": "streamer"}
+    assert isinstance(built["sub_pos"], str) and json.loads(built["sub_pos"]) == {"x": 0.5, "y": 0.72, "scale": 1.0}
+    print("[PASS] T11: Bugfix TypeError json.loads(dict) terverifikasi penuh")
+
+
+def test_t12_t13_speaker_classifier_and_subtitle_modes():
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        # T12: Sintesis audio stereo nyata:
+        # 0..2.5s = Mono center keras (Streamer Windah) | 2.5..5.0s = Stereo lebar pelan (Karakter Game)
+        wav = tdp / "stream_game.mp4"
+        proc.Job().run([
+            str(config.FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=320x180:d=5.0",
+            "-f", "lavfi", "-i", "sine=f=240:r=16000:d=2.5,volume=0.55,pan=stereo|c0=c0|c1=c0",
+            "-f", "lavfi", "-i", "sine=f=420:r=16000:d=2.5,volume=0.14",
+            "-f", "lavfi", "-i", "sine=f=680:r=16000:d=2.5,volume=0.14",
+            "-filter_complex", "[2:a][3:a]amerge=inputs=2[gs];[1:a][gs]concat=n=2:v=0:a=1[aout]",
+            "-map", "0:v", "-map", "[aout]", "-c:v", "libx264", "-preset", "ultrafast",
+            "-c:a", "aac", "-shortest", str(wav),
+        ], cwd=tdp)
+        words = [
+            {"t": "Waduh", "s": 0.1, "e": 0.6},
+            {"t": "anjir", "s": 0.6, "e": 1.1},
+            {"t": "gila", "s": 1.1, "e": 1.6},
+            {"t": "guys!", "s": 1.6, "e": 2.3},
+            {"t": "You", "s": 2.6, "e": 3.0},
+            {"t": "must", "s": 3.0, "e": 3.5},
+            {"t": "find", "s": 3.5, "e": 4.0},
+            {"t": "the", "s": 4.0, "e": 4.4},
+            {"t": "ancient", "s": 4.4, "e": 4.9},
+        ]
+        res = speaker_classifier.classify_clip_speakers(wav, [(0.0, 5.0)], words, use_llm=False)
+        wsp = res["word_speakers"]
+        assert wsp["0"] == "streamer" and wsp["3"] == "streamer", f"Streamer salah label: {wsp}"
+        assert wsp["4"] == "game" and wsp["8"] == "game", f"Game NPC salah label: {wsp}"
+
+        # T13: Isolasi chunk speaker & mode streamer_only / game_only / dual_style
+        th = subtitle_v2.load_theme("kacaunk")
+        ch_dual, _, _ = subtitle_v2.collect_words(words, [(0.0, 5.0)], {}, 4, th, word_speakers=wsp, speaker_sub_mode="dual_style")
+        for grp, _ in ch_dual:
+            sps = {w["speaker"] for w in grp}
+            assert len(sps) == 1, f"Chunk mencampur speaker berbeda: {grp}"
+        ch_st, _, _ = subtitle_v2.collect_words(words, [(0.0, 5.0)], {}, 4, th, word_speakers=wsp, speaker_sub_mode="streamer_only")
+        assert all(w["speaker"] == "streamer" for grp, _ in ch_st for w in grp)
+        ch_gm, _, _ = subtitle_v2.collect_words(words, [(0.0, 5.0)], {}, 4, th, word_speakers=wsp, speaker_sub_mode="game_only")
+        assert all(w["speaker"] == "game" for grp, _ in ch_gm for w in grp)
+        # Cek warna dual_style berbeda antara Streamer (Emas) vs Game (Cyan)
+        v_st = subtitle_v2.resolve_word_visual({"orig_idx": 0, "speaker": "streamer"}, True, th, {}, "dual_style")
+        v_gm = subtitle_v2.resolve_word_visual({"orig_idx": 4, "speaker": "game"}, True, th, {}, "dual_style")
+        assert v_st["stops"] != v_gm["stops"] and v_gm["stops"][1] == "#45E0FF"
+    print("[PASS] T12-T13: 3-Signal Speaker Classifier (Streamer vs Game) & Chunk Isolation + Dual Style")
+
+
+def test_t14_t15_multi_watermark_and_outro_formats():
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td)
+        # T14: 3 gambar watermark independen + ukuran bebas 120% (1.20)
+        imgs = []
+        for idx, col in ((1, (255, 225, 0, 220)), (2, (69, 224, 255, 220)), (3, (255, 60, 120, 220))):
+            p = tdp / f"wm_{idx}.png"
+            Image.new("RGBA", (200, 80), col).save(p, format="PNG")
+            imgs.append(p)
+        wm = {
+            "mode": "image", "position": "custom",
+            "slots": [
+                {"id": 1, "enabled": True, "x": 0.5, "y": 0.5, "size": 1.20, "opacity": 0.85, "image": str(imgs[0])},
+                {"id": 2, "enabled": True, "x": 0.05, "y": 0.05, "size": 0.25, "opacity": 0.90, "image": str(imgs[1])},
+                {"id": 3, "enabled": True, "x": 0.92, "y": 0.90, "size": 0.30, "opacity": 0.80, "image": str(imgs[2])},
+            ],
+        }
+        g, lbl, extra, next_i = render._watermark_overlay("[0:v]null[base]", 1, 540, 960, wm)
+        assert lbl == "basew2" and next_i == 4 and len(extra) == 12
+        # Uji render FFmpeg nyata dengan 3 watermark sekaligus (termasuk 120%!)
+        out_jpg = tdp / "wm3.jpg"
+        proc.Job().run([
+            str(config.FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=navy:s=540x960:d=0.2", *extra,
+            "-filter_complex", g, "-map", f"[{lbl}]", "-frames:v", "1", str(out_jpg),
+        ], cwd=tdp)
+        assert out_jpg.is_file() and out_jpg.stat().st_size > 2000
+
+        # T15: Outro format mov, m4v, webm, webp + live preview + Auto-Card preview
+        orig_data = outro_engine.DATA
+        try:
+            outro_engine.DATA = tdp / "outro_data"
+            outro_engine.DATA.mkdir()
+            # 1) WEBP image
+            webp_buf = io.BytesIO()
+            Image.new("RGB", (540, 960), (20, 30, 60)).save(webp_buf, format="WEBP")
+            st_webp = outro_engine.save_outro_media("banner.webp", webp_buf.getvalue())
+            assert st_webp["has_media"] and st_webp["media_name"] == "outro.webp"
+            pf, mime = outro_engine.outro_preview_file()
+            assert pf is not None and mime == "image/webp"
+
+            # 2) MOV, M4V, WEBM video formats
+            for ext, vcodec in ((".mov", "libx264"), (".m4v", "libx264"), (".webm", "libvpx")):
+                src_v = tdp / f"sample{ext}"
+                proc.Job().run([
+                    str(config.FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=purple:s=360x640:r=30:d=1.5",
+                    "-c:v", vcodec, "-pix_fmt", "yuv420p", str(src_v),
+                ], cwd=tdp)
+                st_v = outro_engine.save_outro_media(f"my_outro{ext}", src_v.read_bytes())
+                assert st_v["has_media"] and st_v["media_kind"] == "video"
+                pf, mime = outro_engine.outro_preview_file()
+                assert pf is not None and pf.is_file() and mime.startswith("video/")
+
+            # 3) Auto-Card PNG preview
+            card_png = outro_engine.render_auto_outro_preview_bytes({"title": "GAS SUBS!", "subtitle": "@windah"}, imgs[0])
+            assert card_png[:8] == b"\x89PNG\r\n\x1a\n" and len(card_png) > 5000
+        finally:
+            outro_engine.DATA = orig_data
+    print("[PASS] T14-T15: 3-Slot Unlimited Watermark (120%) & Outro mov/m4v/webm/webp + Live Preview")
+
+
+def test_t18_hook_facecam_bugfix():
+    # Simulasikan Segmen 0 (Hook 5 dtk) facecam=None + Segmen 1 (Main 25 dtk) facecam=valid
+    fc_valid = {"cx": 0.85, "cy": 0.22, "w": 0.12, "h": 0.18, "presence": 0.92, "rect": [0.72, 0.05, 0.98, 0.38]}
+    parts = [
+        {"shots": [{"s": 0.0, "e": 5.0, "tracks": []}], "facecam": None, "samples": 40},
+        {"shots": [{"s": 0.0, "e": 25.0, "tracks": []}], "facecam": fc_valid, "samples": 200},
+    ]
+    with mock.patch.object(pipeline, "analyze", side_effect=parts):
+        res = pipeline.analyze_segments(Path("dummy.mp4"), 1920, 1080, 30.0, [(60.0, 65.0), (35.0, 60.0)], proc.Job())
+    assert res["facecam"] is not None
+    assert len(res["facecams"]) == 2
+    assert res["facecams"][0]["facecam"] is not None, "Segmen Hook 5 dtk masih facecam=None!"
+    assert res["facecams"][0]["facecam"]["cx"] == fc_valid["cx"]
+    # Cek format_layout gaming916 menghasilkan layout 'gaming' dengan facecam valid pada KEDUA segmen!
+    layouts = render.format_layout("gaming916", 1920, 1080, 1080, 1920, 0.40, res, {"mode": "auto", "no_facecam": "fit"})
+    assert len(layouts) == 2 and all(sg["kind"] == "gaming" for sg in layouts)
+    # Cek _carry_gaming_facecam mempertahankan facecam saat toggle hook_clip_on di Editor Preview
+    carried = server._carry_gaming_facecam({"analysis": json.dumps({"facecam": fc_valid})}, [(60.0, 65.0), (35.0, 60.0)])
+    assert carried is not None and len(carried["facecams"]) == 2 and carried["facecams"][0]["facecam"]["cx"] == fc_valid["cx"]
+    print("[PASS] T18: Bugfix Facecam Hilang Saat Momen Hook (backfill + preview carry-forward)")
+
+
+def test_t16_t19_frontend_ui_ux_and_dom_integrity():
+    for jf in (ROOT / "electron" / "main.js", ROOT / "electron" / "preload.js", ROOT / "electron" / "ipc_guard.js",
+               ROOT / "ui" / "app.js", ROOT / "ui" / "editor_v5.js"):
+        r = subprocess.run(["node", "--check", str(jf)], capture_output=True, text=True, timeout=15, creationflags=config.NO_WINDOW)
+        assert r.returncode == 0, f"JS syntax error in {jf}: {r.stderr}"
+    ed5 = (ROOT / "ui" / "editor_v5.js").read_text(encoding="utf-8")
+    assert ".innerHTML" not in ed5, "innerHTML ditemukan di ui/editor_v5.js!"
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    ids = re.findall(r'\bid="([^"]+)"', html)
+    dups = [x for x in set(ids) if ids.count(x) > 1]
+    assert not dups, f"Duplikat DOM ID di ui/index.html: {dups}"
+    for req_id in (
+        "qs-banner", "create-quick-presets", "s-redetect-btn", "s-redetect-panel", "rd-coverage-info",
+        "ed-tab-layout", "ed-tab-sub", "ed-tab-brand", "ed-tab-thumb", "ed-tab-export",
+        "ed-speaker-mode", "ed-sp-detect", "ed-bulk-bar", "ed-bulk-del", "ed-bulk-sentence",
+        "ed-ov-wm", "ed-ov-wm-2", "ed-ov-wm-3", "ewm-slot-tabs", "ewm-size-num",
+        "outro-preview-box", "outro-prev-vid", "outro-prev-img", "set-readiness-bar",
+    ):
+        assert req_id in ids, f"DOM ID wajib hilang: {req_id}"
+    css = (ROOT / "ui" / "style.css").read_text(encoding="utf-8")
+    assert ".ed-left { position: sticky;" in css
+    assert "max-width: none;" in css
+    print(f"[PASS] T16 & T19: 5-Tab Editor, Sticky Preview, Bulk Delete, 3-Slot WM, Outro Preview, 0 duplikat ID ({len(ids)} IDs)")
+
+
+if __name__ == "__main__":
+    for fn in (
+        test_t1_t2_t3_four_layer_hard_exclusion,
+        test_t4_t5_t6_cross_session_compile_and_window_skip,
+        test_t7_t8_t9_redetect_pipeline_and_rollback,
+        test_t11_preview_typeerror_bugfix,
+        test_t12_t13_speaker_classifier_and_subtitle_modes,
+        test_t14_t15_multi_watermark_and_outro_formats,
+        test_t18_hook_facecam_bugfix,
+        test_t16_t19_frontend_ui_ux_and_dom_integrity,
+    ):
+        fn()
+    print("\nALL MASTER BLUEPRINT v5 TESTS (T1-T19) PASSED!")

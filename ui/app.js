@@ -374,6 +374,7 @@ $('run').onclick = async () => {
       compile_mode: isManualMode ? false : compile,
       manual_clips: isManualMode ? manualClips : null,
       gaming_crop: createGc,
+      speaker_sub_mode: ($('create-speaker-mode') && $('create-speaker-mode').value) || 'off',
     };
     if (isWeb && !url) toast('Mengunggah video…');
     const s = isWeb && !url
@@ -498,6 +499,18 @@ async function renderSession() {
     s.created_at && s.created_at.replace('T', ' ').slice(0, 16)].filter(Boolean).join(' · ');
   const running = RUNNING.includes(s.stage);
   $('s-render').disabled = running || !s.clips.length;
+  if ($('s-redetect-btn')) {
+    const canRd = Boolean(s.can_redetect) && !running;
+    $('s-redetect-btn').disabled = !canRd;
+    $('s-redetect-btn').title = s.redetect_reason || 'Cari momen baru dari video yang sudah diunduh (0 download & 0 transkrip ulang)';
+  }
+  if ($('rd-coverage-info') && s.excluded_stats) {
+    const stx = s.excluded_stats;
+    const otherTxt = stx.other_session_clips ? ` + ${stx.other_session_clips} klip sesi lain` : '';
+    $('rd-coverage-info').textContent = stx.clip_count || stx.other_session_clips
+      ? `🔒 ${stx.clip_count} klip sesi ini${otherTxt} terkunci (${fmtDur(stx.covered_s || 0)} · ${stx.covered_pct || 0}% video) — tidak akan terpilih lagi.`
+      : 'Belum ada klip sebelumnya. AI akan mencari momen terbaik dari seluruh video.';
+  }
   $('s-folder').dataset.path = s.result_dir;
   drawProgress(s);
   const err = $('s-error');
@@ -554,7 +567,7 @@ function clipCard(c, running) {
       el('button', { class: 'primary sm', disabled: running, onclick: () => openEditor(c.id) }, 'Edit'),
       c.output_path && isWeb ? el('a', { class: 'ghost sm', href: media(`/clips/${c.id}/video`), download: c.output_path.split('/').pop() }, 'Unduh MP4') : null,
       c.output_path && !isWeb ? el('button', { class: 'ghost sm', onclick: () => K.showItem(c.output_path) }, 'Tampilkan file') : null,
-      c.status === 'failed' ? el('button', { class: 'ghost sm', disabled: running, onclick: () => rerenderClip(c) }, 'Render ulang') : null));
+      (c.status === 'failed' || c.status === 'pending') ? el('button', { class: 'ghost sm', disabled: running, onclick: () => rerenderClip(c) }, c.status === 'pending' ? 'Render klip' : 'Render ulang') : null));
 }
 
 async function rerenderClip(c) {
@@ -1657,6 +1670,10 @@ async function openEditor(cid) {
     facecam: Array.isArray(gc.facecam) ? gc.facecam : null,
     gameplay: Array.isArray(gc.gameplay) ? gc.gameplay : null,
   };
+  let wsp = {};
+  try { wsp = JSON.parse(r.clip.word_speakers || '{}'); } catch { wsp = {}; }
+  ED.wordSpeakers = wsp;
+  ED.speakerSubMode = r.clip.speaker_sub_mode || 'off';
   ED.titles = [];
   if (!STYLES.length) await loadStyles();
   show('editor');
@@ -2172,10 +2189,18 @@ function renderWords() {
   for (const w of ED.words) {
     const val = ED.overrides[w.i] ?? w.orig;
     const ws = (ED.wordStyles || {})[String(w.i)];
+    const sp = (ED.wordSpeakers || {})[String(w.i)] || w.sp || 'streamer';
     const col = _wsPreviewColor(ws);
-    const inp = el('input', { value: val, placeholder: w.orig, 'data-i': w.i, 'data-s': w.s, 'data-e': w.e, 'aria-label': `Kata ${w.orig}`, title: `Asli: ${w.orig}${ws ? ' · Warna khusus aktif' : ''}` });
+    const inp = el('input', { value: val, placeholder: w.orig, 'data-i': w.i, 'data-s': w.s, 'data-e': w.e, 'aria-label': `Kata ${w.orig}`, title: `Asli: ${w.orig} · Speaker: ${sp === 'game' ? 'Karakter Game' : 'Streamer'}${ws ? ' · Warna khusus aktif' : ''}` });
     if (col) inp.style.borderBottom = `3px solid ${col}`;
+    if (ED.speakerSubMode && ED.speakerSubMode !== 'off') {
+      inp.classList.add(sp === 'game' ? 'sp-game' : 'sp-streamer');
+    }
+    if (window._bulkSelected && window._bulkSelected.has(String(w.i))) inp.classList.add('bulk-sel');
     if (String(ED.selectedWordIdx) === String(w.i)) inp.style.outline = '2px solid #FFE100';
+    inp.addEventListener('mousedown', (ev) => {
+      if (typeof window._onWordChipMouseDown === 'function') window._onWordChipMouseDown(ev, w, inp);
+    });
     const fit = () => { inp.style.width = `calc(${Math.max(3, (inp.value || w.orig).length + 1)}ch + 14px)`; };
     const mark = () => {
       const v = inp.value;
@@ -2377,7 +2402,9 @@ function edPayload() {
   return {
     hook_title: $('ed-title').value, title_overlay: $('ed-title-ov').checked, subtitle_on: $('ed-subs').checked,
     caption_style_id: ED.styleId, caption_overrides: ED.overrides,
-    word_styles: ED.wordStyles || {}, word_timings: ED.wordTimings || {}, sub_pos: ED.subPos || {},
+    word_styles: ED.wordStyles || {}, word_timings: ED.wordTimings || {},
+    word_speakers: ED.wordSpeakers || {}, speaker_sub_mode: ED.speakerSubMode || 'off',
+    sub_pos: ED.subPos || {},
     outro_on: Boolean(ED.outroOn),
     subtitle_engine: ED.subEngine || 'gloss_v2',
     subtitle_theme: ED.subTheme || 'kacaunk', subtitle_motion: ED.subMotion || 'kacaunk_duo_alt',
@@ -3180,32 +3207,38 @@ function drawPipAndWatermarkPreview(stage) {
       });
     }
   }
-  const wmEl = $('ed-ov-wm');
-  if (wmEl) {
-    const st = settingsCache && settingsCache.settings;
-    const wm = (st && st.watermark) || { mode: 'off' };
-    const showWm = wm.mode === 'image' && st.watermark_image || (wm.mode === 'text' && (wm.text || '').trim());
-    wmEl.classList.toggle('hidden', !showWm);
-    if (showWm) {
-      const pos = wm.position || 'tr';
-      const sw = stage.clientWidth || 260;
-      const sh = stage.clientHeight || 460;
-      const wFrac = Math.max(0.06, Math.min(0.55, Number(wm.size || 0.16)));
-      const boxW = wm.mode === 'image' ? sw * wFrac : 110;
-      const fx = pos === 'custom' ? Number(wm.x ?? 0.94) : (pos.includes('l') ? 0.04 : 0.96);
-      const fy = pos === 'custom' ? Number(wm.y ?? 0.04) : (pos.includes('t') ? 0.04 : 0.92);
-      const leftPx = Math.max(0, Math.min(sw - boxW, (sw - boxW) * fx));
-      const topPx = Math.max(0, Math.min(sh - 36, (sh - 36) * fy));
-      Object.assign(wmEl.style, {
-        left: `${leftPx}px`, top: `${topPx}px`, right: 'auto', bottom: 'auto',
-        width: wm.mode === 'image' ? `${Math.round(wFrac * 100)}%` : 'auto',
-        opacity: String(wm.opacity || 0.85),
-      });
-      wmEl.innerHTML = '';
-      if (wm.mode === 'image') wmEl.append(el('img', { src: `${media('/settings/watermark-image')}&r=${_wmRev}`, alt: 'Watermark' }));
-      else wmEl.append(el('span', { style: `font-size:${Math.max(10, Math.round(sh * 0.032))}px` }, wm.text));
-      wmEl.append(el('i', { class: 'ov-resize-h', 'data-resize': 'wm', title: 'Tarik untuk ubah ukuran watermark' }));
-    }
+  const st = settingsCache && settingsCache.settings;
+  const wm = (st && st.watermark) || { mode: 'off' };
+  const slots = Array.isArray(wm.slots) && wm.slots.length ? wm.slots : [
+    { id: 1, enabled: true, x: wm.x ?? 0.94, y: wm.y ?? 0.04, size: wm.size ?? 0.18, opacity: wm.opacity ?? 0.85, has_image: Boolean(st && st.watermark_image) },
+  ];
+  const sw = stage.clientWidth || 260;
+  const sh = stage.clientHeight || 460;
+  const slotEls = [1, 2, 3].map((id) => ({ id, node: $(id === 1 ? 'ed-ov-wm' : `ed-ov-wm-${id}`) }));
+  for (const { id, node } of slotEls) {
+    if (!node) continue;
+    const sl = slots.find((x) => Number(x.id) === id);
+    const isTextSlot1 = id === 1 && wm.mode === 'text' && (wm.text || '').trim();
+    const isImgSlot = wm.mode === 'image' && sl && sl.enabled !== false && sl.has_image;
+    const showThis = Boolean(isTextSlot1 || isImgSlot);
+    node.classList.toggle('hidden', !showThis);
+    if (!showThis) continue;
+    const pos = id === 1 ? (wm.position || 'custom') : 'custom';
+    const wFrac = Math.max(0.05, Math.min(1.50, Number((sl && sl.size) ?? wm.size ?? 0.18)));
+    const boxW = isImgSlot ? sw * wFrac : 110;
+    const fx = pos === 'custom' ? Number((sl && sl.x) ?? wm.x ?? 0.94) : (pos.includes('l') ? 0.04 : 0.96);
+    const fy = pos === 'custom' ? Number((sl && sl.y) ?? wm.y ?? 0.04) : (pos.includes('t') ? 0.04 : 0.92);
+    const leftPx = wFrac > 1.0 ? ((sw - boxW) / 2 + sw * (fx - 0.5)) : Math.max(0, Math.min(sw - boxW, (sw - boxW) * fx));
+    const topPx = wFrac > 1.0 ? ((sh - Math.min(sh, boxW)) / 2 + sh * (fy - 0.5)) : Math.max(0, Math.min(sh - 36, (sh - 36) * fy));
+    Object.assign(node.style, {
+      left: `${leftPx}px`, top: `${topPx}px`, right: 'auto', bottom: 'auto',
+      width: isImgSlot ? `${Math.round(wFrac * 100)}%` : 'auto',
+      opacity: String((sl && sl.opacity) ?? wm.opacity ?? 0.85),
+    });
+    node.replaceChildren();
+    if (isImgSlot) node.append(el('img', { src: `${media(`/settings/watermark-image?slot=${id}`)}&r=${_wmRev}`, alt: `Watermark #${id}` }));
+    else node.append(el('span', { style: `font-size:${Math.max(10, Math.round(sh * 0.032))}px` }, wm.text));
+    node.append(el('i', { class: 'ov-resize-h', 'data-resize': `wm-${id}`, title: `Tarik untuk ubah ukuran Watermark #${id}` }));
   }
 }
 

@@ -132,6 +132,15 @@ def selftest_route():
 GamingSplit = Annotated[float, Field(ge=0.25, le=0.60, allow_inf_nan=False)]
 
 
+class WatermarkSlotIn(BaseModel):
+    id: int = Field(default=1, ge=1, le=3)
+    enabled: bool = True
+    x: float = 0.94
+    y: float = 0.04
+    opacity: float = 0.85
+    size: float = 0.18
+
+
 class WatermarkIn(BaseModel):
     mode: str = "off"
     text: str = ""
@@ -140,6 +149,7 @@ class WatermarkIn(BaseModel):
     y: float = 0.04
     opacity: float = 0.85
     size: float = 0.18
+    slots: list[WatermarkSlotIn] | None = None
 
 
 class OutroIn(BaseModel):
@@ -185,6 +195,7 @@ class SettingsIn(BaseModel):
     whisper_gpu: bool | None = None
     yt_vtt_fast: bool | None = None
     local_only: bool | None = None
+    speaker_sub_mode: Literal["off", "dual_style", "streamer_only", "game_only"] | None = None
 
 
 @app.get("/themes")
@@ -214,6 +225,10 @@ def get_settings():
     st = db.get_settings()
     st["output_dir_effective"] = str(pipeline.output_root())
     st["watermark_image"] = pipeline.WATERMARK_IMG.exists()
+    wm_cur = dict(st.get("watermark") or {})
+    wm_cur["slots"] = pipeline.normalize_watermark_slots(wm_cur)
+    st["watermark"] = wm_cur
+    st["watermark_slots"] = wm_cur["slots"]
     st["outro_media"] = outro_engine.outro_status()
     st["downloader"] = fetch_fallback.backup_status()
     st["cookies_file"] = fetch.cookies_file_info(COOKIES_FILE)
@@ -230,10 +245,40 @@ def get_settings():
     }
 
 
-@app.put("/settings")
-def put_settings(body: SettingsIn):
+def _clean_watermark_setting(wm_body: WatermarkIn) -> dict:
+    w = wm_body.model_dump()
+    if w["mode"] not in ("off", "text", "image") or w["position"] not in ("tl", "tr", "bl", "br", "custom"):
+        raise HTTPException(400, "pengaturan watermark tidak valid")
+    w["x"] = round(max(0.0, min(1.0, float(w.get("x", 0.94)))), 4)
+    w["y"] = round(max(0.0, min(1.0, float(w.get("y", 0.04)))), 4)
+    w["opacity"] = max(0.05, min(1.0, float(w["opacity"])))
+    w["size"] = max(0.05, min(1.50, float(w["size"])))
+    w["text"] = (w["text"] or "")[:60]
+    if w.get("slots") is not None:
+        clean_slots = [
+            {
+                "id": max(1, min(3, int(sl.get("id", 1)))),
+                "enabled": bool(sl.get("enabled", True)),
+                "x": round(max(0.0, min(1.0, float(sl.get("x", 0.94)))), 4),
+                "y": round(max(0.0, min(1.0, float(sl.get("y", 0.04)))), 4),
+                "opacity": round(max(0.05, min(1.0, float(sl.get("opacity", 0.85)))), 3),
+                "size": round(max(0.05, min(1.50, float(sl.get("size", 0.18)))), 4),
+            }
+            for sl in w["slots"][:3]
+        ]
+        w["slots"] = clean_slots
+        s1 = next((x for x in clean_slots if x["id"] == 1), None)
+        if s1:
+            w.update(x=s1["x"], y=s1["y"], opacity=s1["opacity"], size=s1["size"])
+    else:
+        prev_slots = pipeline.normalize_watermark_slots(dict(db.get_settings().get("watermark") or {}))
+        prev_slots[0].update(x=w["x"], y=w["y"], opacity=w["opacity"], size=w["size"])
+        w["slots"] = [{k: s[k] for k in ("id", "enabled", "x", "y", "opacity", "size")} for s in prev_slots]
+    return w
+
+
+def _validate_settings_fields(data: dict) -> None:
     import fetch
-    data = body.model_dump(exclude_unset=True)
     if "resolution" in data and data["resolution"] is None:
         raise HTTPException(400, "Pilih resolusi video")
     if "provider" in data and data["provider"] not in PROVIDERS:
@@ -268,15 +313,14 @@ def put_settings(body: SettingsIn):
         import whisper_local
         if data["whisper_model"] not in whisper_local.MODELS:
             raise HTTPException(400, "model tidak dikenal")
+
+
+@app.put("/settings")
+def put_settings(body: SettingsIn):
+    data = body.model_dump(exclude_unset=True)
+    _validate_settings_fields(data)
     if body.watermark is not None:
-        data["watermark"] = w = body.watermark.model_dump()
-        if w["mode"] not in ("off", "text", "image") or w["position"] not in ("tl", "tr", "bl", "br", "custom"):
-            raise HTTPException(400, "pengaturan watermark tidak valid")
-        w["x"] = round(max(0.0, min(1.0, float(w.get("x", 0.94)))), 4)
-        w["y"] = round(max(0.0, min(1.0, float(w.get("y", 0.04)))), 4)
-        w["opacity"] = max(0.05, min(1.0, float(w["opacity"])))
-        w["size"] = max(0.05, min(0.55, float(w["size"])))
-        w["text"] = (w["text"] or "")[:60]
+        data["watermark"] = _clean_watermark_setting(body.watermark)
     if body.outro is not None:
         data["outro"] = o = body.outro.model_dump()
         o["duration_s"] = max(1.2, min(8.0, float(o.get("duration_s", 2.5))))
@@ -369,38 +413,61 @@ def test_cookies():
 
 class WatermarkUploadIn(BaseModel):
     data_url: str
+    slot: int = Field(default=1, ge=1, le=3)
 
 
 @app.post("/settings/watermark-upload")
 def upload_watermark_image(body: WatermarkUploadIn):
-    """Upload logo watermark manual via base64/data URL (PNG/JPG/WEBP) langsung dari UI."""
+    """Upload logo watermark manual ke slot 1..3 via base64/data URL (PNG/JPG/WEBP)."""
     import base64
     import io
     from PIL import Image
 
     raw_b64 = (body.data_url or "").split(",", 1)[-1].strip()
-    if not raw_b64 or len(raw_b64) > 12 * 1024 * 1024:
-        raise HTTPException(400, "File logo kosong atau terlalu besar (maks 8 MB).")
+    if not raw_b64 or len(raw_b64) > 16 * 1024 * 1024:
+        raise HTTPException(400, "File logo kosong atau terlalu besar (maks 12 MB).")
+    dst = pipeline.watermark_slot_path(body.slot)
     try:
         im = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGBA")
-        if im.width > 1200 or im.height > 1200:
-            im.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
-        pipeline.WATERMARK_IMG.parent.mkdir(parents=True, exist_ok=True)
-        im.save(pipeline.WATERMARK_IMG, format="PNG")
+        if im.width > 1920 or im.height > 1920:
+            im.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        im.save(dst, format="PNG")
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, f"Gagal membaca gambar logo: {exc}") from exc
     st = db.get_settings()
     wm = dict(st.get("watermark") or {})
     wm["mode"] = "image"
+    slots = pipeline.normalize_watermark_slots(wm)
+    for sl in slots:
+        if sl["id"] == body.slot:
+            sl["enabled"] = True
+    wm["slots"] = [{k: s[k] for k in ("id", "enabled", "x", "y", "opacity", "size")} for s in slots]
     db.set_setting("watermark", wm)
-    return {"ok": True, "watermark_image": True, "watermark": wm}
+    return {"ok": True, "slot": body.slot, "watermark_image": pipeline.WATERMARK_IMG.exists(),
+            "watermark": {**wm, "slots": pipeline.normalize_watermark_slots(wm)}}
 
 
 @app.get("/settings/watermark-image")
-def get_watermark_image():
-    if not pipeline.WATERMARK_IMG.is_file():
-        raise HTTPException(404, "Logo watermark belum diunggah")
-    return FileResponse(pipeline.WATERMARK_IMG, media_type="image/png", headers={"Cache-Control": "no-store"})
+def get_watermark_image(slot: int = 1):
+    p = pipeline.watermark_slot_path(slot)
+    if not p.is_file():
+        raise HTTPException(404, f"Logo watermark slot #{slot} belum diunggah")
+    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/settings/watermark-image")
+def delete_watermark_image(slot: int = 1):
+    p = pipeline.watermark_slot_path(slot)
+    p.unlink(missing_ok=True)
+    st = db.get_settings()
+    wm = dict(st.get("watermark") or {})
+    slots = pipeline.normalize_watermark_slots(wm)
+    wm["slots"] = [{k: s[k] for k in ("id", "enabled", "x", "y", "opacity", "size")} for s in slots]
+    if not any(s["has_image"] for s in slots) and wm.get("mode") == "image":
+        wm["mode"] = "off"
+    db.set_setting("watermark", wm)
+    return {"ok": True, "slot": slot, "watermark": {**wm, "slots": pipeline.normalize_watermark_slots(wm)}}
 
 
 class PathIn(BaseModel):
@@ -416,18 +483,11 @@ def put_watermark_image(body: PathIn):
     with TemporaryDirectory(dir=pipeline.WATERMARK_IMG.parent) as directory:
         logo = Path(directory) / "watermark.png"
         ok, out = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-frames:v", "1",
-                       "-vf", "scale='min(1200,iw)':-2", logo])
+                       "-vf", "scale='min(1920,iw)':-2", logo])
         if not ok:
             raise HTTPException(400, f"Gambar tidak bisa dibaca: {out[-200:]}")
         logo.replace(pipeline.WATERMARK_IMG)
     return {"ok": True}
-
-
-@app.get("/settings/watermark-image")
-def get_watermark_image():
-    if not pipeline.WATERMARK_IMG.exists():
-        raise HTTPException(404, "belum ada logo")
-    return FileResponse(pipeline.WATERMARK_IMG, media_type="image/png")
 
 
 @app.post("/models/whisper/{name}/download")
@@ -630,6 +690,7 @@ class SessionIn(BaseModel):
     compile_mode: bool = False
     manual_clips: list[dict] | None = None
     gaming_crop: dict | None = None
+    speaker_sub_mode: Literal["off", "dual_style", "streamer_only", "game_only"] | None = None
 
 
 class ManualClipIn(BaseModel):
@@ -694,6 +755,29 @@ def list_sessions(limit: int = 50, offset: int = 0):
     return {"sessions": rows}
 
 
+class RedetectIn(BaseModel):
+    prompt: str = Field(default="", max_length=300)
+    clip_count: int = Field(default=3, ge=1, le=10)
+    clip_duration: Literal["30", "60", "90", "30-60", "60-90"] = "30-60"
+    format: Format | None = None
+    compile_mode: bool = False
+    exclude_existing: bool = True
+    exclude_other_sessions: bool = True
+    subtitle_lang: Literal["", "id", "en", "ms", "ja", "ko"] = ""
+    speaker_sub_mode: Literal["", "off", "dual_style", "streamer_only", "game_only"] = ""
+    render_now: bool = True
+
+
+@app.post("/sessions/{sid}/redetect")
+def redetect_session_moments(sid: str, body: RedetectIn):
+    try:
+        return pipeline.redetect_moments(sid, body.model_dump())
+    except pipeline.SessionBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.get("/sessions/{sid}")
 def get_session(sid: str):
     s = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
@@ -712,6 +796,10 @@ def get_session(sid: str):
                 "facecam": bool(a.get("facecam")),
             }
     s["result_dir"] = str(pipeline.result_dir(s))
+    rd = pipeline.redetect_readiness(sid)
+    s["can_redetect"] = rd["can_redetect"]
+    s["redetect_reason"] = rd["redetect_reason"]
+    s["excluded_stats"] = rd["excluded_stats"]
     return s
 
 
@@ -908,6 +996,8 @@ class ClipPatch(BaseModel):
     end_s: float | None = None
     word_styles: dict[str, dict] | None = None
     word_timings: dict[str, dict] | None = None
+    word_speakers: dict[str, str] | None = None
+    speaker_sub_mode: Literal["off", "dual_style", "streamer_only", "game_only"] | None = None
     sub_pos: dict[str, float] | None = None
     outro_on: bool | None = None
     subtitle_engine: str | None = None
@@ -960,6 +1050,13 @@ def patch_clip(cid: str, body: ClipPatch):
     if "word_timings" in data:
         clean_wt = {str(int(k)): v for k, v in (data["word_timings"] or {}).items() if k.isascii() and k.isdecimal() and len(k) < 12 and isinstance(v, dict)}
         data["word_timings"] = json.dumps(clean_wt, ensure_ascii=False)
+    if "word_speakers" in data:
+        clean_wsp = {
+            str(int(k)): str(v).strip().lower()
+            for k, v in (data["word_speakers"] or {}).items()
+            if k.isascii() and k.isdecimal() and len(k) < 12 and str(v).strip().lower() in ("streamer", "game", "hide")
+        }
+        data["word_speakers"] = json.dumps(clean_wsp, ensure_ascii=False)
     if "sub_pos" in data:
         data["sub_pos"] = json.dumps(data["sub_pos"] or {})
     if "outro_on" in data and data["outro_on"] is not None:
@@ -1019,6 +1116,28 @@ class LayoutIn(BaseModel):
     peak_s: float | None = None
 
 
+def _carry_gaming_facecam(row: dict, segs: list[tuple[float, float]]) -> dict | None:
+    """Pertahankan facecam yang sudah diketahui (dari klip ini atau sesi sama) saat user toggle hook_clip_on."""
+    fc = None
+    if row.get("analysis"):
+        try:
+            cached = json.loads(row["analysis"])
+            if isinstance(cached, dict):
+                fc = cached.get("facecam")
+        except (ValueError, TypeError):
+            fc = None
+    if not fc and row.get("session_id"):
+        fc = pipeline._session_fallback_facecam(row["session_id"])
+    if not fc:
+        return None
+    fcs, off = [], 0.0
+    for ss, se in segs:
+        d = max(0.1, se - ss)
+        fcs.append({"s": off, "e": off + d, "facecam": dict(fc)})
+        off += d
+    return {"shots": [], "facecam": dict(fc), "facecams": fcs, "samples": 0}
+
+
 @app.post("/clips/{cid}/layout")
 def clip_layout(cid: str, body: LayoutIn):
     from render import clip_segments, format_layout, out_size
@@ -1035,8 +1154,11 @@ def clip_layout(cid: str, body: LayoutIn):
     tracked = (body.face_tracking and body.format in pipeline.TRACKED
                and not (body.format == "gaming916" and body.gaming_crop.get("mode") == "manual"))
     analysis = None
-    if tracked and row["analysis"] and clip_segments(draft, row["duration_s"]) == clip_segments(row, row["duration_s"]):
-        analysis = pipeline.read_tracking_cache(row["analysis"], body.format, clip_segments(draft, row["duration_s"]))
+    draft_segs = clip_segments(draft, row["duration_s"])
+    if tracked and row["analysis"] and draft_segs == clip_segments(row, row["duration_s"]):
+        analysis = pipeline.read_tracking_cache(row["analysis"], body.format, draft_segs)
+    if tracked and analysis is None and body.format == "gaming916":
+        analysis = _carry_gaming_facecam(row, draft_segs)
     W, H = out_size(body.format, row["resolution"])
     return {"width": W, "height": H, "source_width": sw, "source_height": sh,
             "provisional": tracked and analysis is None,
@@ -1075,10 +1197,54 @@ def _preview_analysis(src: Path, info: dict, segs: list[tuple[float, float]]) ->
         timer.cancel()
 
 
+def _build_preview_draft(row: dict, body: PreviewIn) -> dict:
+    draft = {**row, **body.model_dump(exclude_none=True, exclude={"timestamp"})}
+    for key in ("start_s", "end_s", "peak_s"):
+        if draft.get(key) is not None and not math.isfinite(draft[key]):
+            raise HTTPException(400, "Waktu klip tidak valid")
+    duration = row["duration_s"]
+    if body.segments is not None:
+        draft["segments"] = json.dumps(_clean_segments(body.segments, duration))
+    for jf in ("caption_overrides", "word_styles", "word_timings", "word_speakers", "sub_pos", "format_options"):
+        val = getattr(body, jf, None)
+        if val is not None:
+            draft[jf] = json.dumps(draft[jf] if jf == "format_options" else val)
+    if body.gaming_crop is not None:
+        draft["gaming_crop"] = _clean_gaming_crop(body.gaming_crop)
+    if duration is not None and not 0 <= draft["start_s"] < draft["end_s"] <= duration:
+        raise HTTPException(400, "Rentang klip di luar video sumber")
+    return draft
+
+
+def _resolve_preview_analysis(row: dict, draft: dict, src: Path, info: dict, duration) -> tuple[bool, dict | None]:
+    from render import clip_segments
+    gc_mode = json.loads(draft.get("gaming_crop") or "{}").get("mode")
+    framing = json.loads(draft.get("format_options") or "{}").get(draft["format"]) or {}
+    tracked = (
+        draft["format"] in pipeline.TRACKED
+        and bool(draft["face_tracking"])
+        and (gc_mode != "manual" if draft["format"] == "gaming916" else framing.get("mode", "auto") == "auto")
+    )
+    if not tracked:
+        return False, None
+    segs = clip_segments(draft, duration)
+    analysis = None
+    if (row["analysis"] and (info["width"], info["height"]) == (row["width"], row["height"])
+            and segs == clip_segments(row, duration)):
+        analysis = pipeline.read_tracking_cache(row["analysis"], draft["format"], segs)
+    if analysis is None:
+        analysis = _preview_analysis(src, info, segs)
+    if draft["format"] == "gaming916" and (analysis is None or not analysis.get("facecam")):
+        carried = _carry_gaming_facecam(row, segs)
+        if carried:
+            analysis = carried
+    return True, analysis
+
+
 @app.post("/clips/{cid}/preview")
 def clip_preview(cid: str, body: PreviewIn):
     from proc import Job, probe
-    from render import clip_segments, render_preview
+    from render import render_preview
 
     row = db.one("SELECT c.*, s.source_path, s.width, s.height, s.duration_s, t.path AS analysis, tr.words "
                  "FROM clips c JOIN sessions s ON s.id=c.session_id LEFT JOIN crop_tracks t ON t.clip_id=c.id "
@@ -1088,47 +1254,13 @@ def clip_preview(cid: str, body: PreviewIn):
     src = Path(row["source_path"] or "")
     if not src.is_file():
         raise HTTPException(404, "Video sumber sudah tidak tersedia")
-    draft = {**row, **body.model_dump(exclude_none=True, exclude={"timestamp"})}
-    for key in ("start_s", "end_s", "peak_s"):
-        if draft.get(key) is not None and not math.isfinite(draft[key]):
-            raise HTTPException(400, "Waktu klip tidak valid")
+    draft = _build_preview_draft(row, body)
     duration = row["duration_s"]
-    if body.segments is not None:
-        draft["segments"] = json.dumps(_clean_segments(body.segments, duration))
-    if body.caption_overrides is not None:
-        draft["caption_overrides"] = json.dumps(body.caption_overrides)
-    if body.word_styles is not None:
-        draft["word_styles"] = json.dumps(body.word_styles)
-    if body.format_options is not None:
-        draft["format_options"] = json.dumps(draft["format_options"])
-    if body.gaming_crop is not None:
-        draft["gaming_crop"] = _clean_gaming_crop(body.gaming_crop)
-    if duration is not None and not 0 <= draft["start_s"] < draft["end_s"] <= duration:
-        raise HTTPException(400, "Rentang klip di luar video sumber")
-
     if not _preview_slot.acquire(blocking=False):
         raise HTTPException(409, "Preview lain sedang diproses")
     try:
         info = probe(src)
-        analysis = None
-        gc_mode = json.loads(draft.get("gaming_crop") or "{}").get("mode")
-        framing = json.loads(draft.get("format_options") or "{}").get(draft["format"]) or {}
-        tracked = (
-            draft["format"] in pipeline.TRACKED
-            and bool(draft["face_tracking"])
-            and (
-                gc_mode != "manual"
-                if draft["format"] == "gaming916"
-                else framing.get("mode", "auto") == "auto"
-            )
-        )
-        segs = clip_segments(draft, duration)
-        if (tracked and row["analysis"] and
-                (info["width"], info["height"]) == (row["width"], row["height"]) and
-                segs == clip_segments(row, duration)):
-            analysis = pipeline.read_tracking_cache(row["analysis"], draft["format"], segs)
-        if tracked and analysis is None:
-            analysis = _preview_analysis(src, info, segs)
+        tracked, analysis = _resolve_preview_analysis(row, draft, src, info, duration)
         with TemporaryDirectory(prefix="klipku-preview-") as tmp:
             image = render_preview(src, info["width"], info["height"], draft, json.loads(row["words"] or "[]"),
                                    body.timestamp, Path(tmp), Job(), styles.get(draft["caption_style_id"]),
@@ -1177,39 +1309,9 @@ def render_clip(cid: str):
     return {"ok": True}
 
 
-@app.get("/clips/{cid}/words")
-def clip_words(cid: str, start_s: float | None = None, end_s: float | None = None, segments: str | None = None,
-               hook_clip_on: bool | None = None, peak_s: float | None = None):
-    """Kata-kata di rentang klip atau daftar segmen kompilasi, waktu relatif ke timeline klip."""
-    c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
-    if not c:
-        raise HTTPException(404, "klip tidak ada")
-    s = db.one("SELECT width, height, duration_s FROM sessions WHERE id=?", (c["session_id"],))
-    max_dur = float(s["duration_s"]) if s and s.get("duration_s") else None
-    tr = db.one("SELECT words FROM transcripts WHERE session_id=?", (c["session_id"],))
-    ct = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (cid,))
-    fc = json.loads(ct["path"]).get("facecam") if ct else None
-    words = json.loads(tr["words"]) if tr else []
-    ov = json.loads(c["caption_overrides"] or "{}")
-    wt_map = json.loads(c.get("word_timings") or "{}")
-
+def _collect_clip_timeline_words(draft: dict, words: list[dict], ov: dict, wt_map: dict,
+                                 wsp_map: dict, max_dur: float | None) -> tuple[list[dict], list[dict]]:
     from render import clip_segments
-
-    draft = dict(c)
-    if start_s is not None:
-        draft["start_s"] = max(0.0, start_s)
-    if end_s is not None:
-        draft["end_s"] = min(end_s, max_dur) if max_dur else end_s
-    if segments is not None:
-        try:
-            draft["segments"] = _clean_segments(json.loads(segments), max_dur=max_dur)
-        except ValueError as exc:
-            raise HTTPException(400, "Segmen tidak valid") from exc
-    if hook_clip_on is not None:
-        draft["hook_clip_on"] = hook_clip_on
-    if peak_s is not None:
-        draft["peak_s"] = peak_s
-
     timeline, out = [], []
     offset = 0.0
     for si, (ss, se) in enumerate(clip_segments(draft, max_dur)):
@@ -1226,8 +1328,45 @@ def clip_words(cid: str, start_s: float | None = None, end_s: float | None = Non
             out.append({
                 "i": i, "orig": w["t"], "t": ov.get(str(i), w["t"]),
                 "s": rel_s, "e": rel_e, "src_s": round(ws, 3), "seg": si,
+                "sp": wsp_map.get(str(i), "streamer"),
             })
         offset += se - ss
+    return timeline, out
+
+
+@app.get("/clips/{cid}/words")
+def clip_words(cid: str, start_s: float | None = None, end_s: float | None = None, segments: str | None = None,
+               hook_clip_on: bool | None = None, peak_s: float | None = None):
+    """Kata-kata di rentang klip atau daftar segmen kompilasi, waktu relatif ke timeline klip."""
+    c = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+    if not c:
+        raise HTTPException(404, "klip tidak ada")
+    s = db.one("SELECT width, height, duration_s FROM sessions WHERE id=?", (c["session_id"],))
+    max_dur = float(s["duration_s"]) if s and s.get("duration_s") else None
+    tr = db.one("SELECT words FROM transcripts WHERE session_id=?", (c["session_id"],))
+    ct = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (cid,))
+    fc = json.loads(ct["path"]).get("facecam") if ct else None
+    words = json.loads(tr["words"]) if tr else []
+    ov = json.loads(c["caption_overrides"] or "{}")
+    wt_map = json.loads(c.get("word_timings") or "{}")
+    wsp_map = json.loads(c.get("word_speakers") or "{}")
+
+    draft = dict(c)
+    if start_s is not None:
+        draft["start_s"] = max(0.0, start_s)
+    if end_s is not None:
+        draft["end_s"] = min(end_s, max_dur) if max_dur else end_s
+    if segments is not None:
+        try:
+            draft["segments"] = _clean_segments(json.loads(segments), max_dur=max_dur)
+        except ValueError as exc:
+            raise HTTPException(400, "Segmen tidak valid") from exc
+    if hook_clip_on is not None:
+        draft["hook_clip_on"] = hook_clip_on
+    if peak_s is not None:
+        draft["peak_s"] = peak_s
+
+    timeline, out = _collect_clip_timeline_words(draft, words, ov, wt_map, wsp_map, max_dur)
     return {
         "clip": c, "words": out, "timeline": timeline,
         "style": styles.get(c["caption_style_id"]),
@@ -1534,6 +1673,65 @@ def delete_outro_media():
         o["mode"] = "auto_card"
         db.set_setting("outro", o)
     return {"ok": True, "outro_media": outro_engine.outro_status()}
+
+
+@app.get("/settings/outro-media/file")
+def get_outro_media_file():
+    import outro_engine
+    p, mime = outro_engine.outro_preview_file()
+    if p is None or not p.is_file():
+        raise HTTPException(404, "Belum ada file outro yang diunggah")
+    return FileResponse(p, media_type=mime, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/settings/outro-card/preview")
+def get_outro_card_preview(title: str | None = None, subtitle: str | None = None):
+    import outro_engine
+    st = db.get_settings()
+    cfg = dict(st.get("outro") or {})
+    if title is not None:
+        cfg["title"] = title[:40]
+    if subtitle is not None:
+        cfg["subtitle"] = subtitle[:48]
+    wm_img = pipeline.WATERMARK_IMG if pipeline.WATERMARK_IMG.is_file() else None
+    png = outro_engine.render_auto_outro_preview_bytes(cfg, wm_img)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+class ClassifySpeakersIn(BaseModel):
+    use_llm: bool = True
+    streamer_name: str = Field(default="Streamer", max_length=40)
+
+
+@app.post("/clips/{cid}/classify-speakers")
+def classify_clip_speakers_route(cid: str, body: ClassifySpeakersIn):
+    import speaker_classifier
+    from proc import Job
+    from render import clip_segments
+
+    row = db.one(
+        "SELECT c.*, s.source_path, s.duration_s, tr.words FROM clips c "
+        "JOIN sessions s ON s.id=c.session_id LEFT JOIN transcripts tr ON tr.session_id=c.session_id WHERE c.id=?",
+        (cid,),
+    )
+    if not row:
+        raise HTTPException(404, "klip tidak ada")
+    words = json.loads(row.get("words") or "[]")
+    if not words:
+        raise HTTPException(400, "Transkrip klip kosong")
+    src = Path(row.get("source_path") or "")
+    segs = clip_segments(row, row.get("duration_s"))
+    st = db.get_settings()
+    prov = st.get("provider") or "gemini"
+    res = speaker_classifier.classify_clip_speakers(
+        src, segs, words, use_llm=body.use_llm, provider=prov, model=st.get("model"),
+        key=keys.get(prov), streamer_name=body.streamer_name, job=Job(),
+    )
+    ws_json = json.dumps(res.get("word_speakers") or {}, ensure_ascii=False)
+    cur_mode = row.get("speaker_sub_mode") or "off"
+    new_mode = "dual_style" if cur_mode == "off" else cur_mode
+    db.update("clips", cid, {"word_speakers": ws_json, "speaker_sub_mode": new_mode})
+    return {"ok": True, "speaker_sub_mode": new_mode, **res}
 
 
 @app.get("/settings/downloader/status")

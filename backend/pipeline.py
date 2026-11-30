@@ -167,6 +167,7 @@ def create_session(params: dict) -> dict:
         "compile_mode": 1 if params.get("compile_mode") else 0,
         "manual_clips": params.get("manual_clips") or [],
         "gaming_crop": params.get("gaming_crop") or {},
+        "speaker_sub_mode": params.get("speaker_sub_mode") or st.get("speaker_sub_mode") or "off",
     }
     db.update("sessions", sid, {"opts": json.dumps(opts)})
     _jobs[sid] = Job()
@@ -283,6 +284,68 @@ def add_manual_clip(session_id: str, start_s: float, end_s: float, title: str = 
     return db.one("SELECT * FROM clips WHERE id=?", (cid,))
 
 
+def collect_session_excluded_clips(session_id: str, include_other_sessions: bool = True) -> tuple[list[dict], int]:
+    """Kumpulkan semua klip sesi ini + (opsional) klip dari sesi lain dengan video sumber sama."""
+    import moment_filter
+    s = db.one("SELECT id, source_url, source_path FROM sessions WHERE id=?", (session_id,))
+    if not s:
+        return [], 0
+    own = db.all_("SELECT * FROM clips WHERE session_id=? AND status != 'cancelled'", (session_id,))
+    other_clips: list[dict] = []
+    if include_other_sessions:
+        ukey, pkey = moment_filter.normalize_video_key(s.get("source_url"), s.get("source_path"))
+        if ukey or pkey:
+            for row_s in db.all_("SELECT id, source_url, source_path FROM sessions WHERE id != ?", (session_id,)):
+                ok_u, ok_p = moment_filter.normalize_video_key(row_s.get("source_url"), row_s.get("source_path"))
+                if (ukey and ok_u == ukey) or (pkey and ok_p == pkey):
+                    other_clips.extend(db.all_("SELECT * FROM clips WHERE session_id=? AND status != 'cancelled'", (row_s["id"],)))
+    return own + other_clips, len(other_clips)
+
+
+def redetect_readiness(session_id: str) -> dict:
+    """Pre-flight check sinkron: pastikan source.mp4 & transkrip ada sebelum Cari Momen Lain."""
+    import moment_filter
+    s = db.one("SELECT * FROM sessions WHERE id=?", (session_id,))
+    if not s:
+        return {"can_redetect": False, "redetect_reason": "Sesi tidak ditemukan.", "excluded_stats": {}}
+    tr = db.one("SELECT words FROM transcripts WHERE session_id=?", (session_id,))
+    has_words = False
+    if tr and tr.get("words"):
+        try:
+            has_words = bool(json.loads(tr["words"]))
+        except ValueError:
+            has_words = False
+    src = Path(s.get("source_path") or "")
+    all_clips, other_n = collect_session_excluded_clips(session_id, include_other_sessions=True)
+    own_n = len(all_clips) - other_n
+    excluded = moment_filter.extract_excluded_ranges(all_clips)
+    stats = moment_filter.coverage_stats(excluded, float(s.get("duration_s") or 0.0), own_n, other_n)
+    if not has_words:
+        return {"can_redetect": False, "redetect_reason": "Transkrip sesi belum tersedia.", "excluded_stats": stats}
+    if not src.is_file():
+        return {"can_redetect": False, "redetect_reason": "File video sumber sudah dihapus/dipindahkan.", "excluded_stats": stats}
+    return {"can_redetect": True, "redetect_reason": None, "excluded_stats": stats}
+
+
+def redetect_moments(session_id: str, params: dict) -> dict:
+    """Antrekan pencarian momen AI baru tanpa download/transkrip ulang (append-only)."""
+    rd = redetect_readiness(session_id)
+    if not rd["can_redetect"]:
+        raise ValueError(rd["redetect_reason"] or "Sesi tidak siap untuk analisis ulang.")
+    st = db.get_settings()
+    prov = st.get("provider") or "gemini"
+    if not ai_router.has_any_route(prov, keys.get(prov), st):
+        raise RuntimeError(f"API key {PROVIDERS[prov]['label']} belum diisi dan tidak ada jalur fallback aktif.")
+    with _jobs_lock:
+        if session_id in _jobs:
+            raise SessionBusy("Sesi ini masih dalam proses, tunggu hingga selesai.")
+        db.update("sessions", session_id, {"stage": "queued", "error": None})
+        _jobs[session_id] = Job()
+        emit(session_id, "stage", stage="queued")
+        _q.put(("redetect", session_id, dict(params)))
+    return {"ok": True, "queued": True, "excluded_stats": rd["excluded_stats"]}
+
+
 def render_again(session_id, clip_ids=None):
     with _jobs_lock:
         if session_id in _jobs:
@@ -321,21 +384,35 @@ def _worker():
                 _q.task_done()
             continue
         job = _jobs.get(sid) or Job()
+        had_clips = bool(db.one("SELECT 1 FROM clips WHERE session_id=?", (sid,))) if kind == "redetect" else False
         try:
             if kind == "pipeline":
                 _run_pipeline(sid, opts, job)
+            elif kind == "redetect":
+                _run_redetect(sid, opts, job)
             else:
                 _run_render(sid, opts.get("clip_ids"), job)
         except Cancelled:
-            db.update("sessions", sid, {"stage": "cancelled", "error": None})
-            db.exec_("UPDATE clips SET status='cancelled' WHERE session_id=? AND status IN ('pending','tracking','rendering')", (sid,))
-            emit(sid, "stage", stage="cancelled")
-            log_line(sid, "Dibatalkan.")
+            if kind == "redetect" and had_clips:
+                db.update("sessions", sid, {"stage": "done", "error": None})
+                emit(sid, "stage", stage="done", failed=0)
+                log_line(sid, "Cari momen lain dibatalkan. Klip lama tetap aman.")
+            else:
+                db.update("sessions", sid, {"stage": "cancelled", "error": None})
+                db.exec_("UPDATE clips SET status='cancelled' WHERE session_id=? AND status IN ('pending','tracking','rendering')", (sid,))
+                emit(sid, "stage", stage="cancelled")
+                log_line(sid, "Dibatalkan.")
         except Exception as e:  # noqa: BLE001
             msg = str(e) or e.__class__.__name__
-            db.update("sessions", sid, {"stage": "error", "error": msg})
-            emit(sid, "stage", stage="error", error=msg)
-            log_line(sid, "ERROR " + msg + "\n" + traceback.format_exc()[-1500:])
+            if kind == "redetect" and had_clips:
+                # Non-destructive rollback: jangan ubah stage ke 'error' agar tombol 'Coba lagi' tidak menghapus klip lama!
+                db.update("sessions", sid, {"stage": "done", "error": f"Cari momen baru gagal: {msg}"})
+                emit(sid, "stage", stage="done", error=f"Cari momen baru gagal: {msg}")
+                log_line(sid, f"REDETECT GAGAL (klip lama tetap utuh): {msg}")
+            else:
+                db.update("sessions", sid, {"stage": "error", "error": msg})
+                emit(sid, "stage", stage="error", error=msg)
+                log_line(sid, "ERROR " + msg + "\n" + traceback.format_exc()[-1500:])
         finally:
             with _jobs_lock:
                 if _jobs.get(sid) is job:
@@ -453,14 +530,14 @@ def _run_pipeline(sid, opts, job: Job):
         db.exec_(
             "INSERT INTO clips(id, session_id, rank, start_s, end_s, score_total, score_hook, score_flow, score_value, "
             "heat_score, reason, hook_title, format, subtitle_on, gaming_split, resolution, status, caption_style_id, "
-            "subtitle_engine, subtitle_theme, subtitle_motion, gaming_crop, title_overlay, hook_clip_on, peak_s, segments, created_at, updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "subtitle_engine, subtitle_theme, subtitle_motion, gaming_crop, title_overlay, hook_clip_on, peak_s, segments, speaker_sub_mode, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (db.new_id(), sid, rank, c["start_s"], c["end_s"], c["score_total"], c["score_hook"], c["score_flow"],
              c["score_value"], c.get("heat_score", 0), c["reason"], c["hook_title"], opts["format"],
              opts["subtitle_on"], opts["gaming_split"], opts["resolution"], "pending", opts["caption_style_id"],
              opts.get("subtitle_engine"), opts.get("subtitle_theme"), opts.get("subtitle_motion"), gc_json,
              opts["title_overlay"], opts.get("hook_clip_on", 0), c.get("peak_s"),
-             json.dumps(c.get("segments") or [], ensure_ascii=False), db.now(), db.now()),
+             json.dumps(c.get("segments") or [], ensure_ascii=False), opts.get("speaker_sub_mode") or "off", db.now(), db.now()),
         )
     log_line(sid, f"Momen ditemukan: {len(found)}")
     sub_lang = (opts.get("subtitle_lang") or "").strip().lower()
@@ -495,6 +572,126 @@ def _run_pipeline(sid, opts, job: Job):
 
     # 4. render
     _run_render(sid, None, job, info)
+
+
+def _insert_redetected_clips(sid: str, found: list[dict], opts: dict, st: dict, tr_rev: int) -> list[str]:
+    gc_json = json.dumps(opts.get("gaming_crop") or {})
+    new_ids: list[str] = []
+    with db.conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        mx = conn.execute("SELECT COALESCE(MAX(rank), 0) FROM clips WHERE session_id=?", (sid,)).fetchone()[0]
+        next_rank = int(mx or 0) + 1
+        now_ts = db.now()
+        for c in found:
+            cid = db.new_id()
+            new_ids.append(cid)
+            conn.execute(
+                "INSERT INTO clips(id, session_id, rank, start_s, end_s, score_total, score_hook, score_flow, score_value, "
+                "heat_score, reason, hook_title, format, subtitle_on, gaming_split, resolution, status, caption_style_id, "
+                "subtitle_engine, subtitle_theme, subtitle_motion, gaming_crop, title_overlay, hook_clip_on, peak_s, segments, "
+                "transcript_rev, speaker_sub_mode, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (cid, sid, next_rank, c["start_s"], c["end_s"], c["score_total"], c["score_hook"], c["score_flow"],
+                 c["score_value"], c.get("heat_score", 0), c["reason"], c["hook_title"], opts["format"],
+                 opts["subtitle_on"], opts["gaming_split"], opts["resolution"], "pending", opts["caption_style_id"],
+                 opts.get("subtitle_engine"), opts.get("subtitle_theme"), opts.get("subtitle_motion"), gc_json,
+                 opts["title_overlay"], opts.get("hook_clip_on", 0), c.get("peak_s"),
+                 json.dumps(c.get("segments") or [], ensure_ascii=False), tr_rev, opts.get("speaker_sub_mode") or "off", now_ts, now_ts),
+            )
+            next_rank += 1
+    return new_ids
+
+
+def _build_redetect_opts(s: dict, params: dict, st: dict) -> dict:
+    base_opts = json.loads(s.get("opts") or "{}")
+    return {
+        **base_opts,
+        "format": params.get("format") or base_opts.get("format") or "face916",
+        "resolution": base_opts.get("resolution") or st.get("resolution") or "1080p",
+        "subtitle_on": base_opts.get("subtitle_on", 1),
+        "gaming_split": float(base_opts.get("gaming_split") or 0.40),
+        "caption_style_id": st.get("caption_style_id") or base_opts.get("caption_style_id") or styles.DEFAULT_ID,
+        "subtitle_engine": st.get("subtitle_engine") or "gloss_v2",
+        "subtitle_theme": st.get("subtitle_theme") or "kacaunk",
+        "subtitle_motion": st.get("subtitle_motion") or "kacaunk_duo_alt",
+        "title_overlay": base_opts.get("title_overlay", 0),
+        "hook_clip_on": base_opts.get("hook_clip_on", 0),
+        "speaker_sub_mode": params.get("speaker_sub_mode") or base_opts.get("speaker_sub_mode") or st.get("speaker_sub_mode") or "off",
+    }
+
+
+def _translate_redetected_clips(sid: str, new_ids: list[str], words: list[dict], duration: float, sub_lang: str, prov: str, model: str, job: Job):
+    from translate import TARGET_LANGUAGES, translate_clip_words
+    if sub_lang not in TARGET_LANGUAGES:
+        return
+    for cid in new_ids:
+        job.check()
+        crow = db.one("SELECT * FROM clips WHERE id=?", (cid,))
+        try:
+            res_tr = translate_clip_words(words, clip_segments(crow, duration), sub_lang, prov, model, keys.get(prov), job, hook_title=crow["hook_title"])
+            upd = {}
+            if res_tr["overrides"]:
+                upd["caption_overrides"] = json.dumps(res_tr["overrides"], ensure_ascii=False)
+            if res_tr.get("hook_title"):
+                upd["hook_title"] = res_tr["hook_title"]
+            if upd:
+                db.update("clips", cid, upd)
+        except Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log_line(sid, f"Terjemahan klip baru dilewati: {exc}")
+
+
+def _resolve_redetect_exclusions(sid: str, duration: float, params: dict) -> list[tuple[float, float]] | None:
+    if not params.get("exclude_existing", True):
+        return None
+    import moment_filter
+    exc_clips, other_n = collect_session_excluded_clips(
+        sid, include_other_sessions=bool(params.get("exclude_other_sessions", True))
+    )
+    exclude_ranges = moment_filter.extract_excluded_ranges(exc_clips)
+    st_cov = moment_filter.coverage_stats(exclude_ranges, duration, len(exc_clips) - other_n, other_n)
+    log_line(sid, f"Anti-Duplikat aktif: {st_cov['clip_count']} klip sesi ini + {other_n} klip sesi lain terkunci ({st_cov['covered_pct']}% video).")
+    return exclude_ranges
+
+
+def _run_redetect(sid: str, params: dict, job: Job):
+    """Analisis ulang transkrip sesi yang sudah ada (0 download, 0 transkrip ulang, 4-layer anti-duplikat)."""
+    s = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
+    tr_row = db.one("SELECT words, segments, rev FROM transcripts WHERE session_id=?", (sid,))
+    if not s or not tr_row:
+        raise RuntimeError("Data sesi atau transkrip tidak ditemukan.")
+    tr = {"words": json.loads(tr_row["words"] or "[]"), "segments": json.loads(tr_row["segments"] or "[]")}
+    duration, st = float(s.get("duration_s") or 0.0), db.get_settings()
+    opts = _build_redetect_opts(s, params, st)
+
+    def ev(kind, **d):
+        if kind == "progress":
+            progress(sid, d["stage"], d.get("pct", 0), d.get("detail") or STAGE_DETAIL.get(d["stage"]))
+        else:
+            emit(sid, kind, **d)
+
+    _stage(sid, "detect")
+    exclude_ranges = _resolve_redetect_exclusions(sid, duration, params)
+    prov, model = st.get("provider") or s["provider"], st.get("model") or s["model"]
+    found = detect(
+        tr, duration, int(params.get("clip_count") or 3), str(params.get("clip_duration") or "30-60"),
+        prov, model, keys.get(prov), job, ev, heatmap=json.loads(s.get("heatmap") or "[]"),
+        prompt=(params.get("prompt") or "").strip()[:300], compile_mode=bool(params.get("compile_mode", False)),
+        exclude_ranges=exclude_ranges,
+    )
+    new_ids = _insert_redetected_clips(sid, found, opts, st, int(tr_row.get("rev") or 1))
+    log_line(sid, f"Cari momen baru selesai: +{len(new_ids)} klip segar ditambahkan (klip lama tetap utuh).")
+    sub_lang = (params.get("subtitle_lang") or "").strip().lower()
+    if sub_lang and opts.get("subtitle_on"):
+        _translate_redetected_clips(sid, new_ids, tr["words"], duration, sub_lang, prov, model, job)
+    emit(sid, "clips")
+    if params.get("render_now", True):
+        _run_render(sid, new_ids, job)
+        return
+    db.update("sessions", sid, {"stage": "done", "error": None})
+    emit(sid, "stage", stage="done", failed=0)
+    log_line(sid, f"Mode Fast AI Scout: {len(new_ids)} klip baru siap ditinjau & dirender satuan.")
 
 
 def _run_render(sid, clip_ids, job: Job, info=None):
@@ -588,11 +785,46 @@ def _run_render(sid, clip_ids, job: Job, info=None):
 TRACKED = {"face916", "square", "gaming916"}
 STAGE_DETAIL = {"fetch": "Mengunduh video", "transcribe": "Mengubah suara jadi teks", "detect": "AI membaca transkrip"}
 WATERMARK_IMG = DATA / "watermark.png"
+MAX_WATERMARK_SLOTS = 3
+
+
+def watermark_slot_path(slot: int = 1) -> Path:
+    idx = max(1, min(MAX_WATERMARK_SLOTS, int(slot or 1)))
+    return WATERMARK_IMG if idx == 1 else (DATA / f"watermark_{idx}.png")
+
+
+def normalize_watermark_slots(wm: dict) -> list[dict]:
+    """Pastikan selalu ada 3 slot watermark independen, kompatibel 100% dengan pengaturan lama."""
+    raw = wm.get("slots")
+    defaults = [
+        {"id": 1, "enabled": True, "x": float(wm.get("x", 0.94)), "y": float(wm.get("y", 0.04)),
+         "size": float(wm.get("size", 0.18)), "opacity": float(wm.get("opacity", 0.85))},
+        {"id": 2, "enabled": True, "x": 0.06, "y": 0.04, "size": 0.18, "opacity": 0.85},
+        {"id": 3, "enabled": True, "x": 0.50, "y": 0.92, "size": 0.22, "opacity": 0.85},
+    ]
+    by_id = {int(s.get("id", i + 1)): s for i, s in enumerate(raw or []) if isinstance(s, dict)}
+    out = []
+    for d in defaults:
+        sid = d["id"]
+        src = by_id.get(sid) or {}
+        p = watermark_slot_path(sid)
+        out.append({
+            "id": sid,
+            "enabled": bool(src.get("enabled", d["enabled"])),
+            "x": round(max(0.0, min(1.0, float(src.get("x", d["x"])))), 4),
+            "y": round(max(0.0, min(1.0, float(src.get("y", d["y"])))), 4),
+            "size": round(max(0.05, min(1.50, float(src.get("size", d["size"])))), 4),
+            "opacity": round(max(0.05, min(1.0, float(src.get("opacity", d["opacity"])))), 3),
+            "has_image": p.is_file(),
+            "image": str(p) if p.is_file() else "",
+        })
+    return out
 
 
 def watermark_settings():
     wm = dict(db.get_settings().get("watermark") or {})
     wm["image"] = str(WATERMARK_IMG)
+    wm["slots"] = normalize_watermark_slots(wm)
     return wm
 
 
@@ -644,14 +876,39 @@ def _analysis(sid, s, c, src, job, on_progress=None):
     return a
 
 
-def analyze_segments(src, width, height, fps, segs, job, on_progress=None):
-    """Analyze faces and shots across clip segments without reading or writing DB state."""
+def _best_facecam(candidates: list[dict | None]) -> dict | None:
+    valid = [c for c in candidates if isinstance(c, dict) and c.get("cx") is not None]
+    if not valid:
+        return None
+    return max(valid, key=lambda c: (1 if c.get("rect") else 0, float(c.get("presence") or 0.0)))
+
+
+def _session_fallback_facecam(sid: str) -> dict | None:
+    rows = db.all_(
+        "SELECT t.path FROM crop_tracks t JOIN clips c ON c.id=t.clip_id WHERE c.session_id=?",
+        (sid,),
+    )
+    cands = []
+    for r in rows:
+        try:
+            a = json.loads(r["path"] or "{}")
+            if isinstance(a, dict) and a.get("facecam"):
+                cands.append(a["facecam"])
+        except (ValueError, TypeError):
+            continue
+    return _best_facecam(cands)
+
+
+def analyze_segments(src, width, height, fps, segs, job, on_progress=None, fallback_facecam=None):
+    """Analyze faces and shots across clip segments; backfill hook facecam from consensus."""
     if len(segs) == 1:
         ss, se = segs[0]
-        return analyze(src, ss, se - ss, width, height, job, fps or 30.0, on_progress)
-    # Hook 5 detik di depan + segmen cerita utama: analisis keduanya lalu gabungkan timeline shot
+        res = analyze(src, ss, se - ss, width, height, job, fps or 30.0, on_progress)
+        if not res.get("facecam") and fallback_facecam:
+            res["facecam"] = dict(fallback_facecam)
+        return res
     tot = sum(max(0.1, se - ss) for ss, se in segs)
-    shots, samples, fc = [], 0, None
+    shots, samples = [], 0
     facecams = []
     offset = 0.0
     for ss, se in segs:
@@ -662,16 +919,20 @@ def analyze_segments(src, width, height, fps, segs, job, on_progress=None):
             shots.append({**sh, "s": round(sh["s"] + offset, 4), "e": round(sh["e"] + offset, 4)})
         facecams.append({"s": offset, "e": offset + d, "facecam": part.get("facecam")})
         samples += part.get("samples", 0)
-        if part.get("facecam"):
-            fc = part["facecam"]
         offset += d
+    fc = _best_facecam([f.get("facecam") for f in facecams] + [fallback_facecam])
+    if fc:
+        for f in facecams:
+            if not f.get("facecam"):
+                f["facecam"] = dict(fc)
     return {"shots": shots, "facecam": fc, "facecams": facecams, "samples": samples}
 
 
 def compute_analysis(sid, s, c, src, job, on_progress=None):
     segs = clip_segments(c, s.get("duration_s"))
+    fb_fc = _session_fallback_facecam(sid) if c.get("format") == "gaming916" else None
     try:
-        return analyze_segments(src, s["width"], s["height"], s["fps"] or 30.0, segs, job, on_progress)
+        return analyze_segments(src, s["width"], s["height"], s["fps"] or 30.0, segs, job, on_progress, fallback_facecam=fb_fc)
     except Cancelled:
         raise
     except Exception as e:  # noqa: BLE001  tracking gagal: render tetap jalan dengan crop tengah

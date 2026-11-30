@@ -360,23 +360,62 @@ def _render_settings() -> dict:
         return {}
 
 
-def _watermark_overlay(graph: str, wm_idx: int, W: int, H: int, wm: dict) -> tuple[str, str, list, int]:
-    if wm.get("mode") != "image" or not wm.get("image") or not Path(wm["image"]).exists():
-        return graph, "base", [], wm_idx
-    ww = even(W * max(0.05, min(0.55, float(wm.get("size", 0.18)))))
-    op = max(0.05, min(1.0, float(wm.get("opacity", 0.85))))
+def _wm_xy_expr(pos: str, fx: float, fy: float, size: float, W: int) -> tuple[str, str]:
     m = round(W * 0.03)
-    pos = wm.get("position", "tr")
-    if pos == "custom":
-        fx = max(0.0, min(1.0, float(wm.get("x", 0.04))))
-        fy = max(0.0, min(1.0, float(wm.get("y", 0.04))))
-        ox, oy = f"(W-w)*{fx:.4f}", f"(H-h)*{fy:.4f}"
-    else:
+    if pos != "custom":
         ox = f"{m}" if pos in ("tl", "bl") else f"W-w-{m}"
         oy = f"{m}" if pos in ("tl", "tr") else f"H-h-{m}"
-    graph += (f";[{wm_idx}:v]scale={ww}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa={op:.2f}[wm];"
-              f"[base][wm]overlay={ox}:{oy}:format=auto[basew]")
-    return graph, "basew", ["-loop", "1", "-i", str(wm["image"])], wm_idx + 1
+        return ox, oy
+    if size > 1.0:
+        return f"round((W-w)/2+W*({fx:.4f}-0.5))", f"round((H-h)/2+H*({fy:.4f}-0.5))"
+    return f"round((W-w)*{fx:.4f})", f"round((H-h)*{fy:.4f})"
+
+
+def _active_watermark_items(wm: dict) -> list[dict]:
+    if wm.get("mode") != "image":
+        return []
+    slots = wm.get("slots")
+    items = []
+    if isinstance(slots, list) and slots:
+        for sl in slots[:3]:
+            img = sl.get("image") or ""
+            if sl.get("enabled", True) and img and Path(img).is_file():
+                pos = wm.get("position", "custom") if sl.get("id") == 1 else "custom"
+                items.append({
+                    "image": img, "size": float(sl.get("size", 0.18)),
+                    "opacity": float(sl.get("opacity", 0.85)),
+                    "position": pos, "x": float(sl.get("x", 0.94)), "y": float(sl.get("y", 0.04)),
+                })
+        return items
+    if wm.get("image") and Path(wm["image"]).is_file():
+        return [{
+            "image": wm["image"], "size": float(wm.get("size", 0.18)),
+            "opacity": float(wm.get("opacity", 0.85)),
+            "position": wm.get("position", "tr"), "x": float(wm.get("x", 0.94)), "y": float(wm.get("y", 0.04)),
+        }]
+    return []
+
+
+def _watermark_overlay(graph: str, wm_idx: int, W: int, H: int, wm: dict) -> tuple[str, str, list, int]:
+    items = _active_watermark_items(wm)
+    if not items:
+        return graph, "base", [], wm_idx
+    cur_lbl = "base"
+    extra: list = []
+    for k, it in enumerate(items):
+        sz = max(0.05, min(1.50, it["size"]))
+        ww = max(2, even(W * sz))
+        op = max(0.05, min(1.0, it["opacity"]))
+        fx = max(0.0, min(1.0, it["x"]))
+        fy = max(0.0, min(1.0, it["y"]))
+        ox, oy = _wm_xy_expr(it["position"], fx, fy, sz, W)
+        nxt_lbl = f"basew{k}"
+        graph += (f";[{wm_idx}:v]scale={ww}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa={op:.2f}[wm{k}];"
+                  f"[{cur_lbl}][wm{k}]overlay={ox}:{oy}:format=auto[{nxt_lbl}]")
+        extra.extend(["-loop", "1", "-i", str(it["image"])])
+        cur_lbl = nxt_lbl
+        wm_idx += 1
+    return graph, cur_lbl, extra, wm_idx
 
 
 def _ass_overlay(graph: str, base_label: str, out_lbl: str, clip: dict, words, W: int, H: int,
@@ -400,7 +439,8 @@ def _ass_overlay(graph: str, base_label: str, out_lbl: str, clip: dict, words, W
 def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: int, H: int, work: Path,
                    sub_theme: str, overrides: dict, word_styles: dict, cap_pos, style, censor_on: bool,
                    preview: bool, preview_t, motion_preset: str = "kacaunk_duo_alt",
-                   word_timings: dict | None = None, sub_pos: dict | None = None):
+                   word_timings: dict | None = None, sub_pos: dict | None = None,
+                   word_speakers: dict | None = None, speaker_sub_mode: str = "off"):
     import subtitle_v2
     roi = {} if not preview else None
     ov_path, beep_windows = subtitle_v2.build_gloss_overlay_concat(
@@ -408,6 +448,7 @@ def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: i
         positions=cap_pos, style_pos_y=float((style or {}).get("position_y", 0.70)),
         censor_enabled=censor_on, preview_t=(preview_t if preview else None),
         motion_preset=motion_preset, word_timings=word_timings, sub_pos=sub_pos, roi_out=roi,
+        word_speakers=word_speakers, speaker_sub_mode=speaker_sub_mode,
     )
     ox, oy = (int(roi.get("x", 0)), int(roi.get("y", 0))) if roi else (0, 0)
     is_concat = ov_path.suffix.lower() == ".txt"
@@ -422,9 +463,14 @@ def _clip_flag(clip: dict, st_global: dict, key: str, default: bool = False) -> 
 
 
 def _json_obj(raw) -> dict:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not raw:
+        return {}
     try:
-        return json.loads(raw or "{}")
-    except ValueError:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError):
         return {}
 
 
@@ -444,6 +490,8 @@ def _overlay_config(clip: dict, wm: dict, st_global: dict) -> dict:
         "word_timings": _json_obj(clip.get("word_timings")),
         "sub_pos": _json_obj(clip.get("sub_pos")),
         "overrides": _json_obj(clip.get("caption_overrides")),
+        "word_speakers": _json_obj(clip.get("word_speakers")),
+        "speaker_sub_mode": clip.get("speaker_sub_mode") or st_global.get("speaker_sub_mode") or "off",
     }
 
 
@@ -476,7 +524,9 @@ def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_
                                                        cfg["sub_theme"], cfg["overrides"], cfg["word_styles"],
                                                        cap_pos, style, cfg["censor_on"], preview, preview_t,
                                                        motion_preset=cfg["sub_motion"],
-                                                       word_timings=cfg["word_timings"], sub_pos=cfg["sub_pos"])
+                                                       word_timings=cfg["word_timings"], sub_pos=cfg["sub_pos"],
+                                                       word_speakers=cfg["word_speakers"],
+                                                       speaker_sub_mode=cfg["speaker_sub_mode"])
         extra_inputs.extend(gloss_in)
     elif not cfg["need_ass"]:
         graph += f";[{base_label}]null[v]"
@@ -587,16 +637,41 @@ def _post_render_extras(src: Path, clip: dict, out_path: Path, work: Path, job, 
     return thumb
 
 
+def _ensure_clip_word_speakers(src: Path, clip: dict, words, segs, st_global: dict, job) -> dict:
+    mode = clip.get("speaker_sub_mode") or st_global.get("speaker_sub_mode") or "off"
+    if mode == "off" or _json_obj(clip.get("word_speakers")):
+        return clip
+    try:
+        import db
+        import keys
+        import speaker_classifier
+        prov = st_global.get("provider") or "gemini"
+        res = speaker_classifier.classify_clip_speakers(
+            src, segs, words, use_llm=True, provider=prov, model=st_global.get("model"),
+            key=keys.get(prov), job=job,
+        )
+        ws_map = res.get("word_speakers") or {}
+        if ws_map:
+            ws_json = json.dumps(ws_map, ensure_ascii=False)
+            clip = {**clip, "word_speakers": ws_json, "speaker_sub_mode": mode}
+            if clip.get("id"):
+                db.update("clips", clip["id"], {"word_speakers": ws_json})
+    except Exception:  # noqa: BLE001
+        pass
+    return clip
+
+
 def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work: Path, job, style=None,
                 analysis=None, watermark=None, on_progress=None, source_dur=None):
-    """watermark: {"mode": "off|text|image", "text", "image" (path), "position", "opacity", "size"}"""
+    """watermark: {"mode": "off|text|image", "text", "image" (path), "slots": [...], "position", "opacity", "size"}"""
     import facecam_pip
     st_global = _render_settings()
     fmt = clip["format"]
     W, H = out_size(fmt, clip["resolution"])
-    gc = json.loads(clip.get("gaming_crop") or "{}")
+    gc = _json_obj(clip.get("gaming_crop"))
     segs = clip_segments(clip, source_dur)
-    framing = json.loads(clip.get("format_options") or "{}").get(fmt)
+    clip = _ensure_clip_word_speakers(src, clip, words, segs, st_global, job)
+    framing = _json_obj(clip.get("format_options")).get(fmt)
     dur = sum(max(0.0, e - s) for s, e in segs)
 
     input_args, prefix, audio_map, wm_idx, base_in = _prepare_segment_inputs(src, segs)
@@ -636,7 +711,7 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
 
     W, H = out_size(clip["format"], clip["resolution"])
     fmt = clip["format"]
-    gc = json.loads(clip.get("gaming_crop") or "{}")
+    gc = _json_obj(clip.get("gaming_crop"))
     split = clip.get("gaming_split", 0.40)
     segs = clip_segments(clip, source_dur)
     remaining = timestamp = max(0.0, min(timestamp, sum(e - s for s, e in segs) - 0.05))
@@ -648,7 +723,7 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
         remaining -= se - ss
 
     import facecam_pip
-    framing = json.loads(clip.get("format_options") or "{}").get(fmt)
+    framing = _json_obj(clip.get("format_options")).get(fmt)
     source = f"scale={src_w}:{src_h},setsar=1,setpts=PTS-STARTPTS+{timestamp:.6f}/TB"
     pip_extra: list = []
     wm_idx = 1

@@ -41,7 +41,9 @@ Setiap domain teknis dipisahkan menjadi modul independen berantarmuka ringkas (*
 | `subtitle_v2.py` | Theme loader/validator, *hero by position*, auto-sensor + beep, per-word timing override (`word_timings`), dan custom posisi/skala (`sub_pos`). | `collect_words()`, `build_gloss_overlay_concat()`, `build_beep_audio_filter()` |
 | `facecam_pip.py` | Kalkulasi kotak Floating PiP (`tl..br/custom`), generator mask bentuk (`rect/square/circle`) & border PNG, serta filtergraph FFmpeg `alphamerge`. | `is_pip_mode()`, `resolve_pip_box()`, `build_pip_filter()` |
 | `vfx_polish.py` | Peak Impact Flash terukur (3-step `α<=0.78`) + sintesis audio SFX WAV NumPy (`thud` & `pop`). | `map_peak_to_output()`, `build_peak_flash_filter()`, `build_sfx_track()` |
-| `outro_engine.py` | Validasi `ffprobe`/Pillow saat upload (`MP4/MOV/WEBM/PNG/JPG/WEBP`), Auto-Outro Card, serta penggabungan mulus `xfade` + `acrossfade` dengan propagasi error eksplisit. | `validate_outro_file()`, `save_outro_media()`, `append_outro_transition()` |
+| `moment_filter.py` | 4-lapis filter anti-duplikat (Pre-LLM elisi `[TERKUNCI]`, exclude-aware `clamp_unit_range`, post-filter `>=5% / >=2s`, cross-session YouTube ID & compile segment guard). | `normalize_video_key()`, `extract_excluded_ranges()`, `elide_transcript_lines()`, `clamp_unit_range()`, `filter_candidates()` |
+| `speaker_classifier.py` | Pemisah suara Streamer vs Karakter Game/NPC 0 MB VRAM berbasis `FFmpeg stereo PCM + NumPy Mel-DCT + mono-ratio` + opsional LLM refinement. | `extract_stereo_pcm()`, `compute_unit_acoustics()`, `score_streamer_likelihood()`, `classify_clip_speakers()` |
+| `outro_engine.py` | Validasi `ffprobe`/Pillow (`MP4/MOV/M4V/WEBM/PNG/JPG/WEBP`), auto-proxy preview H.264 untuk `.mov/.m4v`, Auto-Outro Card preview, serta `xfade` + `acrossfade`. | `validate_outro_file()`, `save_outro_media()`, `outro_preview_file()`, `render_auto_outro_preview_bytes()`, `append_outro_transition()` |
 | `thumbnail_*.py` | ONNX `silueta.onnx` cutout (via `model_manager` & `resource_manager`), Studio CLAHE grading, MrBeast Typography Stack, 10 Archetype, AI Visual Director, & Scene Strip extractor. | `generate_thumbnail()`, `generate_variants()`, `extract_scene_strip()` |
 | `electron/ipc_guard.js` | Guard murni untuk allowlist `shell:openPath` (menolak traversal & ekstensi eksekutabel) serta exact-port loopback firewall. | `validateSafeOpenPath()`, `isAllowedLoopbackUrl()`, `isTrustedSenderUrl()` |
 | `ui/editor_v5.js` | Direct-Manipulation Drag/Resize + Keyboard Nudging + Undo/Redo + Draft Crash-Recovery, Word Timing Editor, Platform Safe-Area DOM murni, Scene Picker, & Outro Panel. | Self-bootstrapping hooks terintegrasi ke `ED` & `drawOverlay()` |
@@ -52,9 +54,11 @@ Setiap domain teknis dipisahkan menjadi modul independen berantarmuka ringkas (*
 
 ### 3.1 Tambahan Kolom `clips` (Migrasi Aman via `db._migrate`)
 ```sql
-word_timings   TEXT NOT NULL DEFAULT '{}'   -- {"12": {"s": 14.20, "e": 14.75}}
-sub_pos        TEXT NOT NULL DEFAULT '{}'   -- {"x": 0.50, "y": 0.72, "scale": 1.0}
-outro_on       INTEGER                      -- NULL (ikut global) | 0 | 1
+word_timings     TEXT NOT NULL DEFAULT '{}'   -- {"12": {"s": 14.20, "e": 14.75}}
+sub_pos          TEXT NOT NULL DEFAULT '{}'   -- {"x": 0.50, "y": 0.72, "scale": 1.0}
+outro_on         INTEGER                      -- NULL (ikut global) | 0 | 1
+word_speakers    TEXT NOT NULL DEFAULT '{}'   -- {"12": "streamer", "15": "game"}
+speaker_sub_mode TEXT                         -- NULL | "off" | "dual_style" | "streamer_only" | "game_only"
 ```
 
 ### 3.2 Struktur Settings Tambahan (`settings` key-value JSON)
@@ -92,8 +96,13 @@ outro_on       INTEGER                      -- NULL (ikut global) | 0 | 1
 
 | Endpoint | Method | Fungsi |
 | :--- | :--- | :--- |
+| `/sessions/{sid}/redetect` | `POST` | Analisis ulang transkrip sesi yang sudah ada dengan 4-lapis kunci anti-duplikat (0 download ulang, 0 transkrip ulang, mendukung Fast AI Scout). |
+| `/clips/{cid}/classify-speakers` | `POST` | Klasifikasi otomatis kata subtitle menjadi `streamer` vs `game` (hybrid akustik NumPy + opsional LLM). |
 | `/clips/{cid}/scene-strip` | `GET` | Ekstrak 8 frame scene kandidat (JPEG data URL + timestamp detik) untuk Thumbnail Scene Picker. |
-| `/settings/outro-upload` | `POST` | Upload & validasi `ffprobe`/Pillow file outro (`MP4 / MOV / WEBM / PNG / JPG / WEBP`) ke `%APPDATA%\Klipku\outro.*`. |
+| `/settings/watermark-upload` | `POST` | Upload gambar watermark per slot (`slot=1..3`, PNG/JPG/WEBP) dengan dukungan ukuran bebas `5%–150%`. |
+| `/settings/outro-upload` | `POST` | Upload & validasi `ffprobe`/Pillow file outro (`MP4 / MOV / M4V / WEBM / PNG / JPG / WEBP`) + auto-proxy preview H.264 untuk `.mov/.m4v`. |
+| `/settings/outro-media/file` | `GET` | Stream media outro (atau proxy preview H.264) untuk Live Preview di Editor. |
+| `/settings/outro-card/preview` | `GET` | Render PNG live preview Auto-Outro Card untuk tab Branding & Outro. |
 | `/settings/outro-media` | `DELETE` | Hapus file outro kustom. |
 | `/settings/downloader/status` | `GET` | Cek versi `yt-dlp` utama, status rotasi client, dan ketersediaan binary cadangan `yt-dlp.exe`. |
 | `/settings/downloader/install-backup` | `POST` | Unduh & verifikasi SHA-256 (`SHA2-256SUMS`) binary cadangan `yt-dlp.exe` dari GitHub Releases sebelum eksekusi. |

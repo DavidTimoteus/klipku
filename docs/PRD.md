@@ -42,22 +42,27 @@ Kreator video panjang (podcast, live gaming, edukasi) menghadapi 5 hambatan utam
 - **Lapis 2:** Rotasi otomatis *YouTube Player Client* (`android_vr`, `tv`, `ios`, `mweb`, `web_embedded`) saat error bot-check / `403` / `SABR`.
 - **Lapis 3:** Mesin cadangan independen berbasis binary standalone `yt-dlp.exe` di `%APPDATA%\Klipku\bin\yt-dlp.exe` (bisa diunduh/diperbarui 1 klik dari Pengaturan).
 
-### 3.3 Pembuatan Klip (Auto AI & Manual Timestamp)
+### 3.3 Pembuatan Klip (Auto AI, Cari Momen Lain Anti-Duplikat, & Manual Timestamp)
 - **Auto AI Detect:** Deteksi momen viral + dukungan *YouTube Most Replayed Heatmap*, fokus topik (*prompt*), dan mode kompilasi.
+- **Cari Momen Lain (AI — Zero Re-Download, Zero Re-Transcribe, 4-Layer Anti-Duplikat):**
+  - Menganalisis ulang transkrip sesi yang sudah ada tanpa mengunduh atau mentranskrip ulang video.
+  - **4 Lapisan Kunci Anti-Duplikat (`moment_filter.py`):** (1) Elisi keras `[TERKUNCI: ...]` sebelum dikirim ke LLM, (2) Exclude-aware `fit_duration()` (`clamp_unit_range`) agar pergeseran batas klip tidak pernah menabrak klip lama, (3) Post-filter ketat (tolak overlap `>= 5%` atau `>= 2.0 detik`), dan (4) Perlindungan lintas-sesi untuk video YouTube ID / file sumber yang sama + ekstraksi segmen kompilasi + *bridge guard*.
+  - Mendukung **Mode Fast AI Scout** (`render_now=false` untuk tinjau dulu baru render satuan) dan **Rollback Non-Destruktif** (klip lama tetap utuh bila dibatalkan/error).
 - **Klip Manual Timestamp:**
   - Di `+ Buat Klip`: Mode **Klip Manual** (input 1 atau banyak rentang `MM:SS` / `HH:MM:SS` + judul opsional, langsung bypass AI detect).
   - Di Galeri Sesi: Tombol **`+ Tambah Klip Manual`** kapan saja pada video sesi yang sudah terunduh.
-  - Di Editor: Input ketik langsung `Mulai` & `Akhir` (`MM:SS`) dan **Hook Moment Manual** (`MM:SS` + tombol *"Dari Posisi Video Ini"*).
+  - Di Editor: Input ketik langsung `Mulai` & `Akhir` (`MM:SS`) dan **Hook Moment Manual** (`MM:SS` + tombol *"Dari Posisi Video Ini"*), lengkap dengan pemulihan/backfill otomatis facecam saat momen Hook aktif.
 
-### 3.4 Subtitle Engine v4 (`Kacaunk Duo` Sub-Pixel 30 FPS + Per-Word Timing)
+### 3.4 Subtitle Engine v4 (`Kacaunk Duo` Sub-Pixel 30 FPS + Pemisah Streamer vs Game + Hapus Massal)
 - **Sub-Pixel Affine Motion (`cv2.warpAffine`) + Lossless Alpha MOV (`qtrle`):** Bebas *integer-pixel jitter* dan bebas *PTS snap* `concat` demuxer.
 - **8 Preset Animasi:** Default **`kacaunk_duo_alt`** (2 kata bergantian Kuning ↔ Putih + 4-frame *color crossfade*), `kacaunk_duo_progressive` (1 → 2 kata meluncur halus), `kacaunk_duo_swap`, `kacaunk_spring`, `bounce_karaoke`, `word_pop`, `glow_pill`, `hero_punch`.
-- **Kontrol Per-Kata Lengkap:** Edit teks, peran warna per posisi (`Hero / Accent / Danger / Custom Hex`), kapitalisasi, **edit timestamp `start` & `end` per kata** (`±0.05s / ±0.1s` / ketik / *"Dari video"*), dan **global sync offset (±ms)**.
+- **Mesin Pemisah CC/Subtitle Streamer vs Karakter Game (`speaker_classifier.py`):** Hybrid 3-sinyal akustik lokal (`FFmpeg stereo PCM + NumPy Mel-DCT + mono-ratio + loudness`, 0 MB extra VRAM) + opsional LLM refinement dengan 3 mode render: **`dual_style`** (Streamer Emas vs Game Cyan), **`streamer_only`** (khusus suara streamer), dan **`game_only`** (khusus dialog game/NPC), disertai isolasi chunk agar suara streamer dan game tidak pernah bercampur dalam 1 kartu subtitle.
+- **Kontrol Per-Kata & Hapus Massal (Bulk Multi-Select):** Edit teks, peran warna per posisi (`Hero / Accent / Danger / Custom Hex`), kapitalisasi, **edit timestamp `start` & `end` per kata** (`±0.05s / ±0.1s` / ketik / *"Dari video"*), **global sync offset (±ms)**, serta **Pilih Banyak / Shift+Klik / Pilih 1 Kalimat** untuk hapus massal, pulihkan massal, atau ubah tag Streamer/Game sekaligus (terintegrasi penuh dengan `Ctrl+Z` Undo).
 - **Penempatan Subtitle Manual:** Drag bebas X/Y langsung di stage Editor + slider ukuran skala (`75%–135%`).
 
-### 3.5 Penempatan Watermark & Facecam Fleksibel
-- **Watermark Upload Manual & Free Drag/Resize:** Upload langsung PNG/JPG/WEBP sebelum render (`+ Buat Klip` & Editor), seret bebas ke posisi `(x, y)` mana pun di video preview stage, dan ubah ukuran lewat sudut *resize handle* atau slider.
-- **Facecam Placement (Split & Floating PiP):** Mode *Split Atas/Bawah* atau *Floating PiP* (6 posisi cepat + drag bebas X/Y, bentuk `16:9 Rounded`, `1:1 Kotak`, `Lingkaran`, slider ukuran, dan pilihan warna border).
+### 3.5 Multi-Watermark (3 Slot × 5%–150%) & Facecam Fleksibel
+- **3 Slot Watermark Gambar Independen + Ukuran Bebas (`5%–150%`):** Upload hingga **3 gambar watermark** berbeda (`Slot 1`, `Slot 2`, `Slot 3`) dengan ukuran bebas hingga `150%` lebar frame (slider & input angka), opacity independen, dan drag/resize langsung pada 3 overlay stage (`#ed-ov-wm`, `#ed-ov-wm-2`, `#ed-ov-wm-3`).
+- **Facecam Placement (Split & Floating PiP) + Hook Facecam Resilience:** Mode *Split Atas/Bawah* atau *Floating PiP* (6 posisi cepat + drag bebas X/Y, bentuk `16:9 Rounded`, `1:1 Kotak`, `Lingkaran`, slider ukuran, dan pilihan warna border), dengan auto-backfill dan carry-forward posisi facecam sehingga facecam tetap muncul konsisten bahkan pada momen Hook pendek (`<= 6 detik`).
 
 ### 3.6 Preview Safe-Area Platform & Audio/VFX Polish
 - **Preview Safe-Area Platform:** Pilihan `Off`, `TikTok`, `Instagram Reels`, dan `YouTube Shorts` untuk memandu penempatan subtitle/watermark di luar area tombol kanan & deskripsi bawah.
@@ -68,9 +73,15 @@ Kreator video panjang (podcast, live gaming, edukasi) menghadapi 5 hambatan utam
 - **10 Archetype Komposisi + 6 Gaya Tipografi MrBeast Stack:** `depth_behind`, `stat_giant`, `split_editorial`, `breaking_news`, `callout_arrow`, `social_quote`, `reaction_zoom`, `magazine_spotlight`, `comic_card`, `dual_versus` × `Beast Bold Anton`, `Fire Gradient`, `Acid Neon Lime`, `Marker Box`, `Clean Glass`, `Kacaunk Gloss`.
 - **AI Visual Director (3 Variasi Sekaligus)**, **Upload Foto Wajah Sendiri**, dan **Scene Picker Filmstrip** (pilih 1 dari 8 scene kandidat + slider scrubber detik langsung di tab Thumbnail).
 
-### 3.8 Outro Video + Transisi Smooth
-- Mendukung **Upload Video/Gambar Outro** (`MP4 / MOV / WEBM / PNG / JPG / WEBP` yang divalidasi langsung via `ffprobe`/Pillow saat upload) atau **Auto-Outro Card** (CTA + logo channel 2–4 detik).
+### 3.8 Outro Video + Live Preview + Transisi Smooth
+- Mendukung **Upload Video/Gambar Outro** (`MP4 / MOV / M4V / WEBM / PNG / JPG / JPEG / WEBP` yang divalidasi langsung via `ffprobe`/Pillow saat upload) atau **Auto-Outro Card** (CTA + logo channel 2–4 detik).
+- **Live Preview Langsung di Editor:** Video/gambar outro yang diupload (termasuk auto-proxy H.264 untuk `.mov`/`.m4v` agar tidak layar hitam di Chromium) dan Auto-Outro Card bisa dipratinjau langsung di tab **3. Branding & Outro**.
 - **6 Transisi Smooth (`xfade` + `acrossfade`):** `fade` (*Cross Dissolve*), `fadeblack` (*Fade to Black*), `slideleft` (*Slide Push*), `smoothup` (*Smooth Lift*), `zoomin` (*Zoom Reveal*), `wipeleft` (*Clean Wipe*), dengan durasi transisi `0.3s – 1.2s`, aman pada video sumber tanpa audio, dan melaporkan kegagalan secara eksplisit.
+
+### 3.9 Beginner-Friendly UI/UX & 5-Tab Studio Editor
+- **Quick-Start 3-Langkah + 3 Preset 1-Klik Pemula:** Preset `🎮 Gaming / Streamer`, `🎙 Podcast / Obrolan`, dan `✂ Potong Manual` di halaman `+ Buat Klip`.
+- **Editor 5-Tab Terstruktur + Sticky Video Preview:** Panel video preview tetap menempel (`position: sticky`) di sisi kiri sementara kontrol kanan dikelompokkan logis ke 5 tab (`1. Potong & Layout`, `2. Subtitle & Suara`, `3. Branding & Outro`, `4. Thumbnail`, `5. Ekspor`).
+- **Setup Readiness Checklist 3-Langkah:** Indikator langsung kesiapan Mesin AI, Subtitle Cepat, dan Download YouTube di Pengaturan.
 
 ---
 

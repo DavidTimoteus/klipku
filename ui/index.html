@@ -42,6 +42,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7-4.4-9-8.6C1.4 8.5 3.6 5 7.2 5c2 0 3.6 1 4.8 2.6C13.2 6 14.8 5 16.8 5c3.6 0 5.8 3.5 4.2 6.9-2 4.2-9 8.6-9 8.6Z"/></svg>
       <span>Dukung Kreator</span>
     </button>
+    <button class="support-btn" id="open-guide" type="button" title="Tampilkan panduan cepat 3 langkah">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.8 2.1c-.9.5-1.3 1-1.3 1.9M12 17h.01"/></svg>
+      <span>Panduan Cepat</span>
+    </button>
     <div class="ver" id="ver"></div>
   </div>
 </nav>
@@ -49,7 +53,23 @@
 <main>
   <!-- S01 + S02: Buat klip -->
   <section id="view-create" class="view on" aria-labelledby="create-h">
-    <h1 id="create-h">Buat klip</h1>
+    <div class="row between wrap" style="margin-bottom:10px">
+      <h1 id="create-h" style="margin:0">Buat klip</h1>
+      <div class="row wrap" id="create-quick-presets" role="group" aria-label="Preset cepat untuk pemula">
+        <button type="button" class="preset-pill" data-qpreset="gaming">🎮 Gaming / Streamer</button>
+        <button type="button" class="preset-pill" data-qpreset="podcast">🎙 Podcast / Talkshow</button>
+        <button type="button" class="preset-pill" data-qpreset="manual">✂ Potong Manual</button>
+      </div>
+    </div>
+
+    <div class="qs-banner" id="qs-banner">
+      <div class="qs-steps">
+        <span><b>①</b> Tempel link atau tarik video</span>
+        <span><b>②</b> Pilih gaya cepat (Gaming / Podcast / Manual)</span>
+        <span><b>③</b> Klik <b>Buat klip</b> — edit &amp; render rapi</span>
+      </div>
+      <button type="button" class="ghost xs" id="qs-dismiss" aria-label="Tutup panduan cepat">Tutup</button>
+    </div>
 
     <div class="block">
       <h2><span class="num">1</span>Video sumber</h2>
@@ -126,10 +146,10 @@
       <div class="row between wrap" style="margin-bottom:10px">
         <h2 style="margin:0"><span class="num">3</span>Subtitle &amp; Gaya</h2>
         <div class="row wrap">
-          <div class="seg" id="create-sub-engine" role="radiogroup" aria-label="Engine Subtitle">
-            <button type="button" data-v="gloss_v2" class="on">GlossWord v4</button>
-            <button type="button" data-v="ass_v2">ASS v2 Cepat</button>
-            <button type="button" data-v="classic">Klasik</button>
+          <div class="seg" id="create-sub-engine" role="radiogroup" aria-label="Kualitas Subtitle">
+            <button type="button" data-v="gloss_v2" class="on" title="Animasi halus 30fps + gradasi">Halus 30fps</button>
+            <button type="button" data-v="ass_v2" title="Render lebih cepat">Cepat</button>
+            <button type="button" data-v="classic" title="Gaya sederhana klasik">Sederhana</button>
           </div>
           <select id="create-sub-motion" class="sm-sel" title="Gaya Animasi 30fps">
             <option value="kacaunk_duo_alt" selected>Animasi: Kacaunk Duo 2-Kata (Kuning ↔ Putih)</option>
@@ -145,21 +165,32 @@
       </div>
       <div class="theme-cards" id="create-v2-themes" role="radiogroup" aria-label="Tema Subtitle v2"></div>
       <div class="presets compact hidden" id="create-presets" role="radiogroup" aria-label="Gaya caption klasik"></div>
-      <div class="row gap-l">
+      <div class="row gap-l wrap">
         <label class="switch"><input id="subs" type="checkbox" checked><span class="sw"></span>Subtitle di video</label>
-        <label class="switch"><input id="title-ov" type="checkbox"><span class="sw"></span>Judul hook di 3 detik awal</label>
-        <label class="switch" title="Taruh 5 detik momen viral/Most Replayed di awal klip, lalu lanjut ke cerita sebelum momen itu terjadi"><input id="hook-clip" type="checkbox"><span class="sw"></span>Hook 5 detik di depan</label>
+        <label class="switch"><input id="title-ov" type="checkbox"><span class="sw"></span>Judul hook 3 dtk awal</label>
+        <label class="switch" title="Taruh 5 detik momen viral/Most Replayed di awal klip, lalu lanjut ke cerita sebelum momen itu terjadi"><input id="hook-clip" type="checkbox"><span class="sw"></span>Hook 5 dtk di depan</label>
       </div>
-      <div class="inline-opt" id="sub-lang-box">
-        <label for="sub-lang">Terjemah subtitle</label>
-        <select id="sub-lang">
-          <option value="" selected>Tidak (sesuai bahasa video)</option>
-          <option value="id">Terjemahkan ke Indonesia</option>
-          <option value="en">Terjemahkan ke Inggris</option>
-          <option value="ms">Terjemahkan ke Melayu</option>
-          <option value="ja">Terjemahkan ke Jepang</option>
-          <option value="ko">Terjemahkan ke Korea</option>
-        </select>
+      <div class="grid2 tight mt-s" id="sub-lang-box">
+        <div>
+          <label class="lbl" for="sub-lang">Terjemah subtitle</label>
+          <select id="sub-lang">
+            <option value="" selected>Tidak (sesuai bahasa video)</option>
+            <option value="id">Terjemahkan ke Indonesia</option>
+            <option value="en">Terjemahkan ke Inggris</option>
+            <option value="ms">Terjemahkan ke Melayu</option>
+            <option value="ja">Terjemahkan ke Jepang</option>
+            <option value="ko">Terjemahkan ke Korea</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl" for="create-speaker-mode">Pemisah CC (Streamer vs Karakter Game)</label>
+          <select id="create-speaker-mode">
+            <option value="off" selected>Gabung Biasa (Semua suara)</option>
+            <option value="dual_style">Pisahkan Warna (🎤 Emas vs 🎮 Cyan)</option>
+            <option value="streamer_only">Hanya Streamer (Buang sub game)</option>
+            <option value="game_only">Hanya Karakter Game</option>
+          </select>
+        </div>
       </div>
     </div>
 
@@ -208,7 +239,7 @@
         </div>
         <div class="row wrap mt-s">
           <input id="cwm-text" placeholder="@namaChannel" maxlength="50" style="max-width:210px">
-          <label class="row" style="gap:6px;font-size:12px">Ukuran <input type="range" id="cwm-size" min="6" max="38" value="16" style="width:90px"></label>
+          <label class="row" style="gap:6px;font-size:12px">Ukuran <input type="range" id="cwm-size" min="5" max="150" value="18" style="width:110px"></label>
           <label class="row" style="gap:6px;font-size:12px">Opasitas <input type="range" id="cwm-op" min="15" max="100" value="85" style="width:90px"></label>
           <button type="button" class="primary sm" id="cwm-save">Simpan Watermark</button>
         </div>
@@ -267,9 +298,80 @@
         <p class="hint" id="s-meta"></p>
       </div>
       <div class="row wrap">
-        <button class="ghost sm" id="s-add-manual">+ Tambah Klip Manual</button>
-        <button class="ghost desktop-only" id="s-folder">Buka folder hasil</button>
-        <button class="ghost" id="s-render">Render ulang semua</button>
+        <button class="primary sm" id="s-redetect-btn" type="button">🔍 Cari Momen Lain (AI)</button>
+        <button class="ghost sm" id="s-add-manual" type="button">+ Tambah Klip Manual</button>
+        <button class="ghost desktop-only" id="s-folder" type="button">Buka folder hasil</button>
+        <button class="ghost" id="s-render" type="button">Render ulang semua</button>
+      </div>
+    </div>
+
+    <div class="panel hidden" id="s-redetect-panel">
+      <div class="row between wrap">
+        <div>
+          <h2 style="margin:0">🔍 Cari Momen Baru dengan AI (0 Download &amp; 0 Transkrip Ulang)</h2>
+          <p class="hint" id="rd-coverage-info" style="margin:4px 0 0">Momen yang sudah pernah diklip otomatis dikunci agar tidak terpilih lagi.</p>
+        </div>
+        <button type="button" class="ghost xs" id="rd-close">Tutup</button>
+      </div>
+      <div class="mt-s">
+        <input id="rd-prompt" maxlength="300" placeholder="Fokus topik baru (opsional, mis. momen paling lucu, debat panas, tips penting)" aria-label="Fokus topik baru">
+      </div>
+      <div class="grid4 tight mt-s">
+        <div>
+          <label class="lbl" for="rd-count">Jumlah klip baru</label>
+          <input id="rd-count" type="number" min="1" max="10" value="3">
+        </div>
+        <div>
+          <label class="lbl" for="rd-duration">Durasi klip</label>
+          <select id="rd-duration">
+            <option value="30">30 dtk</option>
+            <option value="30-60" selected>30–60 dtk</option>
+            <option value="60">60 dtk</option>
+            <option value="60-90">60–90 dtk</option>
+            <option value="90">90 dtk</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl" for="rd-format">Format video</label>
+          <select id="rd-format">
+            <option value="">Ikut format sesi</option>
+            <option value="face916">Face 9:16</option>
+            <option value="gaming916">Gaming</option>
+            <option value="blurbg916">Blur BG</option>
+            <option value="square">Square</option>
+            <option value="landscape">Landscape</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl" for="rd-speaker-mode">Pemisah CC</label>
+          <select id="rd-speaker-mode">
+            <option value="">Ikut pengaturan sesi</option>
+            <option value="off">Gabung Biasa</option>
+            <option value="dual_style">Pisah Warna (🎤 vs 🎮)</option>
+            <option value="streamer_only">Hanya Streamer</option>
+            <option value="game_only">Hanya Karakter Game</option>
+          </select>
+        </div>
+      </div>
+      <div class="row gap-l wrap mt-s">
+        <label class="row" style="gap:6px;font-size:12.5px"><input type="checkbox" id="rd-exclude" checked> Anti-Duplikat ketat (kunci 100% momen lama)</label>
+        <label class="row" style="gap:6px;font-size:12.5px"><input type="checkbox" id="rd-exclude-other" checked> Kunci juga klip dari sesi lain (video sama)</label>
+        <label class="row" style="gap:6px;font-size:12.5px"><input type="checkbox" id="rd-compile"> Gabung jadi 1 Kompilasi</label>
+        <label class="row" style="gap:6px;font-size:12.5px"><input type="checkbox" id="rd-render-now" checked> Langsung render klip baru</label>
+      </div>
+      <div class="row between wrap mt-s">
+        <div class="row wrap">
+          <label class="hint" for="rd-sub-lang">Terjemah:</label>
+          <select id="rd-sub-lang" class="sm-sel">
+            <option value="">Tidak</option>
+            <option value="id">Indonesia</option>
+            <option value="en">Inggris</option>
+            <option value="ms">Melayu</option>
+            <option value="ja">Jepang</option>
+            <option value="ko">Korea</option>
+          </select>
+        </div>
+        <button type="button" class="primary sm" id="rd-submit">Mulai Cari Momen Baru</button>
       </div>
     </div>
 
@@ -336,7 +438,9 @@
           <div class="ov-title hidden" id="ed-ov-title"></div>
           <div class="ov-cap draggable-ov" id="ed-ov-cap" tabindex="0" role="slider" aria-label="Posisi subtitle (seret atau tekan tombol Panah, Shift+Panah untuk 5%)" title="Seret atau gunakan Panah untuk atur posisi subtitle"></div>
           <div class="ov-pip draggable-ov hidden" id="ed-ov-pip" tabindex="0" role="slider" aria-label="Posisi Facecam PiP (seret atau tekan tombol Panah)" title="Seret atau gunakan Panah untuk geser Facecam PiP"><span>Facecam PiP</span><i class="ov-resize-h" data-resize="pip" role="button" aria-label="Ubah ukuran Facecam PiP"></i></div>
-          <div class="ov-wm draggable-ov hidden" id="ed-ov-wm" tabindex="0" role="slider" aria-label="Posisi Watermark (seret atau tekan tombol Panah)" title="Seret atau gunakan Panah untuk posisi watermark, tarik sudut untuk ubah ukuran"></div>
+          <div class="ov-wm draggable-ov hidden" id="ed-ov-wm" data-wm-slot="1" tabindex="0" role="slider" aria-label="Posisi Watermark 1 (seret atau tekan tombol Panah)" title="Seret Watermark #1 ke posisi bebas, tarik sudut untuk ubah ukuran"></div>
+          <div class="ov-wm draggable-ov hidden" id="ed-ov-wm-2" data-wm-slot="2" tabindex="0" role="slider" aria-label="Posisi Watermark 2" title="Seret Watermark #2 ke posisi bebas, tarik sudut untuk ubah ukuran"></div>
+          <div class="ov-wm draggable-ov hidden" id="ed-ov-wm-3" data-wm-slot="3" tabindex="0" role="slider" aria-label="Posisi Watermark 3" title="Seret Watermark #3 ke posisi bebas, tarik sudut untuk ubah ukuran"></div>
           <div class="safe-area hidden" id="ed-safe-area" aria-hidden="true"></div>
         </div>
         <div class="ed-ctrl">
@@ -359,14 +463,15 @@
           <p class="hint" id="ed-frame-msg"></p>
           <img id="ed-frame" style="max-width: 100%; max-height: 65vh; border-radius: 10px" alt="Frame hasil render">
         </div>
-        <p class="hint" id="ed-stage-hint">Preview memakai video sumber dengan live GlossWord. Klik Cek hasil render untuk frame FFmpeg 1:1.</p>
+        <p class="stage-guide" id="ed-stage-hint">💡 Seret langsung di preview: <b>Subtitle</b> · <b>Watermark (1–3)</b> · <b>Facecam PiP</b>. Klik <b>Cek hasil render</b> untuk frame 1:1.</p>
       </div>
       <div class="ed-right">
         <div class="tabbar sticky" data-tabs="ed" role="tablist">
-          <button type="button" class="tab-btn on" data-tab="ed-tab-sub" role="tab">Subtitle &amp; Warna</button>
-          <button type="button" class="tab-btn" data-tab="ed-tab-layout" role="tab">Layout &amp; Trim</button>
-          <button type="button" class="tab-btn" data-tab="ed-tab-thumb" role="tab">Thumbnail</button>
-          <button type="button" class="tab-btn" data-tab="ed-tab-export" role="tab">Ekspor</button>
+          <button type="button" class="tab-btn" data-tab="ed-tab-layout" role="tab">1. Potong &amp; Layout</button>
+          <button type="button" class="tab-btn on" data-tab="ed-tab-sub" role="tab">2. Subtitle &amp; Suara</button>
+          <button type="button" class="tab-btn" data-tab="ed-tab-brand" role="tab">3. Branding &amp; Outro</button>
+          <button type="button" class="tab-btn" data-tab="ed-tab-thumb" role="tab">4. Thumbnail</button>
+          <button type="button" class="tab-btn" data-tab="ed-tab-export" role="tab">5. Ekspor</button>
         </div>
 
         <div id="ed-tab-layout" class="tab-pane">
@@ -569,35 +674,53 @@
 
         <div id="ed-tab-sub" class="tab-pane on">
         <div class="panel">
-          <div class="row between wrap">
-            <h2>Engine &amp; Gaya Subtitle</h2>
-            <div class="row wrap">
-              <select id="ed-sub-engine" title="Engine Subtitle" class="sm-sel">
-                <option value="gloss_v2">GlossWord v3 (30fps + Gradasi + Glow)</option>
-                <option value="ass_v2">ASS v2 Cepat (Warna Per-Kata)</option>
-                <option value="classic">Klasik (Preset Bawaan)</option>
+          <h2>Gaya &amp; Animasi Subtitle</h2>
+          <div class="grid3 tight mt-s">
+            <div>
+              <label class="lbl" for="ed-sub-engine">Kualitas Subtitle</label>
+              <select id="ed-sub-engine" title="Kualitas Subtitle">
+                <option value="gloss_v2">Animasi Halus 30fps (Rekomendasi)</option>
+                <option value="ass_v2">Render Cepat (Standar)</option>
+                <option value="classic">Gaya Sederhana</option>
               </select>
-              <select id="ed-sub-theme" title="Tema Subtitle v2" class="sm-sel">
-                <option value="kacaunk">Tema: Kacaunk (Emas)</option>
-                <option value="neon-biru">Tema: Neon Biru</option>
-                <option value="merah-gta">Tema: Merah GTA</option>
-                <option value="mono-putih">Tema: Mono Putih</option>
+            </div>
+            <div>
+              <label class="lbl" for="ed-sub-theme">Tema Warna</label>
+              <select id="ed-sub-theme" title="Tema Warna Subtitle">
+                <option value="kacaunk">Kacaunk (Emas)</option>
+                <option value="neon-biru">Neon Biru</option>
+                <option value="merah-gta">Merah GTA</option>
+                <option value="mono-putih">Mono Putih</option>
               </select>
-              <select id="ed-sub-motion" title="Animasi Kinetic 30fps" class="sm-sel">
-                <option value="kacaunk_duo_alt">Animasi: Kacaunk Duo 2-Kata (Kuning ↔ Putih)</option>
-                <option value="kacaunk_duo_progressive">Animasi: Kacaunk Duo Slide (1 → 2 Kata)</option>
-                <option value="kacaunk_duo_swap">Animasi: Kacaunk Duo Kontras</option>
-                <option value="kacaunk_spring">Animasi: Kacaunk Spring (3–4 Kata)</option>
-                <option value="bounce_karaoke">Animasi: Bounce Karaoke</option>
-                <option value="word_pop">Animasi: Word-by-Word Pop</option>
-                <option value="glow_pill">Animasi: Glow Pill Slide</option>
-                <option value="hero_punch">Animasi: Hero Impact Punch</option>
+            </div>
+            <div>
+              <label class="lbl" for="ed-sub-motion">Pola Animasi</label>
+              <select id="ed-sub-motion" title="Pola Animasi 30fps">
+                <option value="kacaunk_duo_alt">Kacaunk Duo 2-Kata (Kuning ↔ Putih)</option>
+                <option value="kacaunk_duo_progressive">Kacaunk Duo Slide (1 → 2 Kata)</option>
+                <option value="kacaunk_duo_swap">Kacaunk Duo Kontras</option>
+                <option value="kacaunk_spring">Kacaunk Spring (3–4 Kata)</option>
+                <option value="bounce_karaoke">Bounce Karaoke</option>
+                <option value="word_pop">Word-by-Word Pop</option>
+                <option value="glow_pill">Glow Pill Slide</option>
+                <option value="hero_punch">Hero Impact Punch</option>
               </select>
             </div>
           </div>
-          <div class="row gap-l wrap mt-s">
-            <label class="switch"><input type="checkbox" id="ed-vfx-flash"><span class="sw"></span>VFX Peak Impact Flash</label>
-            <label class="switch"><input type="checkbox" id="ed-vfx-sfx"><span class="sw"></span>SFX Impact Thud &amp; Pop</label>
+          <div class="sub-box" id="ed-speaker-box">
+            <div class="row between wrap">
+              <span class="lbl" style="margin:0">🎤 vs 🎮 Pemisah Suara (Streamer vs Karakter Game)</span>
+              <button type="button" class="primary xs" id="ed-sp-detect">⚡ Deteksi Streamer vs Game</button>
+            </div>
+            <div class="row wrap mt-s">
+              <select id="ed-speaker-mode" class="sm-sel" title="Mode Tampilan Speaker">
+                <option value="off">Gabung Biasa (Semua suara)</option>
+                <option value="dual_style">Pisahkan Warna (🎤 Emas vs 🎮 Cyan)</option>
+                <option value="streamer_only">Hanya Streamer (Buang Sub Game)</option>
+                <option value="game_only">Hanya Karakter Game</option>
+              </select>
+              <span id="ed-sp-status" class="hint">Klik Deteksi untuk memisahkan omongan streamer dari dialog karakter game secara otomatis.</span>
+            </div>
           </div>
           <div class="sub-box" id="ed-sub-pos-box">
             <div class="row between wrap">
@@ -678,6 +801,21 @@
               <button type="button" class="ghost xs" id="ed-wt-now" title="Set waktu mulai kata ke posisi video saat ini">Dari Video</button>
               <button type="button" class="ghost xs" id="ed-wt-shift-m" title="Geser semua kata -100ms">Semua -0.1s</button>
               <button type="button" class="ghost xs" id="ed-wt-shift-p" title="Geser semua kata +100ms">Semua +0.1s</button>
+            </div>
+          </div>
+          <div class="bulk-bar" id="ed-bulk-bar">
+            <div class="row wrap">
+              <button type="button" class="ghost xs" id="ed-bulk-toggle" title="Aktifkan untuk memilih banyak kata sekaligus (Shift+Klik untuk pilih rentang)">☑ Pilih Banyak</button>
+              <button type="button" class="ghost xs" id="ed-bulk-sentence" title="Pilih seluruh kata dalam 1 kalimat di sekitar kata aktif">Pilih 1 Kalimat</button>
+              <button type="button" class="ghost xs" id="ed-bulk-all">Semua</button>
+              <button type="button" class="ghost xs" id="ed-bulk-clear">Batal</button>
+              <span class="hint" id="ed-bulk-count">0 dipilih</span>
+            </div>
+            <div class="row wrap">
+              <button type="button" class="danger xs" id="ed-bulk-del" title="Hapus semua kata yang dipilih sekaligus (bisa Ctrl+Z)">🗑 Hapus Terpilih</button>
+              <button type="button" class="ghost xs" id="ed-bulk-restore" title="Kembalikan teks asli untuk kata yang dipilih">↩ Pulihkan</button>
+              <button type="button" class="ghost xs" id="ed-bulk-sp-streamer" title="Tandai sebagai ucapan Streamer">🎤 Streamer</button>
+              <button type="button" class="ghost xs" id="ed-bulk-sp-game" title="Tandai sebagai dialog Karakter Game">🎮 Game</button>
             </div>
           </div>
           <div class="words" id="ed-words"></div>
@@ -764,16 +902,24 @@
         </div>
         </div>
 
-        <div id="ed-tab-export" class="tab-pane">
+        <div id="ed-tab-brand" class="tab-pane">
         <div class="panel">
           <div class="row between wrap">
-            <h2>Watermark &amp; Logo Sebelum Render</h2>
+            <h2>Watermark &amp; Logo (Maks 3 Gambar · Ukuran Bebas)</h2>
             <span id="ewm-status" class="hint"></span>
+          </div>
+          <div class="row between wrap mt-s">
+            <div class="seg" id="ewm-slot-tabs" role="tablist" aria-label="Pilih Slot Watermark">
+              <button type="button" data-slot="1" class="on">Logo #1</button>
+              <button type="button" data-slot="2">Logo #2</button>
+              <button type="button" data-slot="3">Logo #3</button>
+            </div>
+            <label class="switch"><input type="checkbox" id="ewm-slot-on" checked><span class="sw"></span>Aktifkan Slot Ini</label>
           </div>
           <div class="row wrap mt-s">
             <select id="ewm-mode" class="sm-sel">
               <option value="off">Watermark: Mati</option>
-              <option value="image">Logo Gambar (Upload Manual)</option>
+              <option value="image">Logo Gambar (Hingga 3 Slot)</option>
               <option value="text">Teks Channel</option>
             </select>
             <select id="ewm-pos" class="sm-sel">
@@ -783,58 +929,88 @@
               <option value="bl">Kiri Bawah</option>
               <option value="custom">Posisi Bebas (Drag di Preview)</option>
             </select>
-            <label class="ghost sm file-btn">Upload Logo PNG/JPG<input type="file" id="ewm-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+            <label class="ghost sm file-btn">Upload Logo Slot #<span id="ewm-slot-lbl">1</span><input type="file" id="ewm-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+            <button type="button" class="ghost xs hidden" id="ewm-del-slot">Hapus Slot</button>
             <img id="ewm-prev" class="wm-mini-prev hidden" alt="Preview Watermark">
           </div>
           <div class="row wrap mt-s">
-            <input id="ewm-text" placeholder="@namaChannel" maxlength="50" style="max-width:200px">
-            <label class="row" style="gap:6px;font-size:12px">Ukuran <input type="range" id="ewm-size" min="6" max="38" value="16" style="width:90px"></label>
-            <label class="row" style="gap:6px;font-size:12px">Opasitas <input type="range" id="ewm-op" min="15" max="100" value="85" style="width:90px"></label>
+            <input id="ewm-text" placeholder="@namaChannel" maxlength="50" style="max-width:190px">
+            <label class="row" style="gap:6px;font-size:12px">Ukuran
+              <input type="range" id="ewm-size" min="5" max="150" value="18" style="width:115px">
+              <input type="number" id="ewm-size-num" min="5" max="150" value="18" style="width:58px;padding:3px 5px;font-size:12px">%
+            </label>
+            <label class="row" style="gap:6px;font-size:12px">Opasitas <input type="range" id="ewm-op" min="15" max="100" value="85" style="width:85px"></label>
             <button type="button" class="primary sm" id="ewm-save">Simpan &amp; Terapkan</button>
           </div>
+          <p class="hint mt-s">Tip: Gunakan ukuran <b>100%</b> untuk bingkai/overlay PNG penuh, atau upload hingga <b>3 gambar terpisah</b> lalu seret masing-masing langsung di preview video.</p>
         </div>
         <div class="panel" id="ed-outro-panel">
           <div class="row between wrap">
             <h2>Outro Video &amp; Transisi Smooth</h2>
             <label class="switch"><input type="checkbox" id="ed-outro-on"><span class="sw"></span>Sisipkan Outro di Akhir Klip</label>
           </div>
-          <div class="grid2 tight mt-s">
-            <div>
-              <label class="lbl" for="outro-mode">Sumber Outro</label>
-              <select id="outro-mode" class="sm-sel">
-                <option value="auto_card">Auto-Outro Card (Teks CTA + Logo)</option>
-                <option value="media">File Upload Sendiri (MP4/MOV/PNG)</option>
-              </select>
+          <div class="outro-grid mt-s">
+            <div class="outro-preview-box" id="outro-preview-box">
+              <video id="outro-prev-vid" class="hidden" controls muted playsinline></video>
+              <img id="outro-prev-img" class="hidden" alt="Preview Outro">
+              <span id="outro-prev-empty" class="hint">Preview outro muncul di sini setelah upload atau klik Preview Card.</span>
             </div>
             <div>
-              <label class="lbl" for="outro-tr">Efek Transisi Smooth</label>
-              <select id="outro-tr" class="sm-sel">
-                <option value="fade">Cross Dissolve (Halus)</option>
-                <option value="fadeblack">Fade Through Black (Sinematik)</option>
-                <option value="slideleft">Smooth Slide Left (Energik)</option>
-                <option value="smoothup">Smooth Lift Up (Modern)</option>
-                <option value="zoomin">Zoom Reveal (Punchy)</option>
-                <option value="wipeleft">Clean Wipe</option>
-              </select>
+              <div class="grid2 tight">
+                <div>
+                  <label class="lbl" for="outro-mode">Sumber Outro</label>
+                  <select id="outro-mode" class="sm-sel">
+                    <option value="auto_card">Auto-Outro Card (Teks CTA + Logo)</option>
+                    <option value="media">File Upload (MP4/MOV/M4V/WEBM/WEBP/PNG)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="lbl" for="outro-tr">Efek Transisi Smooth</label>
+                  <select id="outro-tr" class="sm-sel">
+                    <option value="fade">Cross Dissolve (Halus)</option>
+                    <option value="fadeblack">Fade Through Black (Sinematik)</option>
+                    <option value="slideleft">Smooth Slide Left (Energik)</option>
+                    <option value="smoothup">Smooth Lift Up (Modern)</option>
+                    <option value="zoomin">Zoom Reveal (Punchy)</option>
+                    <option value="wipeleft">Clean Wipe</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="lbl" for="outro-title">Teks CTA Auto-Card</label>
+                  <input id="outro-title" placeholder="FOLLOW &amp; SUBSCRIBE!" maxlength="40">
+                </div>
+                <div>
+                  <label class="lbl" for="outro-sub">Subjudul / Handle</label>
+                  <input id="outro-sub" placeholder="@channelkamu" maxlength="48">
+                </div>
+              </div>
+              <div class="row wrap mt-s">
+                <label class="row" style="gap:6px;font-size:12px">Durasi Card <input type="number" id="outro-dur" min="1.2" max="8" step="0.5" value="2.5" style="width:64px"> dtk</label>
+                <label class="row" style="gap:6px;font-size:12px">Transisi <input type="number" id="outro-tdur" min="0.3" max="1.2" step="0.1" value="0.6" style="width:64px"> dtk</label>
+              </div>
+              <div class="row wrap mt-s">
+                <label class="ghost sm file-btn">Upload Outro (MP4/MOV/M4V/WEBM/WEBP/PNG)<input type="file" id="outro-file" accept=".mp4,.mov,.m4v,.webm,.png,.jpg,.jpeg,.webp,video/mp4,video/quicktime,video/x-m4v,video/webm,image/png,image/jpeg,image/webp" hidden></label>
+                <button type="button" class="ghost xs" id="outro-card-prev-btn">Preview Auto-Card</button>
+                <button type="button" class="ghost xs hidden" id="outro-del">Hapus File</button>
+              </div>
+              <div class="row between wrap mt-s">
+                <span id="outro-media-st" class="hint"></span>
+                <button type="button" class="primary sm" id="outro-save">Simpan Outro</button>
+              </div>
             </div>
-            <div>
-              <label class="lbl" for="outro-title">Teks CTA Auto-Card</label>
-              <input id="outro-title" placeholder="FOLLOW &amp; SUBSCRIBE!" maxlength="40">
-            </div>
-            <div>
-              <label class="lbl" for="outro-sub">Subjudul / Handle</label>
-              <input id="outro-sub" placeholder="@channelkamu" maxlength="48">
-            </div>
-          </div>
-          <div class="row wrap mt-s">
-            <label class="row" style="gap:6px;font-size:12px">Durasi Card <input type="number" id="outro-dur" min="1.2" max="8" step="0.5" value="2.5" style="width:68px"> dtk</label>
-            <label class="row" style="gap:6px;font-size:12px">Transisi <input type="number" id="outro-tdur" min="0.3" max="1.2" step="0.1" value="0.6" style="width:68px"> dtk</label>
-            <label class="ghost sm file-btn">Upload Outro MP4/PNG<input type="file" id="outro-file" accept="video/mp4,video/quicktime,video/webm,image/png,image/jpeg,image/webp" hidden></label>
-            <button type="button" class="ghost xs hidden" id="outro-del">Hapus File</button>
-            <span id="outro-media-st" class="hint"></span>
-            <button type="button" class="primary sm" id="outro-save">Simpan Outro</button>
           </div>
         </div>
+        <div class="panel">
+          <h2>Efek Video &amp; Suara Tambahan (VFX / SFX)</h2>
+          <p class="hint">Tambahkan kilat singkat &amp; dentuman bass halus tepat pada momen puncak (klimaks) klip.</p>
+          <div class="row gap-l wrap mt-s">
+            <label class="switch"><input type="checkbox" id="ed-vfx-flash"><span class="sw"></span>VFX Peak Impact Flash</label>
+            <label class="switch"><input type="checkbox" id="ed-vfx-sfx"><span class="sw"></span>SFX Impact Thud &amp; Pop</label>
+          </div>
+        </div>
+        </div>
+
+        <div id="ed-tab-export" class="tab-pane">
         <div class="panel">
           <h2>Ekspor beberapa format &amp; resolusi</h2>
           <details class="card" id="ed-exports" open>
@@ -856,9 +1032,14 @@
     <div id="history-list" class="list"></div>
   </section>
 
-  <!-- S12 + S13: Pengaturan (4 Sub-Tab Terstruktur) -->
+  <!-- S12 + S13: Pengaturan (4 Sub-Tab Terstruktur + Setup Checklist Pemula) -->
   <section id="view-settings" class="view">
     <h1>Pengaturan</h1>
+    <div class="readiness-bar" id="set-readiness-bar">
+      <div class="rd-chip" id="rd-chk-ai">⏳ 1. Mesin AI</div>
+      <div class="rd-chip" id="rd-chk-tr">⏳ 2. Transkrip</div>
+      <div class="rd-chip" id="rd-chk-vid">⏳ 3. Video &amp; Model</div>
+    </div>
     <div class="tabbar" data-tabs="set" role="tablist">
       <button type="button" class="tab-btn on" data-tab="set-tab-ai" role="tab">AI &amp; Fallback</button>
       <button type="button" class="tab-btn" data-tab="set-tab-render" role="tab">Render &amp; Subtitle</button>
@@ -1003,7 +1184,7 @@
           </div>
           <div class="wm-img">
             <label class="lbl" for="wm-size">Lebar logo <b id="wm-size-val"></b></label>
-            <input id="wm-size" type="range" min="5" max="50" step="1">
+            <input id="wm-size" type="range" min="5" max="150" step="1">
           </div>
         </div>
         <div class="row mt"><button class="ghost" id="wm-save">Simpan watermark</button><span class="hint">Berlaku untuk render berikutnya.</span></div>

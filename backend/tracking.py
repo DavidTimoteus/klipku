@@ -171,16 +171,20 @@ def _facecam(samples):
     pts = [f for _, faces, _ in samples for f in faces]
     if not pts:
         return None
+    short_hook = len(samples) <= 50  # segmen hook 5 dtk: reaksi lebih dinamis
+    tol_x, tol_y = (0.06, 0.08) if short_hook else (0.04, 0.06)
     best, best_n = None, 0
     for f in pts:
-        near = [g for g in pts if abs(g["cx"] - f["cx"]) < 0.04 and abs(g["cy"] - f["cy"]) < 0.06]
+        near = [g for g in pts if abs(g["cx"] - f["cx"]) < tol_x and abs(g["cy"] - f["cy"]) < tol_y]
         if len(near) > best_n:
             best, best_n = near, len(near)
-    if best_n < max(4, len(samples) * 0.2):
+    min_need = max(3, int(len(samples) * 0.15)) if short_hook else max(4, len(samples) * 0.2)
+    if best_n < min_need:
         return None
     cx = [g["cx"] for g in best]
     cy = [g["cy"] for g in best]
-    if np.std(cx) > 0.02 or np.std(cy) > 0.03:
+    max_sx, max_sy = (0.038, 0.048) if short_hook else (0.02, 0.03)
+    if np.std(cx) > max_sx or np.std(cy) > max_sy:
         return None  # bergerak: karakter game, bukan webcam
     return {
         "cx": float(np.median(cx)), "cy": float(np.median(cy)),

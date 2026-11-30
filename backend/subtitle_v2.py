@@ -155,22 +155,36 @@ def _apply_word_color_override(spec: dict, ws: dict, is_active: bool, role: str)
         spec["bloom"] = {"color": ws["bloom"], "blur": 20, "opacity": 0.60}
 
 
-def resolve_word_visual(w: dict, is_active: bool, theme: dict, word_styles: dict) -> dict:
-    """Resolve visual 1 kata berdasarkan POSISI (orig_idx) — 100% fleksibel & tidak merembet ke kata lain."""
+_GAME_ACTIVE_SPEC = {
+    "stops": ["#D9FBFF", "#45E0FF", "#0077FF"],
+    "bloom": {"color": "#45E0FF", "blur": 16, "opacity": 0.55},
+}
+_GAME_SETTLED_SPEC = {
+    "stops": ["#EBF8FF", "#B8E6FF", "#88CEFF"],
+    "shadow": {"color": "#000000", "blur": 8, "dy": 3, "opacity": 0.80},
+}
+
+
+def resolve_word_visual(w: dict, is_active: bool, theme: dict, word_styles: dict, speaker_sub_mode: str = "off") -> dict:
+    """Resolve visual 1 kata berdasarkan POSISI (orig_idx) + pemisahan visual Streamer vs Karakter Game."""
     ws = (word_styles or {}).get(str(w.get("orig_idx", ""))) or {}
     role = (ws.get("role") or "").strip().lower()
     gloss_map = theme["gloss"]
-    spec = dict(gloss_map[role]) if role in gloss_map else dict(gloss_map["active" if is_active else "settled"])
+    is_game_dual = (speaker_sub_mode == "dual_style" and w.get("speaker") == "game" and not role)
+    if is_game_dual:
+        spec = dict(_GAME_ACTIVE_SPEC if is_active else _GAME_SETTLED_SPEC)
+    else:
+        spec = dict(gloss_map[role]) if role in gloss_map else dict(gloss_map["active" if is_active else "settled"])
     is_hero = (role == "hero")
     _apply_word_color_override(spec, ws, is_active, role)
     uppercase = bool(ws["uppercase"]) if "uppercase" in ws else bool(spec.get("uppercase", False))
-    base_scale = theme["font"]["sizeHero"] / theme["font"]["sizeNormal"] if is_hero else 1.0
+    base_scale = (theme["font"]["sizeHero"] / theme["font"]["sizeNormal"]) if is_hero else (0.86 if is_game_dual else 1.0)
     return {
         "stops": spec.get("stops") or ["#FFFFFF", "#F2F6FC", "#DAE2F0"],
         "bloom": spec.get("bloom"),
         "shadow": spec.get("shadow"),
         "uppercase": uppercase,
-        "scale": max(0.75, min(1.6, float(ws.get("scale") or base_scale))),
+        "scale": max(0.70, min(1.6, float(ws.get("scale") or base_scale))),
         "stroke_color": ws.get("stroke") or theme["stroke"]["color"],
         "stroke_w": theme["stroke"]["widthHero"] if is_hero else theme["stroke"]["widthNormal"],
         "is_hero": is_hero,
@@ -183,7 +197,8 @@ def _group_words_local(words: list[dict], max_words: int) -> list[list[dict]]:
     for i, w in enumerate(words):
         cur.append(w)
         nxt = words[i + 1] if i + 1 < len(words) else None
-        if len(cur) >= max_words or re.search(r"[.,?!…;:]$", w["t"]) or (nxt is not None and nxt["s"] - w["e"] > 0.5) or nxt is None:
+        sp_change = nxt is not None and (w.get("speaker") or "streamer") != (nxt.get("speaker") or "streamer")
+        if len(cur) >= max_words or sp_change or re.search(r"[.,?!…;:]$", w["t"]) or (nxt is not None and nxt["s"] - w["e"] > 0.5) or nxt is None:
             groups.append(cur)
             cur = []
     return groups
@@ -204,30 +219,41 @@ def _apply_word_timing(idx: int, ws: float, we: float, word_timings: dict | None
 
 
 def _collect_segment_words(words, seg_s: float, seg_e: float, offset: float, overrides: dict,
-                           word_timings: dict | None, total_dur: float) -> list[dict]:
+                           word_timings: dict | None, total_dur: float,
+                           word_speakers: dict | None = None, speaker_sub_mode: str = "off") -> list[dict]:
     sel = []
+    ws_map = word_speakers or {}
     for idx, w in enumerate(words):
         if w["e"] <= seg_s or w["s"] >= seg_e:
             continue
         txt = (overrides.get(str(idx), w["t"]) or "").strip()
         if not txt:
             continue
+        sp = str(ws_map.get(str(idx)) or "streamer").strip().lower()
+        if sp == "hide":
+            continue
+        if speaker_sub_mode == "streamer_only" and sp == "game":
+            continue
+        if speaker_sub_mode == "game_only" and sp != "game":
+            continue
         rs, re_ = _apply_word_timing(idx, offset + (max(w["s"], seg_s) - seg_s),
                                      offset + (min(w["e"], seg_e) - seg_s), word_timings, total_dur)
-        sel.append({"orig_idx": idx, "t": txt, "s": rs, "e": re_})
+        sel.append({"orig_idx": idx, "t": txt, "s": rs, "e": re_, "speaker": sp})
     sel.sort(key=lambda x: x["s"])
     return sel
 
 
-def collect_words(words, segs, overrides, max_words, theme, censor_enabled=True, word_timings=None):
-    """Kumpulkan kata per segmen dengan indeks asli (`orig_idx`), terapkan word_timings, kelompokkan ke chunk."""
+def collect_words(words, segs, overrides, max_words, theme, censor_enabled=True, word_timings=None,
+                  word_speakers=None, speaker_sub_mode: str = "off"):
+    """Kumpulkan kata per segmen dengan orig_idx, word_timings, & filter speaker, lalu kelompokkan ke chunk."""
     overrides = overrides or {}
     all_beeps: list[tuple[float, float]] = []
     chunks_out = []
     offset = 0.0
     total_dur = sum(max(0.0, se - ss) for ss, se in segs)
     for seg_s, seg_e in segs:
-        sel = _collect_segment_words(words, seg_s, seg_e, offset, overrides, word_timings, total_dur)
+        sel = _collect_segment_words(words, seg_s, seg_e, offset, overrides, word_timings, total_dur,
+                                     word_speakers=word_speakers, speaker_sub_mode=speaker_sub_mode)
         sel, beeps = apply_editorial(sel, theme, censor_enabled=censor_enabled)
         all_beeps.extend(beeps)
         groups = _group_words_local(sel, max_words)
@@ -330,7 +356,7 @@ def _crop_tight(img: Image.Image, margin: int = 8) -> Image.Image:
 
 
 def _prepare_chunk_sprites(group: list[dict], width: int, height: int, y_px: int, theme: dict,
-                           word_styles: dict, sub_pos: dict | None = None):
+                           word_styles: dict, sub_pos: dict | None = None, speaker_sub_mode: str = "off"):
     """Render & cache sprite settled+active sekali per chunk + hitung zero-jitter anchors."""
     import motion_v3
     sp = sub_pos or {}
@@ -341,8 +367,8 @@ def _prepare_chunk_sprites(group: list[dict], width: int, height: int, y_px: int
 
     settled_sprites, active_sprites, hero_flags = [], [], []
     for w in group:
-        v_set = resolve_word_visual(w, False, theme, word_styles)
-        v_act = resolve_word_visual(w, True, theme, word_styles)
+        v_set = resolve_word_visual(w, False, theme, word_styles, speaker_sub_mode=speaker_sub_mode)
+        v_act = resolve_word_visual(w, True, theme, word_styles, speaker_sub_mode=speaker_sub_mode)
         settled_sprites.append(_crop_tight(_render_gloss_word_rgba(w["t"], v_set, theme, scale_f, apply_static_pop=False)))
         active_sprites.append(_crop_tight(_render_gloss_word_rgba(w["t"], v_act, theme, scale_f, apply_static_pop=False)))
         hero_flags.append(bool(v_act["is_hero"]))
@@ -354,10 +380,13 @@ def _prepare_chunk_sprites(group: list[dict], width: int, height: int, y_px: int
 
 def render_chunk_frame(group: list[dict], active_wi: int, width: int, height: int, y_px: int,
                        theme: dict, word_styles: dict, *, preset: str = "kacaunk_duo_alt",
-                       word_progress: float = 0.42, chunk_idx: int = 0, sub_pos: dict | None = None) -> Image.Image:
+                       word_progress: float = 0.42, chunk_idx: int = 0, sub_pos: dict | None = None,
+                       speaker_sub_mode: str = "off") -> Image.Image:
     """Komposit 1 frame chunk GlossWord v4 sub-pixel pada progress tertentu (untuk preview & test)."""
     import motion_v3
-    anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(group, width, height, y_px, theme, word_styles, sub_pos)
+    anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(
+        group, width, height, y_px, theme, word_styles, sub_pos, speaker_sub_mode=speaker_sub_mode
+    )
     return motion_v3.compose_animated_frame(
         width, height, anchors, settled, active, heroes, active_wi, word_progress, preset, theme, scale_f, acc_rgb,
         chunk_idx=chunk_idx,
@@ -384,14 +413,17 @@ def _chunk_events(group: list[dict], hold: float) -> list[tuple]:
 
 
 def _build_chunk_bundles(chunks, width: int, height: int, positions, style_pos_y: float,
-                         theme: dict, word_styles: dict, sub_pos: dict | None = None) -> list[dict]:
+                         theme: dict, word_styles: dict, sub_pos: dict | None = None,
+                         speaker_sub_mode: str = "off") -> list[dict]:
     bundles: list[dict] = []
     for g, hold in chunks:
         evs = _chunk_events(g, hold)
         if not evs:
             continue
         y_px = _y_at_positions(evs[0][0], positions, height, style_pos_y, sub_pos)
-        anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(g, width, height, y_px, theme, word_styles, sub_pos)
+        anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(
+            g, width, height, y_px, theme, word_styles, sub_pos, speaker_sub_mode=speaker_sub_mode
+        )
         bundles.append({
             "start": evs[0][0],
             "end": evs[-1][1],
@@ -407,13 +439,15 @@ def _build_chunk_bundles(chunks, width: int, height: int, positions, style_pos_y
 
 
 def _find_preview_frame(chunks, preview_t: float, width: int, height: int, positions, style_pos_y: float,
-                        theme: dict, word_styles: dict, preset: str, sub_pos: dict | None = None) -> Image.Image:
+                        theme: dict, word_styles: dict, preset: str, sub_pos: dict | None = None,
+                        speaker_sub_mode: str = "off") -> Image.Image:
     for ci, (g, hold) in enumerate(chunks):
         for s, e, grp, wi in _chunk_events(g, hold):
             if s <= preview_t < e:
                 prog = min(1.0, max(0.05, (preview_t - s) / max(0.08, 7.0 / 30.0)))
                 return render_chunk_frame(grp, wi, width, height, _y_at_positions(s, positions, height, style_pos_y, sub_pos),
-                                          theme, word_styles, preset=preset, word_progress=prog, chunk_idx=ci, sub_pos=sub_pos)
+                                          theme, word_styles, preset=preset, word_progress=prog, chunk_idx=ci,
+                                          sub_pos=sub_pos, speaker_sub_mode=speaker_sub_mode)
     return Image.new("RGBA", (width, height), (0, 0, 0, 0))
 
 
@@ -421,25 +455,28 @@ def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id:
                                overrides=None, word_styles=None, positions=None,
                                style_pos_y=0.70, censor_enabled=True, preview_t: float | None = None,
                                motion_preset: str = "kacaunk_duo_alt", word_timings=None, sub_pos=None,
-                               roi_out: dict | None = None):
+                               roi_out: dict | None = None, word_speakers=None, speaker_sub_mode: str = "off"):
     """Bangun overlay 30fps sub-pixel lossless MOV (qtrle) atau 1 PNG preview untuk mode gloss_v2."""
     import motion_v3
     theme = load_theme(theme_id)
     preset = motion_preset if motion_preset in motion_v3.MOTION_PRESETS else "kacaunk_duo_alt"
     max_w = motion_v3.preset_max_words(preset, int(theme["timing"].get("maxWordsPerChunk", 4)))
-    chunks, beeps, total_dur = collect_words(words, segs, overrides, max_w, theme, censor_enabled=censor_enabled, word_timings=word_timings)
+    chunks, beeps, total_dur = collect_words(
+        words, segs, overrides, max_w, theme, censor_enabled=censor_enabled,
+        word_timings=word_timings, word_speakers=word_speakers, speaker_sub_mode=speaker_sub_mode,
+    )
 
     ov_dir = work / ("sub_v2_prev" if preview_t is not None else "sub_v2")
     ov_dir.mkdir(parents=True, exist_ok=True)
 
     if preview_t is not None:
         out_png = ov_dir / "preview_sub.png"
-        _find_preview_frame(chunks, preview_t, width, height, positions, style_pos_y, theme, word_styles or {}, preset, sub_pos).save(
-            out_png, format="PNG", compress_level=1
-        )
+        _find_preview_frame(chunks, preview_t, width, height, positions, style_pos_y, theme, word_styles or {},
+                            preset, sub_pos, speaker_sub_mode=speaker_sub_mode).save(out_png, format="PNG", compress_level=1)
         return out_png, beeps
 
-    bundles = _build_chunk_bundles(chunks, width, height, positions, style_pos_y, theme, word_styles or {}, sub_pos)
+    bundles = _build_chunk_bundles(chunks, width, height, positions, style_pos_y, theme, word_styles or {},
+                                   sub_pos, speaker_sub_mode=speaker_sub_mode)
     out_mov = ov_dir / "sub_overlay_30fps.mov"
     if roi_out is not None:
         _, (rx, ry, rw, rh) = motion_v3.render_overlay_mov_30fps_roi(bundles, width, height, total_dur, preset, theme, out_mov)

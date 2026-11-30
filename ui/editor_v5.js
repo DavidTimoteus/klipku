@@ -34,18 +34,20 @@
       const resizeHandle = e.target.closest('.ov-resize-h');
       const targetOv = resizeHandle
         ? resizeHandle.closest('.draggable-ov')
-        : e.target.closest('#ed-ov-wm, #ed-ov-cap, #ed-ov-pip');
+        : e.target.closest('#ed-ov-wm, #ed-ov-wm-2, #ed-ov-wm-3, #ed-ov-cap, #ed-ov-pip');
       if (!targetOv || targetOv.classList.contains('hidden')) return;
       e.preventDefault();
       e.stopPropagation();
       const rect = stage.getBoundingClientRect();
-      const kind = targetOv.id === 'ed-ov-wm' ? 'wm' : targetOv.id === 'ed-ov-pip' ? 'pip' : 'sub';
+      const wmSlot = Number(targetOv.dataset.wmSlot || 0);
+      const kind = wmSlot ? 'wm' : targetOv.id === 'ed-ov-pip' ? 'pip' : 'sub';
       const mode = resizeHandle ? 'resize' : 'move';
       const stWm = (settingsCache && settingsCache.settings && settingsCache.settings.watermark) || {};
+      const slotObj = (stWm.slots || []).find((s) => Number(s.id) === wmSlot) || stWm;
       activeDrag = {
-        kind, mode, el: targetOv, rect,
+        kind, mode, wmSlot: wmSlot || 1, el: targetOv, rect,
         startX: e.clientX, startY: e.clientY,
-        origWmSize: Number(stWm.size || 0.18),
+        origWmSize: Number(slotObj.size || stWm.size || 0.18),
         origPipSize: Number((ED.gamingCrop && ED.gamingCrop.pip_size) || 0.32),
       };
       targetOv.classList.add('dragging');
@@ -54,12 +56,12 @@
 
     stage.addEventListener('pointermove', (e) => {
       if (!activeDrag) return;
-      const { kind, mode, rect } = activeDrag;
-      const fx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / Math.max(1, rect.width)));
-      const fy = Math.max(0.02, Math.min(0.96, (e.clientY - rect.top) / Math.max(1, rect.height)));
+      const { kind, mode, rect, wmSlot } = activeDrag;
+      const fx = Math.max(0.0, Math.min(1.0, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      const fy = Math.max(0.0, Math.min(1.0, (e.clientY - rect.top) / Math.max(1, rect.height)));
 
       if (kind === 'sub') {
-        ED.subPos = { ...(ED.subPos || {}), x: Number(fx.toFixed(3)), y: Number(fy.toFixed(3)) };
+        ED.subPos = { ...(ED.subPos || {}), x: Number(Math.max(0.05, Math.min(0.95, fx)).toFixed(3)), y: Number(Math.max(0.08, Math.min(0.94, fy)).toFixed(3)) };
         syncSubPosSliders();
         markDirty();
         drawOverlay();
@@ -84,17 +86,26 @@
       }
       if (kind === 'wm' && settingsCache && settingsCache.settings) {
         const wm = settingsCache.settings.watermark || { mode: 'image' };
+        const slots = Array.isArray(wm.slots) && wm.slots.length ? wm.slots : [{ id: 1, enabled: true, x: wm.x ?? 0.94, y: wm.y ?? 0.04, size: wm.size ?? 0.18, opacity: wm.opacity ?? 0.85 }];
+        let sl = slots.find((s) => Number(s.id) === wmSlot);
+        if (!sl) { sl = { id: wmSlot, enabled: true, x: 0.5, y: 0.5, size: 0.18, opacity: 0.85 }; slots.push(sl); }
         if (mode === 'resize') {
           const dx = (e.clientX - activeDrag.startX) / Math.max(1, rect.width);
-          wm.size = Number(Math.max(0.06, Math.min(0.55, activeDrag.origWmSize + dx)).toFixed(3));
-          if ($('ewm-size')) $('ewm-size').value = Math.round(wm.size * 100);
-          if ($('cwm-size')) $('cwm-size').value = Math.round(wm.size * 100);
+          sl.size = Number(Math.max(0.05, Math.min(1.50, activeDrag.origWmSize + dx)).toFixed(3));
+          if (wmSlot === 1) wm.size = sl.size;
+          if (wmSlot === _activeWmSlot) {
+            const pct = Math.round(sl.size * 100);
+            if ($('ewm-size')) $('ewm-size').value = pct;
+            if ($('ewm-size-num')) $('ewm-size-num').value = pct;
+          }
+          if (wmSlot === 1 && $('cwm-size')) $('cwm-size').value = Math.round(sl.size * 100);
         } else {
-          wm.position = 'custom';
-          wm.x = Number(fx.toFixed(3));
-          wm.y = Number(fy.toFixed(3));
-          if ($('ewm-pos')) $('ewm-pos').value = 'custom';
+          if (wmSlot === 1) { wm.position = 'custom'; wm.x = Number(fx.toFixed(3)); wm.y = Number(fy.toFixed(3)); }
+          sl.x = Number(fx.toFixed(3));
+          sl.y = Number(fy.toFixed(3));
+          if ($('ewm-pos') && wmSlot === 1) $('ewm-pos').value = 'custom';
         }
+        wm.slots = slots;
         settingsCache.settings.watermark = wm;
         drawOverlay();
       }
@@ -322,7 +333,46 @@
     };
   }
 
-  // ---------- 7. Outro Video & Smooth Transition Panel ----------
+  // ---------- 7. Outro Video & Smooth Transition Panel + Live Preview ----------
+  let _outroRev = 1;
+  function refreshOutroPreview(st) {
+    const vid = $('outro-prev-vid');
+    const img = $('outro-prev-img');
+    const emp = $('outro-prev-empty');
+    if (!vid || !img || !emp || !window.B) return;
+    const o = (st && st.outro) || {};
+    const om = (st && st.outro_media) || {};
+    const mode = ($('outro-mode') && $('outro-mode').value) || o.mode || 'auto_card';
+    if (mode === 'media' && om.has_media) {
+      emp.classList.add('hidden');
+      const url = `${media('/settings/outro-media/file')}&r=${_outroRev}`;
+      if (om.media_kind === 'video') {
+        img.classList.add('hidden');
+        vid.classList.remove('hidden');
+        if (vid.dataset.src !== url) { vid.src = url; vid.dataset.src = url; }
+      } else {
+        vid.classList.add('hidden');
+        vid.pause();
+        img.classList.remove('hidden');
+        img.src = url;
+      }
+      return;
+    }
+    if (mode === 'auto_card') {
+      vid.classList.add('hidden');
+      vid.pause();
+      emp.classList.add('hidden');
+      img.classList.remove('hidden');
+      const t = encodeURIComponent(($('outro-title') && $('outro-title').value) || o.title || 'FOLLOW & SUBSCRIBE!');
+      const sub = encodeURIComponent(($('outro-sub') && $('outro-sub').value) || o.subtitle || '');
+      img.src = `${media(`/settings/outro-card/preview?title=${t}&subtitle=${sub}`)}&r=${_outroRev}`;
+      return;
+    }
+    vid.classList.add('hidden');
+    img.classList.add('hidden');
+    emp.classList.remove('hidden');
+  }
+
   function syncOutroUi(st) {
     const o = (st && st.outro) || {};
     const om = (st && st.outro_media) || {};
@@ -334,6 +384,15 @@
     if ($('outro-tdur')) $('outro-tdur').value = o.transition_s || 0.6;
     if ($('outro-media-st')) $('outro-media-st').textContent = om.has_media ? `File aktif: ${om.media_name}` : 'Belum ada file upload (pakai Auto-Card)';
     if ($('outro-del')) $('outro-del').classList.toggle('hidden', !om.has_media);
+    refreshOutroPreview(st);
+  }
+  if ($('outro-mode')) $('outro-mode').onchange = () => { _outroRev += 1; refreshOutroPreview(settingsCache && settingsCache.settings); };
+  if ($('outro-card-prev-btn')) {
+    $('outro-card-prev-btn').onclick = () => {
+      if ($('outro-mode')) $('outro-mode').value = 'auto_card';
+      _outroRev += 1;
+      refreshOutroPreview(settingsCache && settingsCache.settings);
+    };
   }
   if ($('ed-outro-on')) $('ed-outro-on').onchange = () => { ED.outroOn = $('ed-outro-on').checked; markDirty(); };
   if ($('outro-file')) {
@@ -341,9 +400,10 @@
       const f = $('outro-file').files && $('outro-file').files[0];
       if (!f) return;
       try {
-        toast('Mengunggah file outro…');
+        toast('Mengunggah & memvalidasi file outro…');
         const dataUrl = await _readFileAsDataUrl(f);
         const r = await api('/settings/outro-upload', { method: 'POST', body: { filename: f.name, data_url: dataUrl } });
+        _outroRev += 1;
         if (settingsCache && settingsCache.settings) {
           settingsCache.settings.outro = r.outro;
           settingsCache.settings.outro_media = r.outro_media;
@@ -351,7 +411,7 @@
         }
         ED.outroOn = true;
         if ($('ed-outro-on')) $('ed-outro-on').checked = true;
-        toast('File outro berhasil diunggah & diaktifkan!');
+        toast('File outro berhasil diunggah & siap di-preview!');
       } catch (e) { toast(e.message, true); }
       $('outro-file').value = '';
     };
@@ -419,17 +479,386 @@
     syncOutroUi(st);
     syncDownloaderUi(st);
     syncPrivacyAndModelsUi(st);
+    syncWmSlotUi();
+    syncSetupReadiness(st);
   };
 
   window.syncV5OnOpen = function () {
     syncSubPosSliders();
     if ($('ed-outro-on')) $('ed-outro-on').checked = Boolean(ED.outroOn);
     if ($('ed-peak-ts') && ED.peak != null) $('ed-peak-ts').value = fmtDur(ED.peak);
+    if ($('ed-speaker-mode')) $('ed-speaker-mode').value = ED.speakerSubMode || 'off';
     if ($('th-scene-strip')) { $('th-scene-strip').replaceChildren(); $('th-scene-strip').classList.add('hidden'); }
-    if (settingsCache && settingsCache.settings) syncOutroUi(settingsCache.settings);
+    _clearBulkSelection();
+    if (settingsCache && settingsCache.settings) {
+      syncOutroUi(settingsCache.settings);
+      syncWmSlotUi();
+    }
     _resetUndoHistory();
     _checkDraftRecovery();
   };
+
+  // ---------- 12. Paket B: Panel "Cari Momen Lain (AI)" di Galeri Sesi ----------
+  if ($('s-redetect-btn')) {
+    $('s-redetect-btn').onclick = () => {
+      if ($('s-redetect-panel')) $('s-redetect-panel').classList.toggle('hidden');
+      if ($('s-manual-panel')) $('s-manual-panel').classList.add('hidden');
+    };
+  }
+  if ($('rd-close')) $('rd-close').onclick = () => $('s-redetect-panel')?.classList.add('hidden');
+  if ($('rd-compile')) {
+    $('rd-compile').onchange = () => {
+      if ($('rd-count')) $('rd-count').disabled = $('rd-compile').checked;
+    };
+  }
+  if ($('rd-submit')) {
+    $('rd-submit').onclick = async () => {
+      if (!current) return;
+      const btn = $('rd-submit');
+      btn.disabled = true; btn.textContent = 'Memulai analisis AI…';
+      try {
+        const body = {
+          prompt: ($('rd-prompt')?.value || '').trim(),
+          clip_count: $('rd-compile')?.checked ? 1 : Math.max(1, Math.min(10, Number($('rd-count')?.value || 3))),
+          clip_duration: $('rd-duration')?.value || '30-60',
+          format: $('rd-format')?.value || null,
+          compile_mode: Boolean($('rd-compile')?.checked),
+          exclude_existing: Boolean($('rd-exclude')?.checked),
+          exclude_other_sessions: Boolean($('rd-exclude-other')?.checked),
+          subtitle_lang: $('rd-sub-lang')?.value || '',
+          speaker_sub_mode: $('rd-speaker-mode')?.value || '',
+          render_now: Boolean($('rd-render-now')?.checked),
+        };
+        await api(`/sessions/${current}/redetect`, { method: 'POST', body });
+        $('s-redetect-panel')?.classList.add('hidden');
+        toast('AI sedang mencari momen baru (tanpa download & transkrip ulang)…');
+        pollActive();
+        renderSession();
+      } catch (e) { toast(e.message, true); }
+      btn.disabled = false; btn.textContent = 'Mulai Cari Momen Baru';
+    };
+  }
+
+  // ---------- 13. Paket C: Pemisah Subtitle Streamer vs Karakter Game ----------
+  if ($('ed-speaker-mode')) {
+    $('ed-speaker-mode').onchange = () => {
+      _pushUndoSnapshot();
+      ED.speakerSubMode = $('ed-speaker-mode').value || 'off';
+      markDirty();
+      renderWords();
+      drawOverlay();
+    };
+  }
+  if ($('ed-sp-detect')) {
+    $('ed-sp-detect').onclick = async () => {
+      if (!ED.clip) return;
+      const btn = $('ed-sp-detect');
+      btn.disabled = true; btn.textContent = 'Mendeteksi suara…';
+      try {
+        const r = await api(`/clips/${ED.clip.id}/classify-speakers`, { method: 'POST', body: { use_llm: true } });
+        _pushUndoSnapshot();
+        ED.wordSpeakers = r.word_speakers || {};
+        ED.speakerSubMode = r.speaker_sub_mode || 'dual_style';
+        if ($('ed-speaker-mode')) $('ed-speaker-mode').value = ED.speakerSubMode;
+        const sm = r.summary || {};
+        if ($('ed-sp-status')) {
+          $('ed-sp-status').textContent = `Terdeteksi: 🎤 ${sm.streamer_words || 0} kata Streamer · 🎮 ${sm.game_words || 0} kata Game (${sm.method || 'hybrid'})`;
+        }
+        renderWords();
+        drawOverlay();
+        toast(`Pemisahan suara selesai: ${sm.streamer_words || 0} Streamer vs ${sm.game_words || 0} Game.`);
+      } catch (e) { toast(e.message, true); }
+      btn.disabled = false; btn.textContent = '⚡ Deteksi Streamer vs Game';
+    };
+  }
+
+  // ---------- 14. Paket D1: Bulk Multi-Select & Hapus Kata Subtitle Sekaligus ----------
+  let _bulkMode = false;
+  let _lastBulkPos = -1;
+  window._bulkSelected = new Set();
+
+  function _syncBulkCounter() {
+    if ($('ed-bulk-count')) $('ed-bulk-count').textContent = `${window._bulkSelected.size} dipilih`;
+    if ($('ed-bulk-toggle')) $('ed-bulk-toggle').classList.toggle('on', _bulkMode);
+  }
+  function _clearBulkSelection() {
+    window._bulkSelected.clear();
+    _lastBulkPos = -1;
+    _syncBulkCounter();
+  }
+  window._onWordChipMouseDown = function (ev, w) {
+    const wantsBulk = _bulkMode || ev.ctrlKey || ev.metaKey || (ev.shiftKey && _lastBulkPos >= 0);
+    if (!wantsBulk) return;
+    ev.preventDefault();
+    const list = ED.words || [];
+    const pos = list.findIndex((x) => String(x.i) === String(w.i));
+    if (ev.shiftKey && _lastBulkPos >= 0 && pos >= 0) {
+      const a = Math.min(_lastBulkPos, pos), b = Math.max(_lastBulkPos, pos);
+      for (let k = a; k <= b; k++) window._bulkSelected.add(String(list[k].i));
+    } else {
+      const key = String(w.i);
+      if (window._bulkSelected.has(key)) window._bulkSelected.delete(key);
+      else window._bulkSelected.add(key);
+      _lastBulkPos = pos;
+    }
+    _syncBulkCounter();
+    renderWords();
+  };
+  if ($('ed-bulk-toggle')) {
+    $('ed-bulk-toggle').onclick = () => {
+      _bulkMode = !_bulkMode;
+      _syncBulkCounter();
+      toast(_bulkMode ? 'Mode Pilih Banyak aktif: klik kata atau Shift+Klik untuk pilih rentang.' : 'Mode Pilih Banyak dimatikan.');
+    };
+  }
+  if ($('ed-bulk-sentence')) {
+    $('ed-bulk-sentence').onclick = () => {
+      const list = ED.words || [];
+      if (!list.length) return;
+      let pos = list.findIndex((x) => String(x.i) === String(ED.selectedWordIdx));
+      if (pos < 0) pos = 0;
+      let a = pos, b = pos;
+      while (a > 0 && !/[.?!…]$/.test(list[a - 1].orig || '') && (list[a].s - list[a - 1].e) <= 0.65) a--;
+      while (b + 1 < list.length && !/[.?!…]$/.test(list[b].orig || '') && (list[b + 1].s - list[b].e) <= 0.65) b++;
+      for (let k = a; k <= b; k++) window._bulkSelected.add(String(list[k].i));
+      _lastBulkPos = b;
+      _syncBulkCounter();
+      renderWords();
+      toast(`${b - a + 1} kata dalam 1 kalimat dipilih.`);
+    };
+  }
+  if ($('ed-bulk-all')) {
+    $('ed-bulk-all').onclick = () => {
+      (ED.words || []).forEach((w) => window._bulkSelected.add(String(w.i)));
+      _syncBulkCounter();
+      renderWords();
+    };
+  }
+  if ($('ed-bulk-clear')) {
+    $('ed-bulk-clear').onclick = () => { _clearBulkSelection(); renderWords(); };
+  }
+  if ($('ed-bulk-del')) {
+    $('ed-bulk-del').onclick = () => {
+      if (!window._bulkSelected.size) return toast('Pilih minimal 1 kata dulu.', true);
+      _pushUndoSnapshot();
+      const n = window._bulkSelected.size;
+      window._bulkSelected.forEach((k) => { ED.overrides[k] = ''; });
+      _clearBulkSelection();
+      markDirty();
+      renderWords();
+      drawOverlay();
+      toast(`${n} kata dihapus sekaligus (tekan Ctrl+Z untuk Undo).`);
+    };
+  }
+  if ($('ed-bulk-restore')) {
+    $('ed-bulk-restore').onclick = () => {
+      if (!window._bulkSelected.size) return toast('Pilih kata yang ingin dipulihkan.', true);
+      _pushUndoSnapshot();
+      const n = window._bulkSelected.size;
+      window._bulkSelected.forEach((k) => { delete ED.overrides[k]; });
+      _clearBulkSelection();
+      markDirty();
+      renderWords();
+      drawOverlay();
+      toast(`${n} kata dipulihkan ke teks asli.`);
+    };
+  }
+  function _bulkTagSpeaker(role) {
+    if (!window._bulkSelected.size) return toast('Pilih minimal 1 kata dulu.', true);
+    _pushUndoSnapshot();
+    ED.wordSpeakers = ED.wordSpeakers || {};
+    const n = window._bulkSelected.size;
+    window._bulkSelected.forEach((k) => { ED.wordSpeakers[k] = role; });
+    if (!ED.speakerSubMode || ED.speakerSubMode === 'off') {
+      ED.speakerSubMode = 'dual_style';
+      if ($('ed-speaker-mode')) $('ed-speaker-mode').value = 'dual_style';
+    }
+    _clearBulkSelection();
+    markDirty();
+    renderWords();
+    drawOverlay();
+    toast(`${n} kata ditandai sebagai ${role === 'game' ? 'Karakter Game' : 'Streamer'}.`);
+  }
+  if ($('ed-bulk-sp-streamer')) $('ed-bulk-sp-streamer').onclick = () => _bulkTagSpeaker('streamer');
+  if ($('ed-bulk-sp-game')) $('ed-bulk-sp-game').onclick = () => _bulkTagSpeaker('game');
+
+  // ---------- 15. Paket D2: Multi-Watermark 3 Slot & Ukuran Bebas 5%-150% ----------
+  let _activeWmSlot = 1;
+  function _getWmSlots() {
+    const wm = (settingsCache && settingsCache.settings && settingsCache.settings.watermark) || {};
+    if (!Array.isArray(wm.slots) || !wm.slots.length) {
+      wm.slots = [
+        { id: 1, enabled: true, x: wm.x ?? 0.94, y: wm.y ?? 0.04, size: wm.size ?? 0.18, opacity: wm.opacity ?? 0.85, has_image: Boolean(settingsCache?.settings?.watermark_image) },
+        { id: 2, enabled: true, x: 0.06, y: 0.04, size: 0.18, opacity: 0.85, has_image: false },
+        { id: 3, enabled: true, x: 0.50, y: 0.92, size: 0.22, opacity: 0.85, has_image: false },
+      ];
+    }
+    return wm.slots;
+  }
+  function syncWmSlotUi() {
+    const slots = _getWmSlots();
+    const sl = slots.find((s) => Number(s.id) === _activeWmSlot) || slots[0];
+    if ($('ewm-slot-lbl')) $('ewm-slot-lbl').textContent = String(_activeWmSlot);
+    if ($('ewm-slot-on')) $('ewm-slot-on').checked = sl.enabled !== false;
+    const pct = Math.round((sl.size ?? 0.18) * 100);
+    if ($('ewm-size')) $('ewm-size').value = pct;
+    if ($('ewm-size-num')) $('ewm-size-num').value = pct;
+    if ($('ewm-op')) $('ewm-op').value = Math.round((sl.opacity ?? 0.85) * 100);
+    if ($('ewm-del-slot')) $('ewm-del-slot').classList.toggle('hidden', !sl.has_image);
+    if ($('ewm-prev')) {
+      $('ewm-prev').classList.toggle('hidden', !sl.has_image);
+      if (sl.has_image && window.B) $('ewm-prev').src = `${media(`/settings/watermark-image?slot=${_activeWmSlot}`)}&r=${Date.now()}`;
+    }
+    document.querySelectorAll('#ewm-slot-tabs button').forEach((b) => {
+      const id = Number(b.dataset.slot);
+      const sObj = slots.find((x) => Number(x.id) === id);
+      b.classList.toggle('on', id === _activeWmSlot);
+      b.textContent = `Logo #${id}${sObj && sObj.has_image ? ' ✓' : ''}`;
+    });
+  }
+  document.querySelectorAll('#ewm-slot-tabs button').forEach((b) => {
+    b.onclick = () => { _activeWmSlot = Number(b.dataset.slot) || 1; syncWmSlotUi(); };
+  });
+  function _applyWmSizeChange(pct) {
+    const clamped = Math.max(5, Math.min(150, Number(pct) || 18));
+    if ($('ewm-size')) $('ewm-size').value = clamped;
+    if ($('ewm-size-num')) $('ewm-size-num').value = clamped;
+    const slots = _getWmSlots();
+    const sl = slots.find((s) => Number(s.id) === _activeWmSlot);
+    if (sl) sl.size = Number((clamped / 100).toFixed(3));
+    if (_activeWmSlot === 1 && settingsCache?.settings?.watermark) settingsCache.settings.watermark.size = sl.size;
+    drawOverlay();
+  }
+  if ($('ewm-size')) $('ewm-size').oninput = () => _applyWmSizeChange($('ewm-size').value);
+  if ($('ewm-size-num')) $('ewm-size-num').oninput = () => _applyWmSizeChange($('ewm-size-num').value);
+  if ($('ewm-op')) {
+    $('ewm-op').oninput = () => {
+      const sl = _getWmSlots().find((s) => Number(s.id) === _activeWmSlot);
+      if (sl) sl.opacity = Number($('ewm-op').value) / 100;
+      if (_activeWmSlot === 1 && settingsCache?.settings?.watermark) settingsCache.settings.watermark.opacity = sl.opacity;
+      drawOverlay();
+    };
+  }
+  if ($('ewm-slot-on')) {
+    $('ewm-slot-on').onchange = () => {
+      const sl = _getWmSlots().find((s) => Number(s.id) === _activeWmSlot);
+      if (sl) sl.enabled = $('ewm-slot-on').checked;
+      drawOverlay();
+    };
+  }
+  if ($('ewm-file')) {
+    $('ewm-file').onchange = async () => {
+      const f = $('ewm-file').files && $('ewm-file').files[0];
+      if (!f) return;
+      try {
+        toast(`Mengunggah Logo Watermark #${_activeWmSlot}…`);
+        const dataUrl = await _readFileAsDataUrl(f);
+        const r = await api('/settings/watermark-upload', { method: 'POST', body: { data_url: dataUrl, slot: _activeWmSlot } });
+        if (settingsCache && settingsCache.settings) {
+          settingsCache.settings.watermark = r.watermark;
+          settingsCache.settings.watermark_image = r.watermark_image;
+        }
+        if ($('ewm-mode')) $('ewm-mode').value = 'image';
+        syncWmSlotUi();
+        drawOverlay();
+        toast(`Watermark Slot #${_activeWmSlot} siap! Seret langsung di preview.`);
+      } catch (e) { toast(e.message, true); }
+      $('ewm-file').value = '';
+    };
+  }
+  if ($('ewm-del-slot')) {
+    $('ewm-del-slot').onclick = async () => {
+      try {
+        const r = await api(`/settings/watermark-image?slot=${_activeWmSlot}`, { method: 'DELETE' });
+        if (settingsCache && settingsCache.settings) settingsCache.settings.watermark = r.watermark;
+        syncWmSlotUi();
+        drawOverlay();
+        toast(`Watermark Slot #${_activeWmSlot} dihapus.`);
+      } catch (e) { toast(e.message, true); }
+    };
+  }
+  if ($('ewm-save')) {
+    $('ewm-save').onclick = async () => {
+      const wm = {
+        ...(settingsCache?.settings?.watermark || {}),
+        mode: $('ewm-mode')?.value || 'image',
+        position: $('ewm-pos')?.value || 'custom',
+        text: ($('ewm-text')?.value || '').trim(),
+        slots: _getWmSlots().map(({ id, enabled, x, y, size, opacity }) => ({ id, enabled, x, y, size, opacity })),
+      };
+      const s1 = wm.slots.find((s) => s.id === 1);
+      if (s1) Object.assign(wm, { x: s1.x, y: s1.y, size: s1.size, opacity: s1.opacity });
+      try {
+        const r = await api('/settings', { method: 'PUT', body: { watermark: wm } });
+        settingsCache = r;
+        syncWmSlotUi();
+        drawOverlay();
+        toast('Semua slot Watermark (1–3) tersimpan & diterapkan!');
+      } catch (e) { toast(e.message, true); }
+    };
+  }
+
+  // ---------- 16. Paket F: Quick-Start Banner, 3 Preset Pemula, & Setup Checklist ----------
+  if ($('qs-banner')) {
+    try {
+      if (localStorage.getItem('klipku_qs_hidden') === '1') $('qs-banner').classList.add('hidden');
+    } catch {}
+  }
+  if ($('qs-dismiss')) {
+    $('qs-dismiss').onclick = () => {
+      $('qs-banner')?.classList.add('hidden');
+      try { localStorage.setItem('klipku_qs_hidden', '1'); } catch {}
+    };
+  }
+  if ($('open-guide')) {
+    $('open-guide').onclick = () => {
+      show('create');
+      $('qs-banner')?.classList.remove('hidden');
+      try { localStorage.removeItem('klipku_qs_hidden'); } catch {}
+      toast('Panduan cepat 3 langkah ditampilkan di atas.');
+    };
+  }
+  document.querySelectorAll('#create-quick-presets [data-qpreset]').forEach((btn) => {
+    btn.onclick = () => {
+      const p = btn.dataset.qpreset;
+      document.querySelectorAll('#create-quick-presets .preset-pill').forEach((b) => b.classList.toggle('on', b === btn));
+      if (p === 'gaming') {
+        document.querySelector('#format button[data-v="gaming916"]')?.click();
+        document.querySelector('#create-clip-mode button[data-v="ai"]')?.click();
+        if ($('create-speaker-mode')) $('create-speaker-mode').value = 'dual_style';
+        if ($('create-sub-motion')) $('create-sub-motion').value = 'kacaunk_duo_alt';
+        toast('Preset Gaming / Streamer aktif (Gaming 9:16 + Kacaunk Duo + Pisah Sub Streamer/Game).');
+      } else if (p === 'podcast') {
+        document.querySelector('#format button[data-v="face916"]')?.click();
+        document.querySelector('#create-clip-mode button[data-v="ai"]')?.click();
+        if ($('create-speaker-mode')) $('create-speaker-mode').value = 'off';
+        if ($('create-sub-motion')) $('create-sub-motion').value = 'kacaunk_duo_alt';
+        toast('Preset Podcast / Talkshow aktif (Face 9:16 + Ikuti Wajah + Kacaunk Duo).');
+      } else if (p === 'manual') {
+        document.querySelector('#create-clip-mode button[data-v="manual"]')?.click();
+        toast('Mode Potong Manual aktif — masukkan timestamp Mulai & Akhir di blok 4.');
+      }
+    };
+  });
+
+  function syncSetupReadiness(st) {
+    if (!st) return;
+    const keysObj = (settingsCache && settingsCache.keys) || {};
+    const anyKey = Object.values(keysObj).some(Boolean);
+    const offlineOk = Boolean(st.models && st.models.offline_llm && st.models.offline_llm.state === 'ready');
+    const aiOk = anyKey || offlineOk;
+    const trOk = Boolean(st.yt_vtt_fast) || Object.values(st.whisper || {}).some((w) => w && w.installed) || Boolean(keysObj.groq);
+    const vidOk = Boolean(st.models && st.models.yunet_face && st.models.yunet_face.state === 'ready');
+    const setChip = (id, ok, txtOk, txtWarn) => {
+      const n = $(id);
+      if (!n) return;
+      n.className = `rd-chip ${ok ? 'ok' : 'warn'}`;
+      n.textContent = ok ? `✅ ${txtOk}` : `⚠️ ${txtWarn}`;
+    };
+    setChip('rd-chk-ai', aiOk, '1. Mesin AI Siap', '1. Mesin AI: Isi 1 API Key / AI Offline');
+    setChip('rd-chk-tr', trOk, '2. Transkrip Siap', '2. Transkrip: Aktifkan VTT / Whisper');
+    setChip('rd-chk-vid', vidOk, '3. Video & Face Track Siap', '3. Cek Tes Mesin');
+  }
 
   // ---------- 9. Keyboard Arrow Nudging (A11y: 1% / Shift 5%) ----------
   function attachKeyboardNudge() {
@@ -482,6 +911,9 @@
     return JSON.stringify({
       subPos: ED.subPos || {},
       wordTimings: ED.wordTimings || {},
+      overrides: ED.overrides || {},
+      wordSpeakers: ED.wordSpeakers || {},
+      speakerSubMode: ED.speakerSubMode || 'off',
       gamingCrop: ED.gamingCrop || {},
       outroOn: Boolean(ED.outroOn),
       peak: ED.peak,
@@ -493,12 +925,17 @@
       const s = JSON.parse(raw);
       ED.subPos = s.subPos || {};
       ED.wordTimings = s.wordTimings || {};
+      if (s.overrides) ED.overrides = s.overrides;
+      if (s.wordSpeakers) ED.wordSpeakers = s.wordSpeakers;
+      if (s.speakerSubMode) ED.speakerSubMode = s.speakerSubMode;
       ED.gamingCrop = s.gamingCrop || {};
       ED.outroOn = Boolean(s.outroOn);
       if (s.peak != null) ED.peak = s.peak;
       syncSubPosSliders();
+      if ($('ed-speaker-mode')) $('ed-speaker-mode').value = ED.speakerSubMode || 'off';
       if ($('ed-outro-on')) $('ed-outro-on').checked = ED.outroOn;
       if ($('ed-peak-ts') && ED.peak != null) $('ed-peak-ts').value = fmtDur(ED.peak);
+      renderWords();
       markDirty();
       drawOverlay();
     } catch {}

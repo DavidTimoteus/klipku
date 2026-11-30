@@ -75,9 +75,11 @@ _CLIP_MIGRATIONS = (
     ("sub_pos", "ALTER TABLE clips ADD COLUMN sub_pos TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(sub_pos))"),
     ("outro_on", "ALTER TABLE clips ADD COLUMN outro_on INTEGER"),
     ("transcript_rev", "ALTER TABLE clips ADD COLUMN transcript_rev INTEGER NOT NULL DEFAULT 1"),
+    ("word_speakers", "ALTER TABLE clips ADD COLUMN word_speakers TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_speakers))"),
+    ("speaker_sub_mode", "ALTER TABLE clips ADD COLUMN speaker_sub_mode TEXT NOT NULL DEFAULT 'off'"),
 )
 
-SCHEMA_VERSION = "2026.11.v5_hardening_1"
+SCHEMA_VERSION = "2026.12.v5_master_2"
 
 
 def backup_db_before_migration(db_path: Path | None = None) -> Path | None:
@@ -263,6 +265,7 @@ DEFAULT_SETTINGS = {
     "whisper_gpu": True,
     "yt_vtt_fast": True,
     "local_only": False,
+    "speaker_sub_mode": "off",
 }
 
 

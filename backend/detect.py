@@ -11,6 +11,7 @@ import time
 import httpx
 
 import ai_router
+import moment_filter
 from config import PROVIDERS
 from proc import Cancelled
 
@@ -205,26 +206,30 @@ Balas HANYA JSON dengan bentuk:
 COMPILE_TARGETS = {"30": 35.0, "60": 65.0, "90": 90.0, "30-60": 55.0, "60-90": 85.0}
 
 
-def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key, job, emit, heatmap, prompt):
+def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key, job, emit, heatmap, prompt,
+                    exclude_ranges=None, max_overlap_ratio=0.05, max_overlap_s=2.0):
     target_dur = COMPILE_TARGETS.get(clip_duration, 55.0)
     max_snips = 20 if target_dur >= 75.0 else 14
-    per_win = max(5, math.ceil((max_snips + 2) / len(wins)) + 2)
+    per_win = max(5, math.ceil((max_snips + 2) / max(1, len(wins))) + 2)
     focus = prompt or "Momen paling heboh, lucu, dan paling sering diputar ulang di video ini"
-    cands = []
-    titles = []
-    failed = []
+    cands, titles, failed = [], [], []
     for wi, idxs in enumerate(wins):
+        if exclude_ranges and not moment_filter.window_has_free_span(idxs, units, exclude_ranges, 1.5):
+            continue
+
         def fmt_line(i):
             u = units[i]
             hv = _heat_max(heatmap, u["s"], u["e"]) if heatmap else 0.0
             tag = f" [MOST REPLAYED {round(hv * 100)}%]" if hv >= 0.65 else ""
             return f"[{i}] ({fmt_time(u['s'])}){tag} {u['text']}"
 
-        lines = "\n".join(fmt_line(i) for i in idxs)
+        lines, free_n = moment_filter.build_masked_transcript_lines(idxs, units, exclude_ranges, fmt_line)
+        if free_n == 0:
+            continue
         user = (
             f"PERMINTAAN PENGGUNA: {focus}\n"
             f"Pilih maksimal {per_win} potongan singkat terbaik (2-14 detik tiap potongan) dari bagian ini yang cocok dengan permintaan di atas.\n"
-            f"Nomor baris valid: {idxs[0]} sampai {idxs[-1]}.\n\nTRANSKRIP:\n{lines}"
+            f"Abaikan baris [TERKUNCI]. Nomor baris valid: {idxs[0]} sampai {idxs[-1]}.\n\nTRANSKRIP:\n{lines}"
         )
         emit("progress", stage="detect", pct=round(wi * 100 / len(wins), 1),
              detail=f"AI mencari potongan kompilasi bagian {wi + 1} dari {len(wins)}" if len(wins) > 1
@@ -249,14 +254,13 @@ def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key,
             if a < idxs[0] or a > idxs[-1]:
                 continue
             b = max(a, min(b, idxs[-1]))
-            # batasi tiap potongan maksimal ~15 detik supaya kompilasi terasa padat
             while b > a and units[b]["e"] - units[a]["s"] > 15.0:
                 b -= 1
             s = max(0.0, units[a]["s"] - 0.20)
             e = min(total_dur, units[b]["e"] + 0.35)
             if e - s < 1.2:
                 e = min(total_dur, s + 2.0)
-            if e - s < 0.8:
+            if e - s < 0.8 or (exclude_ranges and moment_filter.is_blocked(s, e, exclude_ranges, max_ratio=max_overlap_ratio, max_overlap_s=max_overlap_s)):
                 continue
             raw_score = sp.get("score")
             if raw_score is None:
@@ -272,13 +276,10 @@ def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key,
         if failed and len(failed) == len(wins):
             raise RuntimeError(f"Semua bagian transkrip gagal dibaca AI. Error terakhir: {failed[-1]} "
                                "Coba lagi, atau ganti model/provider di Pengaturan.")
-        raise RuntimeError("AI tidak menemukan potongan yang cocok dengan permintaanmu. Coba ubah deskripsi momennya.")
+        raise RuntimeError("AI tidak menemukan potongan baru yang cocok dengan permintaanmu. Coba ubah deskripsi momennya.")
 
-    # Pilih potongan terkuat tanpa tumpang tindih hingga mencapai target durasi
     cands.sort(key=lambda x: x["score"], reverse=True)
-    picked = []
-    acc_dur = 0.0
-    max_dur = target_dur * 1.15
+    picked, acc_dur, max_dur = [], 0.0, target_dur * 1.15
     for c in cands:
         if any(not (c["e"] <= o["s"] or c["s"] >= o["e"]) for o in picked):
             continue
@@ -290,11 +291,16 @@ def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key,
         if len(picked) >= max_snips or acc_dur >= target_dur:
             break
 
-    # Urutkan kronologis dan gabungkan potongan yang jaraknya < 1.2 detik agar transisi halus
     picked.sort(key=lambda x: x["s"])
     merged = []
     for p in picked:
-        if merged and p["s"] - merged[-1]["e"] < 1.2 and (p["e"] - merged[-1]["s"]) <= 18.0:
+        can_merge = (
+            merged
+            and p["s"] - merged[-1]["e"] < 1.2
+            and (p["e"] - merged[-1]["s"]) <= 18.0
+            and not moment_filter.bridge_crosses_excluded(merged[-1]["e"], p["s"], exclude_ranges)
+        )
+        if can_merge:
             merged[-1]["e"] = p["e"]
             merged[-1]["score"] = max(merged[-1]["score"], p["score"])
             merged[-1]["heat"] = max(merged[-1]["heat"], p["heat"])
@@ -325,8 +331,62 @@ def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key,
     }]
 
 
+def _build_sys_prompt(prompt: str, exclude_ranges) -> str:
+    sp = SYSTEM
+    if prompt:
+        sp += (
+            f"\n\nFOKUS UTAMA DARI PENGGUNA: {prompt}\n"
+            "Prioritaskan dan HANYA pilih momen yang relevan dengan fokus pengguna di atas. "
+            "Jika pengguna meminta bahasa tertentu di video campur bahasa, tetap kenali kata yang dieja fonetik."
+        )
+    if exclude_ranges:
+        sp += (
+            "\n\nATURAN KERAS ANTI-DUPLIKAT: Bagian bertanda [TERKUNCI: ...] sudah pernah diklip. "
+            "JANGAN PERNAH memilih atau melintasi bagian [TERKUNCI]. Pilih HANYA momen baru dari baris bernomor yang terlihat."
+        )
+    return sp
+
+
+def _score_candidate(c: dict, units, idxs, lo: float, hi: float, total_dur: float, heatmap, exclude_ranges) -> dict | None:
+    try:
+        a, b = int(c["start"]), int(c["end"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if a < idxs[0] or a > idxs[-1]:
+        return None
+    b = max(a, min(b, idxs[-1]))
+    clamped = moment_filter.clamp_unit_range(units, a, b, lo, hi, total_dur, exclude_ranges)
+    if clamped is None:
+        return None
+    a, b, start, end = clamped
+    sc = {k: max(0, min(100, int(c.get(k, 50) or 50))) for k in ("hook", "flow", "value")}
+    base_total = sc["hook"] * 0.4 + sc["flow"] * 0.3 + sc["value"] * 0.3
+    heat = _heat_max(heatmap, start, end) if heatmap else 0.0
+    total = min(100, round(base_total * 0.80 + heat * 100 * 0.20)) if heat >= 0.60 else round(base_total)
+    peak_s = _heatmap_peak_s(heatmap, start, end) if heatmap else None
+    if peak_s is None:
+        try:
+            pk_idx = int(c["peak"])
+            if a <= pk_idx <= b:
+                peak_s = round(max(start, min(max(start, end - 5.0), units[pk_idx]["s"])), 3)
+        except (KeyError, TypeError, ValueError):
+            pass
+    if peak_s is None:
+        peak_s = round(max(start, min(max(start, end - 5.0), start + (end - start) * 0.62)), 3)
+    return {
+        "start_s": round(start, 3), "end_s": round(end, 3),
+        "peak_s": peak_s, "heat_score": round(heat * 100),
+        "score_hook": sc["hook"], "score_flow": sc["flow"], "score_value": sc["value"],
+        "score_total": total,
+        "hook_title": (c.get("title") or units[a]["text"])[:80].strip(),
+        "reason": (c.get("reason") or "")[:300],
+        "segments": [],
+    }
+
+
 def detect(transcript, total_dur, clip_count, clip_duration, provider, model, key, job, emit,
-           heatmap=None, prompt=None, compile_mode=False):
+           heatmap=None, prompt=None, compile_mode=False, exclude_ranges=None,
+           max_overlap_ratio=0.05, max_overlap_s=2.0):
     if not ai_router.has_any_route(provider, key):
         raise RuntimeError(f"API key {PROVIDERS[provider]['label']} belum diisi dan tidak ada jalur fallback aktif. Buka Pengaturan.")
     units = build_units(transcript["words"])
@@ -336,27 +396,28 @@ def detect(transcript, total_dur, clip_count, clip_duration, provider, model, ke
     emit("log", text=f"AI {PROVIDERS[provider]['label']} ({model}): {len(wins)} bagian transkrip (maks {win_limit} kata/bagian)")
     prompt = (prompt or "").strip()[:300]
     if compile_mode:
-        return _detect_compile(units, wins, total_dur, clip_duration, provider, model, key, job, emit, heatmap, prompt)
+        return _detect_compile(units, wins, total_dur, clip_duration, provider, model, key, job, emit, heatmap, prompt,
+                               exclude_ranges=exclude_ranges, max_overlap_ratio=max_overlap_ratio, max_overlap_s=max_overlap_s)
 
     lo, hi = DURATIONS.get(clip_duration, DURATIONS["30-60"])
-    per_win = max(2, math.ceil(clip_count * 1.5 / len(wins)) + 1)
-    sys_prompt = SYSTEM
-    if prompt:
-        sys_prompt += (
-            f"\n\nFOKUS UTAMA DARI PENGGUNA: {prompt}\n"
-            "Prioritaskan dan HANYA pilih momen yang relevan dengan fokus pengguna di atas. "
-            "Jika pengguna meminta bahasa tertentu di video campur bahasa, tetap kenali kata yang dieja fonetik."
-        )
-    cands = []
-    failed = []
+    mult = 2.2 if exclude_ranges else 1.5
+    per_win = max(2, math.ceil(clip_count * mult / max(1, len(wins))) + 1)
+    sys_prompt = _build_sys_prompt(prompt, exclude_ranges)
+    cands, failed = [], []
     for wi, idxs in enumerate(wins):
+        if exclude_ranges and not moment_filter.window_has_free_span(idxs, units, exclude_ranges, lo * 0.65):
+            emit("log", text=f"Bagian {wi + 1}/{len(wins)} dilewati (semua momen sudah pernah diklip).")
+            continue
+
         def fmt_line(i):
             u = units[i]
             hv = _heat_max(heatmap, u["s"], u["e"]) if heatmap else 0.0
             tag = f" [MOST REPLAYED {round(hv * 100)}%]" if hv >= 0.65 else ""
             return f"[{i}] ({fmt_time(u['s'])}){tag} {u['text']}"
 
-        lines = "\n".join(fmt_line(i) for i in idxs)
+        lines, free_n = moment_filter.build_masked_transcript_lines(idxs, units, exclude_ranges, fmt_line)
+        if free_n == 0:
+            continue
         focus_line = f"FOKUS MOMEN YANG DIMINTA: {prompt}\n" if prompt else ""
         user = (
             f"{focus_line}Durasi tiap klip harus {lo}-{hi} detik. Pilih maksimal {per_win} klip terbaik dari bagian ini.\n"
@@ -369,59 +430,25 @@ def detect(transcript, total_dur, clip_count, clip_duration, provider, model, ke
                               task_type="detect", word_count=total_words, emit=emit)
         except (AuthError, Cancelled):
             raise
-        except Exception as e:  # noqa: BLE001  satu bagian gagal: lewati, lanjut bagian lain
+        except Exception as e:  # noqa: BLE001
             failed.append(str(e))
             emit("log", text=f"Bagian {wi + 1} dari {len(wins)} dilewati: {e}")
             continue
         for c in data.get("clips", []):
-            try:
-                a, b = int(c["start"]), int(c["end"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if a < idxs[0] or a > idxs[-1]:
-                continue
-            b = max(a, min(b, idxs[-1]))
-            a, b, start, end = fit_duration(units, a, b, lo, hi, total_dur)
-            if end - start < lo * 0.6:
-                continue
-            sc = {k: max(0, min(100, int(c.get(k, 50) or 50))) for k in ("hook", "flow", "value")}
-            base_total = sc["hook"] * 0.4 + sc["flow"] * 0.3 + sc["value"] * 0.3
-            heat = _heat_max(heatmap, start, end) if heatmap else 0.0
-            total = min(100, round(base_total * 0.80 + heat * 100 * 0.20)) if heat >= 0.60 else round(base_total)
+            item = _score_candidate(c, units, idxs, lo, hi, total_dur, heatmap, exclude_ranges)
+            if item is not None:
+                cands.append(item)
 
-            # Tentukan titik awal momen klimaks (5 dtk) untuk fitur Hook 5 detik di depan
-            peak_s = _heatmap_peak_s(heatmap, start, end) if heatmap else None
-            if peak_s is None:
-                try:
-                    pk_idx = int(c["peak"])
-                    if a <= pk_idx <= b:
-                        peak_s = round(max(start, min(max(start, end - 5.0), units[pk_idx]["s"])), 3)
-                except (KeyError, TypeError, ValueError):
-                    pass
-            if peak_s is None:
-                peak_s = round(max(start, min(max(start, end - 5.0), start + (end - start) * 0.62)), 3)
-
-            cands.append({
-                "start_s": round(start, 3), "end_s": round(end, 3),
-                "peak_s": peak_s, "heat_score": round(heat * 100),
-                "score_hook": sc["hook"], "score_flow": sc["flow"], "score_value": sc["value"],
-                "score_total": total,
-                "hook_title": (c.get("title") or units[a]["text"])[:80].strip(),
-                "reason": (c.get("reason") or "")[:300],
-                "segments": [],
-            })
     emit("progress", stage="detect", pct=100)
-    cands.sort(key=lambda c: c["score_total"], reverse=True)
-    chosen = []
-    for c in cands:
-        if all(c["end_s"] <= o["start_s"] or c["start_s"] >= o["end_s"] for o in chosen):
-            chosen.append(c)
-        if len(chosen) >= clip_count:
-            break
+    chosen = moment_filter.filter_fresh_candidates(
+        cands, exclude_ranges, clip_count, max_ratio=max_overlap_ratio, max_overlap_s=max_overlap_s
+    )
     if not chosen:
         if failed and len(failed) == len(wins):
             raise RuntimeError(f"Semua bagian transkrip gagal dibaca AI. Error terakhir: {failed[-1]} "
                                "Coba lagi, atau ganti model/provider di Pengaturan.")
+        if exclude_ranges:
+            raise RuntimeError("Tidak ada momen baru yang belum pernah diklip pada video ini. Coba ubah topik, perpendek durasi, atau matikan filter anti-duplikat.")
         raise RuntimeError("AI tidak menemukan momen yang cocok. Coba durasi klip lain, deskripsi lain, atau model lain.")
     if failed:
         emit("log", text=f"{len(failed)} dari {len(wins)} bagian transkrip dilewati karena error AI.")

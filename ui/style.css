@@ -1584,7 +1584,7 @@ td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top
 .manual-row input { font-size: 13px; padding: 7px 10px; }
 .file-btn { display: inline-flex; align-items: center; cursor: pointer; }
 .wm-mini-prev { height: 32px; max-width: 96px; object-fit: contain; border-radius: 6px; background: rgba(0,0,0,0.45); padding: 2px 5px; border: 1px solid var(--line); }
-.ov-wm { position: absolute; pointer-events: auto; z-index: 8; max-width: 55%; cursor: grab; user-select: none; }
+.ov-wm { position: absolute; pointer-events: auto; z-index: 8; max-width: none; cursor: grab; user-select: none; }
 .ov-wm img { display: block; width: 100%; height: auto; pointer-events: none; }
 .ov-wm span { font-weight: 800; color: #fff; text-shadow: 0 2px 6px rgba(0,0,0,0.85); white-space: nowrap; pointer-events: none; }
 .ov-pip {
@@ -1645,7 +1645,62 @@ td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top
 @media (max-width: 820px) {
   .thumb-studio { grid-template-columns: 1fr; }
   .thumb-variants { grid-template-columns: 1fr; }
+  .outro-grid { grid-template-columns: 1fr; }
+  .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+/* Master v5 UI/UX Overhaul (Sticky Preview, Quick-Start, Bulk Bar, Speaker Chips, Outro Preview, Setup Checklist) */
+.ed-left { position: sticky; top: 16px; align-self: start; }
+.stage-guide {
+  margin-top: 8px; padding: 7px 10px; border-radius: 9px; font-size: 11.5px; line-height: 1.45;
+  background: var(--glass-input); border: 1px solid var(--line); color: var(--muted);
+}
+.qs-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 14px; margin-bottom: 14px; border-radius: 12px;
+  background: linear-gradient(135deg, rgba(245, 179, 1, 0.14), rgba(69, 224, 255, 0.08));
+  border: 1px solid rgba(245, 179, 1, 0.35);
+}
+.qs-steps { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--text); }
+.qs-steps b { color: var(--accent); margin-right: 2px; }
+.preset-pill {
+  padding: 6px 12px; border-radius: 99px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  background: var(--glass-input); border: 1px solid var(--line-2); color: var(--text-strong);
+  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.preset-pill:hover { border-color: var(--accent); transform: translateY(-1px); }
+.preset-pill.on { background: rgba(245, 179, 1, 0.20); border-color: var(--accent); color: var(--accent); }
+.grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.bulk-bar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  margin: 8px 0; padding: 8px 10px; border-radius: 10px;
+  background: var(--glass-input); border: 1px solid var(--line);
+}
+.bulk-bar button.on { background: rgba(245, 179, 1, 0.22); border-color: var(--accent); color: var(--accent); }
+.words input.bulk-sel {
+  background: rgba(245, 179, 1, 0.24) !important;
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px rgba(245, 179, 1, 0.38);
+}
+.words input.sp-game { border-top: 2.5px solid #45E0FF; }
+.words input.sp-streamer { border-top: 2.5px solid #FFE100; }
+.outro-grid { display: grid; grid-template-columns: 165px 1fr; gap: 14px; align-items: start; }
+.outro-preview-box {
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  min-height: 245px; padding: 8px; border-radius: 11px;
+  background: #070B12; border: 1px dashed var(--line-2); overflow: hidden;
+}
+.outro-preview-box video, .outro-preview-box img {
+  width: 100%; max-height: 265px; border-radius: 8px; object-fit: contain; background: #000;
+}
+.readiness-bar {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;
+}
+.rd-chip {
+  padding: 6px 12px; border-radius: 99px; font-size: 12px; font-weight: 600;
+  background: var(--glass-input); border: 1px solid var(--line); color: var(--text);
+}
+.rd-chip.ok { border-color: rgba(34, 197, 94, 0.55); color: #22c55e; background: rgba(34, 197, 94, 0.10); }
+.rd-chip.warn { border-color: rgba(245, 179, 1, 0.55); color: var(--accent); background: rgba(245, 179, 1, 0.10); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -23,9 +23,10 @@ OUTRO_TRANSITIONS = {
     "wipeleft": {"id": "wipeleft", "name": "Clean Wipe"},
 }
 
-VIDEO_EXTS = (".mp4", ".mov", ".webm")
+VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".webm")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 ALL_EXTS = VIDEO_EXTS + IMAGE_EXTS
+PREVIEW_PROXY = "outro_preview.mp4"
 
 
 def outro_media_path() -> Path | None:
@@ -39,6 +40,7 @@ def outro_media_path() -> Path | None:
 def clear_outro_media():
     for ext in ALL_EXTS:
         (DATA / f"outro{ext}").unlink(missing_ok=True)
+    (DATA / PREVIEW_PROXY).unlink(missing_ok=True)
 
 
 def _validate_outro_image(path: Path) -> dict:
@@ -85,10 +87,30 @@ def validate_outro_file(path: Path) -> dict:
     raise ValueError(f"Format outro tidak didukung ({ext}).")
 
 
+def _build_preview_proxy_if_needed(dst: Path):
+    """Buat proxy H.264 ringan untuk .mov/.m4v agar pasti tampil di <video> Chromium Electron."""
+    import subprocess
+    from config import NO_WINDOW
+    proxy = DATA / PREVIEW_PROXY
+    proxy.unlink(missing_ok=True)
+    if dst.suffix.lower() not in (".mov", ".m4v"):
+        return
+    try:
+        subprocess.run(
+            [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y", "-i", str(dst),
+             "-vf", "scale='min(720,iw)':-2:flags=fast_bilinear,format=yuv420p",
+             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
+             "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(proxy)],
+            capture_output=True, timeout=30, creationflags=NO_WINDOW,
+        )
+    except Exception:  # noqa: BLE001
+        proxy.unlink(missing_ok=True)
+
+
 def save_outro_media(filename: str, raw_bytes: bytes) -> dict:
     ext = Path(filename or "outro.mp4").suffix.lower()
     if ext not in ALL_EXTS:
-        raise ValueError(f"Format outro tidak didukung ({ext}). Gunakan MP4, MOV, WEBM, PNG, JPG, atau WEBP.")
+        raise ValueError(f"Format outro tidak didukung ({ext}). Gunakan MP4, MOV, M4V, WEBM, PNG, JPG, atau WEBP.")
     if not raw_bytes or len(raw_bytes) > 60 * 1024 * 1024:
         raise ValueError("File outro kosong atau melebihi batas 60 MB.")
     DATA.mkdir(parents=True, exist_ok=True)
@@ -99,10 +121,37 @@ def save_outro_media(filename: str, raw_bytes: bytes) -> dict:
         clear_outro_media()
         dst = DATA / f"outro{ext}"
         tmp.replace(dst)
+        _build_preview_proxy_if_needed(dst)
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
     return {**outro_status(), "probe": meta}
+
+
+def outro_preview_file() -> tuple[Path | None, str]:
+    """Kembalikan (path_file_preview, mime_type) untuk preview live di UI."""
+    p = outro_media_path()
+    if p is None:
+        return None, ""
+    ext = p.suffix.lower()
+    if ext in VIDEO_EXTS:
+        proxy = DATA / PREVIEW_PROXY
+        if proxy.is_file() and proxy.stat().st_size > 1024:
+            return proxy, "video/mp4"
+        mime = "video/webm" if ext == ".webm" else "video/mp4"
+        return p, mime
+    mime = {".png": "image/png", ".webp": "image/webp"}.get(ext, "image/jpeg")
+    return p, mime
+
+
+def render_auto_outro_preview_bytes(cfg: dict, watermark_img: Path | None) -> bytes:
+    """Render kartu Auto-Outro 540x960 langsung ke bytes PNG untuk preview cepat di UI."""
+    import io
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(prefix="klipku-outro-prev-") as td:
+        out_png = render_auto_outro_card(540, 960, cfg, watermark_img, Path(td) / "card.png")
+        buf = io.BytesIO(out_png.read_bytes())
+        return buf.getvalue()
 
 
 def outro_status() -> dict:
