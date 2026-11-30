@@ -1,0 +1,43 @@
+{
+  "id": "mono-putih",
+  "name": "Mono Putih Bersih",
+  "font": {
+    "family": "Poppins ExtraBold",
+    "file": "Poppins-ExtraBold.ttf",
+    "weight": 800,
+    "style": "normal",
+    "sizeNormal": 70,
+    "sizeHero": 80,
+    "lineHeight": 1.15,
+    "letterSpacing": 0
+  },
+  "layout": { "top": 1240, "paddingX": 40, "align": "center", "wordGap": 24 },
+  "stroke": { "color": "#000000", "widthNormal": 5, "widthHero": 6 },
+  "gloss": {
+    "active": {
+      "stops": ["#FFFFFF", "#FFFFFF", "#E6ECF5"],
+      "bloom": { "color": "#FFFFFF", "blur": 16, "opacity": 0.45 }
+    },
+    "hero": {
+      "stops": ["#FFF8BE", "#FFE100", "#FF8E00"],
+      "bloom": { "color": "#FFE100", "blur": 20, "opacity": 0.60 },
+      "uppercase": true
+    },
+    "settled": {
+      "stops": ["#D8DEE9", "#C5CEDB", "#AEB8C7"],
+      "shadow": { "color": "#000000", "blur": 8, "dy": 3, "opacity": 0.75 }
+    },
+    "accent": {
+      "stops": ["#D9FBFF", "#45E0FF", "#0077FF"],
+      "bloom": { "color": "#45E0FF", "blur": 16, "opacity": 0.50 }
+    },
+    "danger": {
+      "stops": ["#FFD6D6", "#FF3B30", "#9E0000"],
+      "bloom": { "color": "#FF3B30", "blur": 18, "opacity": 0.55 },
+      "uppercase": true
+    }
+  },
+  "counter": { "suffix": "{n}x", "kind": "active", "separator": " " },
+  "motion": { "popScale": 1.05, "popRisePx": 8, "popRotateDeg": 2.0, "decayFrames": 5.4, "alternateRotation": false },
+  "timing": { "lingerFrames": 60, "dissolveSwitchOffset": 15, "maxWordsPerChunk": 4 }
+}

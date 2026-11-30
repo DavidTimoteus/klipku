@@ -1,0 +1,75 @@
+{
+  "id": "kacaunk",
+  "name": "Kacaunk (Default v2)",
+  "font": {
+    "family": "Kanit",
+    "file": "Kanit-BlackItalic.ttf",
+    "weight": 900,
+    "style": "italic",
+    "sizeNormal": 72,
+    "sizeHero": 80,
+    "lineHeight": 1.15,
+    "letterSpacing": 0
+  },
+  "layout": {
+    "top": 1240,
+    "paddingX": 40,
+    "align": "center",
+    "wordGap": 26
+  },
+  "stroke": {
+    "color": "#000000",
+    "widthNormal": 6,
+    "widthHero": 7
+  },
+  "gloss": {
+    "active": {
+      "stops": ["#FFF8BE", "#FFE100", "#FF8E00"],
+      "bloom": { "color": "#FFE100", "blur": 18, "opacity": 0.55 }
+    },
+    "hero": {
+      "stops": ["#FFFFFF", "#FFE500", "#FF6200"],
+      "bloom": { "color": "#FFC400", "blur": 22, "opacity": 0.65 },
+      "uppercase": true
+    },
+    "settled": {
+      "stops": ["#FFFFFF", "#F2F6FC", "#DAE2F0"],
+      "shadow": { "color": "#000000", "blur": 8, "dy": 3, "opacity": 0.75 }
+    },
+    "accent": {
+      "stops": ["#D9FBFF", "#45E0FF", "#0077FF"],
+      "bloom": { "color": "#45E0FF", "blur": 18, "opacity": 0.55 }
+    },
+    "danger": {
+      "stops": ["#FFD6D6", "#FF3B30", "#9E0000"],
+      "bloom": { "color": "#FF3B30", "blur": 20, "opacity": 0.60 },
+      "uppercase": true
+    }
+  },
+  "counter": { "suffix": "{n}x", "kind": "active", "separator": " " },
+  "motion": {
+    "popScale": 1.07,
+    "popRisePx": 10,
+    "popRotateDeg": 3.8,
+    "decayFrames": 5.4,
+    "alternateRotation": true
+  },
+  "timing": {
+    "lingerFrames": 60,
+    "dissolveSwitchOffset": 15,
+    "maxWordsPerChunk": 4
+  },
+  "editorial": {
+    "censorMap": {
+      "anjir": "*nj*r",
+      "anjing": "*nj*ng",
+      "bangsat": "b*ngs*t",
+      "kontol": "k*nt*l",
+      "memek": "m*m*k",
+      "fuck": "f*ck",
+      "shit": "sh*t"
+    },
+    "censorExempt": ["anjay"],
+    "plainWords": ["guys"]
+  }
+}

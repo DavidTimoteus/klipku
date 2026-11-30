@@ -7,6 +7,7 @@ preview Editor, mode kompilasi, dan tombol "Kembalikan semua" tetap bekerja utuh
 """
 import re
 
+import ai_router
 from config import PROVIDERS
 from detect import AuthError, chat, parse_json
 from proc import Cancelled
@@ -145,8 +146,8 @@ def translate_clip_words(
     """
     if target_lang not in TARGET_LANGUAGES:
         raise RuntimeError(f"Bahasa terjemahan tidak dikenal: {target_lang}")
-    if not key:
-        raise RuntimeError(f"API key {PROVIDERS[provider]['label']} belum diisi. Buka Pengaturan.")
+    if not ai_router.has_any_route(provider, key):
+        raise RuntimeError(f"API key {PROVIDERS[provider]['label']} belum diisi dan tidak ada jalur fallback aktif. Buka Pengaturan.")
     picked = _extract_clip_words(words, segments)
     if not picked:
         return {"overrides": {}, "hook_title": hook_title, "translated_chunks": 0}
@@ -185,7 +186,7 @@ def translate_clip_words(
             f"DAFTAR FRASA ({len(batch)} item):\n" + "\n".join(lines)
         )
         try:
-            raw = chat(provider, model, key, system, user, job)
+            raw = chat(provider, model, key, system, user, job, task_type="translate", word_count=len(picked))
             data = parse_json(raw)
         except (AuthError, Cancelled):
             raise

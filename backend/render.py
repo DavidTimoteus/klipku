@@ -321,52 +321,152 @@ def clip_segments(clip: dict, source_dur: float | None = None) -> list[tuple[flo
     return [(round(h_start, 3), round(h_end, 3)), (round(m_start, 3), round(m_end, 3))]
 
 
-def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=False):
+_GPU_ENCODER_CACHE: list[str] | None = None
+
+
+def detect_gpu_encoder() -> list[str] | None:
+    """Deteksi encoder H.264 hardware yang benar-benar bekerja di perangkat (NVENC -> QSV -> AMF)."""
+    global _GPU_ENCODER_CACHE
+    if _GPU_ENCODER_CACHE is not None:
+        return _GPU_ENCODER_CACHE or None
+    import subprocess
+    from config import NO_WINDOW
+    candidates = [
+        (["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"], "h264_nvenc"),
+        (["-c:v", "h264_qsv", "-preset", "fast", "-global_quality", "21"], "h264_qsv"),
+        (["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20"], "h264_amf"),
+    ]
+    for args, name in candidates:
+        try:
+            r = subprocess.run(
+                [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=256x256:d=0.1",
+                 "-frames:v", "1", *args, "-f", "null", "-"],
+                capture_output=True, timeout=8, creationflags=NO_WINDOW,
+            )
+            if r.returncode == 0:
+                _GPU_ENCODER_CACHE = args
+                return args
+        except Exception:  # noqa: BLE001
+            continue
+    _GPU_ENCODER_CACHE = []
+    return None
+
+
+def _render_settings() -> dict:
+    try:
+        import db
+        return db.get_settings()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _watermark_overlay(graph: str, wm_idx: int, W: int, H: int, wm: dict) -> tuple[str, str, list, int]:
+    if wm.get("mode") != "image" or not wm.get("image") or not Path(wm["image"]).exists():
+        return graph, "base", [], wm_idx
+    ww = even(W * float(wm.get("size", 0.18)))
+    op = max(0.05, min(1.0, float(wm.get("opacity", 0.85))))
+    m = round(W * 0.03)
+    pos = wm.get("position", "tr")
+    ox = f"{m}" if pos in ("tl", "bl") else f"W-w-{m}"
+    oy = f"{m}" if pos in ("tl", "tr") else f"H-h-{m}"
+    graph += (f";[{wm_idx}:v]scale={ww}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa={op:.2f}[wm];"
+              f"[base][wm]overlay={ox}:{oy}:format=auto[basew]")
+    return graph, "basew", ["-loop", "1", "-i", str(wm["image"])], wm_idx + 1
+
+
+def _ass_overlay(graph: str, base_label: str, out_lbl: str, clip: dict, words, W: int, H: int,
+                 work: Path, style, wm: dict, cap_pos, segs, overrides: dict, word_styles: dict,
+                 sub_engine: str, sub_theme: str, subs_in_ass: bool, censor_on: bool, preview: bool) -> str:
+    ass = work / ("captions.ass" if preview else f"clip_{clip['id']}.ass")
+    ass.write_text(
+        build_ass(words, float(clip["start_s"]), float(clip["end_s"]), W, H, style=style, overrides=overrides,
+                  positions=cap_pos, subtitles=subs_in_ass, title=(clip.get("hook_title") if clip.get("title_overlay") else None),
+                  title_y=(0.06 if clip["format"] == "gaming916" else 0.10),
+                  watermark_text=(wm.get("text", "").strip() if wm.get("mode") == "text" else ""),
+                  watermark_pos=wm.get("position", "tr"), watermark_opacity=float(wm.get("opacity", 0.85)),
+                  segments=segs, word_styles=word_styles, theme_id=(sub_theme if sub_engine == "ass_v2" else None),
+                  censor_enabled=censor_on),
+        encoding="utf-8",
+    )
+    fontsdir = f":fontsdir={rel_filter_path(FONTS, work)}" if FONTS.exists() else ""
+    return graph + f";[{base_label}]ass={ass.name}{fontsdir}[{out_lbl}]"
+
+
+def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: int, H: int, work: Path,
+                   sub_theme: str, overrides: dict, word_styles: dict, cap_pos, style, censor_on: bool,
+                   preview: bool, preview_t):
+    import subtitle_v2
+    ov_path, beep_windows = subtitle_v2.build_gloss_overlay_concat(
+        words, segs, W, H, work, sub_theme, overrides=overrides, word_styles=word_styles,
+        positions=cap_pos, style_pos_y=float((style or {}).get("position_y", 0.70)),
+        censor_enabled=censor_on, preview_t=(preview_t if preview else None),
+    )
+    extra = ["-i", str(ov_path)] if preview else ["-f", "concat", "-safe", "0", "-i", str(ov_path)]
+    graph += f";[{base_label}][{next_idx}:v]overlay=0:0:format=auto{'' if preview else ':eof_action=pass'}[v]"
+    return graph, extra, beep_windows
+
+
+def _overlay_config(clip: dict, wm: dict, st_global: dict) -> dict:
     import json
-
-    fmt = clip["format"]
-    start, end = float(clip["start_s"]), float(clip["end_s"])
-    wm = watermark or {}
-    extra_inputs = []
-    if wm.get("mode") == "image" and wm.get("image") and Path(wm["image"]).exists():
-        ww = even(W * float(wm.get("size", 0.18)))
-        op = max(0.05, min(1.0, float(wm.get("opacity", 0.85))))
-        # tinggi logo belum diketahui sebelum scale: pakai overlay dengan ekspresi ukuran (w/h = ukuran logo)
-        m = round(W * 0.03)
-        pos = wm.get("position", "tr")
-        ox = f"{m}" if pos in ("tl", "bl") else f"W-w-{m}"
-        oy = f"{m}" if pos in ("tl", "tr") else f"H-h-{m}"
-        graph += (f";[{wm_idx}:v]scale={ww}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa={op:.2f}[wm];"
-                  f"[base][wm]overlay={ox}:{oy}:format=auto[basew]")
-        base_label = "basew"
-        extra_inputs = ["-loop", "1", "-i", str(wm["image"])]
-    else:
-        base_label = "base"
-    wm_text = wm.get("text", "").strip() if wm.get("mode") == "text" else ""
-
     subs = bool(clip.get("subtitle_on", 1))
-    title = clip.get("hook_title") if clip.get("title_overlay") else None
-    if subs or title or wm_text:
-        # judul: Gaming di atas panel facecam, format lain 10% dari atas
-        title_y = 0.06 if fmt == "gaming916" else 0.10
-        ass = work / ("captions.ass" if preview else f"clip_{clip['id']}.ass")
-        ass.write_text(
-            build_ass(words, start, end, W, H, style=style,
-                      overrides=json.loads(clip.get("caption_overrides") or "{}"), positions=cap_pos,
-                      subtitles=subs, title=title, title_y=title_y,
-                      watermark_text=wm_text, watermark_pos=wm.get("position", "tr"),
-                      watermark_opacity=float(wm.get("opacity", 0.85)),
-                      segments=segs),
-            encoding="utf-8",
-        )
-        # ffmpeg dijalankan dengan cwd=work, jadi ASS & fontsdir dirujuk relatif:
-        # tidak ada titik dua / apostrof / spasi dari path user di dalam filtergraph.
-        fontsdir = f":fontsdir={rel_filter_path(FONTS, work)}" if FONTS.exists() else ""
-        graph += f";[{base_label}]ass={ass.name}{fontsdir}[v]"
-    else:
+    sub_engine = clip.get("subtitle_engine") or st_global.get("subtitle_engine") or "gloss_v2"
+    use_gloss = subs and sub_engine == "gloss_v2"
+    has_title = bool(clip.get("title_overlay") and clip.get("hook_title"))
+    has_wm_txt = bool(wm.get("mode") == "text" and wm.get("text", "").strip())
+    return {
+        "subs": subs,
+        "sub_engine": sub_engine,
+        "sub_theme": clip.get("subtitle_theme") or st_global.get("subtitle_theme") or "kacaunk",
+        "censor_on": bool(st_global.get("censor_beep", True)),
+        "use_gloss": use_gloss,
+        "need_ass": (subs and not use_gloss) or has_title or has_wm_txt,
+        "word_styles": json.loads(clip.get("word_styles") or "{}"),
+        "overrides": json.loads(clip.get("caption_overrides") or "{}"),
+    }
+
+
+def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=False, preview_t=None):
+    import subtitle_v2
+
+    wm = watermark or {}
+    cfg = _overlay_config(clip, wm, _render_settings())
+    graph, base_label, extra_inputs, next_idx = _watermark_overlay(graph, wm_idx, W, H, wm)
+    beep_windows: list[tuple[float, float]] = []
+
+    if cfg["need_ass"]:
+        out_lbl = "baseass" if cfg["use_gloss"] else "v"
+        subs_ass = cfg["subs"] and not cfg["use_gloss"]
+        graph = _ass_overlay(graph, base_label, out_lbl, clip, words, W, H, work, style, wm, cap_pos, segs,
+                             cfg["overrides"], cfg["word_styles"], cfg["sub_engine"], cfg["sub_theme"],
+                             subs_ass, cfg["censor_on"], preview)
+        base_label = out_lbl
+        if subs_ass and cfg["censor_on"]:
+            _, beep_windows, _ = subtitle_v2.collect_words(words, segs, cfg["overrides"], 3, subtitle_v2.load_theme(cfg["sub_theme"]), True)
+
+    if cfg["use_gloss"]:
+        graph, gloss_in, beep_windows = _gloss_overlay(graph, base_label, next_idx, words, segs, W, H, work,
+                                                       cfg["sub_theme"], cfg["overrides"], cfg["word_styles"],
+                                                       cap_pos, style, cfg["censor_on"], preview, preview_t)
+        extra_inputs.extend(gloss_in)
+    elif not cfg["need_ass"]:
         graph += f";[{base_label}]null[v]"
 
-    return graph, extra_inputs
+    return graph, extra_inputs, beep_windows
+
+
+def _apply_audio_post(graph: str, audio_map: str, beep_windows: list[tuple[float, float]], dur: float, st_global: dict) -> tuple[str, str]:
+    import subtitle_v2
+    cur_in = f"[{audio_map}]" if not audio_map.startswith("[") else audio_map
+    changed = False
+    if st_global.get("censor_beep", True) and beep_windows:
+        bf, cur_in = subtitle_v2.build_beep_audio_filter(cur_in, beep_windows, dur)
+        graph += bf
+        changed = True
+    if st_global.get("audio_loudnorm", True):
+        graph += f";{cur_in}loudnorm=I=-14:TP=-1.5:LRA=11[anorm]"
+        cur_in = "[anorm]"
+        changed = True
+    return graph, (cur_in if changed else audio_map)
 
 
 def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work: Path, job, style=None,
@@ -374,6 +474,7 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
     """watermark: {"mode": "off|text|image", "text", "image" (path), "position", "opacity", "size"}"""
     import json
 
+    st_global = _render_settings()
     fmt = clip["format"]
     W, H = out_size(fmt, clip["resolution"])
     gc = json.loads(clip.get("gaming_crop") or "{}")
@@ -381,14 +482,11 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
     multi = len(segs) >= 2
     framing = json.loads(clip.get("format_options") or "{}").get(fmt)
     graph, cap_pos = video_graph(fmt, src_w, src_h, W, H, clip.get("gaming_split", 0.40), analysis, gc, framing)
-    # FFmpeg autorotates each input. Materialize square pixels before any pixel-based crop.
     graph = graph.replace("[0:v]", f"[0:v]scale={src_w}:{src_h},setsar=1,", 1)
     dur = sum(max(0.0, e - s) for s, e in segs)
 
     if multi:
-        input_args = []
-        pre = []
-        concat_in = []
+        input_args, pre, concat_in = [], [], []
         n = len(segs)
         for k, (ss, se) in enumerate(segs):
             d = max(0.2, se - ss)
@@ -412,24 +510,35 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
         audio_map = "0:a:0"
         wm_idx = 1
 
-    graph, extra_inputs = overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs)
+    graph, extra_inputs, beep_windows = overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs)
+    graph, audio_map = _apply_audio_post(graph, audio_map, beep_windows, dur, st_global)
 
     tmp = out_path.with_name(out_path.stem + ".part.mp4")
     try:
-        _encode(job, input_args, dur, graph, audio_map, tmp, work, extra_inputs, on_progress)
+        _encode(job, input_args, dur, graph, audio_map, tmp, work, extra_inputs, on_progress, use_gpu=bool(st_global.get("gpu_encode", True)))
     except BaseException:
-        tmp.unlink(missing_ok=True)  # batal / gagal: jangan tinggalkan file setengah jadi
+        tmp.unlink(missing_ok=True)
         raise
     os.replace(tmp, out_path)
 
     thumb = work / f"thumb_{clip['id']}.jpg"
     job.run([FFMPEG, "-hide_banner", "-y", "-ss", f"{min(1.5, dur / 2):.2f}", "-i", out_path,
              "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "4", thumb])
+    try:
+        import thumbnail
+        ratio = "169" if fmt == "landscape" else "916"
+        thumbnail.generate_thumbnail(
+            src, clip, out_path.with_name(out_path.stem + "_thumbnail.png"),
+            ratio=ratio, theme_id=clip.get("subtitle_theme") or st_global.get("subtitle_theme") or "kacaunk",
+            title=clip.get("hook_title"),
+        )
+    except Exception:  # noqa: BLE001
+        pass
     return thumb
 
 
 def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, analysis, watermark, source_dur):
-    """Render satu frame pada timestamp output dengan ASS dan watermark ekspor."""
+    """Render satu frame pada timestamp output dengan subtitle v2/ASS dan watermark ekspor."""
     import json
 
     W, H = out_size(clip["format"], clip["resolution"])
@@ -453,7 +562,7 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
         graph = segments_graph([shot], W, H)
     source = f"scale={src_w}:{src_h},setsar=1,setpts=PTS-STARTPTS+{timestamp:.6f}/TB"
     graph = graph.replace("[0:v]", f"[0:v]{source},", 1)
-    graph, extra = overlay_graph(graph, 1, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=True)
+    graph, extra, _ = overlay_graph(graph, 1, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=True, preview_t=timestamp)
     out = work / "preview.jpg"
     job.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-ss", f"{source_time:.6f}", "-i", src, *extra,
              "-filter_complex", graph, "-map", "[v]", "-frames:v", "1", "-q:v", "2", out],
@@ -461,10 +570,26 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
     return out.read_bytes()
 
 
-def _encode(job, input_args, dur, graph, audio_map, tmp, work, extra_inputs=(), on_progress=None):
-    job.run([
+def _encode(job, input_args, dur, graph, audio_map, tmp, work, extra_inputs=(), on_progress=None, use_gpu=True):
+    vcodec = detect_gpu_encoder() if use_gpu else None
+    cpu_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19"]
+    chosen = vcodec or cpu_args
+    cmd = [
         FFMPEG, "-hide_banner", "-nostats", "-progress", "pipe:1", "-y", *input_args, *extra_inputs,
         "-filter_complex", graph, "-map", "[v]", "-map", audio_map, "-shortest",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
+        *chosen, "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", tmp,
-    ], cwd=work, on_progress=on_progress, total_s=dur)
+    ]
+    try:
+        job.run(cmd, cwd=work, on_progress=on_progress, total_s=dur)
+    except Exception:
+        if vcodec is None:
+            raise
+        # Fallback mulus ke CPU libx264 jika GPU encoder gagal pada resolusi/driver tertentu
+        fallback_cmd = [
+            FFMPEG, "-hide_banner", "-nostats", "-progress", "pipe:1", "-y", *input_args, *extra_inputs,
+            "-filter_complex", graph, "-map", "[v]", "-map", audio_map, "-shortest",
+            *cpu_args, "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", tmp,
+        ]
+        job.run(fallback_cmd, cwd=work, on_progress=on_progress, total_s=dur)

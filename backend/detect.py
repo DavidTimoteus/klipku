@@ -10,6 +10,7 @@ import time
 
 import httpx
 
+import ai_router
 from config import PROVIDERS
 from proc import Cancelled
 
@@ -107,7 +108,8 @@ def windows(units, limit=WINDOW_WORDS):
 
 
 def parse_json(text):
-    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
     i, j = text.find("{"), text.rfind("}")
     if i < 0 or j < 0:
         raise ValueError("tidak ada JSON")
@@ -125,47 +127,11 @@ def _err_message(r):
         return r.text[:200]
 
 
-def chat(provider, model, key, system, user, job, json_mode=True):
-    p = PROVIDERS[provider]
-    body = {
-        "model": model,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        "temperature": 0.4,
-    }
-    if json_mode:
-        body["response_format"] = {"type": "json_object"}
-    if provider == "groq" and model.startswith("openai/gpt-oss"):
-        # model reasoning: jatah token habis untuk berpikir -> jawaban kosong. Pendekkan.
-        body["reasoning_effort"] = "low"
-    headers = {"Authorization": f"Bearer {key}"}
-    if provider == "openrouter":
-        headers["X-Title"] = "Klipku"
-    empty_retry = True
-    for attempt in range(5):
-        job.check()
-        r = httpx.post(p["base"] + "/chat/completions", json=body, headers=headers,
-                       timeout=httpx.Timeout(180, connect=20))
-        if r.status_code == 429 and attempt < 4:
-            wait = float(r.headers.get("retry-after", "15") or 15)
-            time.sleep(min(max(wait, 2), 65))
-            continue
-        if r.status_code in (401, 403):
-            raise AuthError(f"API key {p['label']} ditolak. Cek di Pengaturan.")
-        if r.status_code == 400 and json_mode and any(
-                k in r.text for k in ("json_validate_failed", "response_format", "failed_generation")):
-            # mode JSON ditolak / jawaban kosong: ulangi tanpa mode JSON, JSON dibaca manual
-            return chat(provider, model, key, system, user, job, json_mode=False)
-        if r.status_code >= 500 and attempt < 2:
-            time.sleep(3)
-            continue
-        if r.status_code >= 400:
-            raise RuntimeError(f"{p['label']} menolak permintaan (HTTP {r.status_code}): {_err_message(r)}")
-        content = (r.json()["choices"][0]["message"].get("content") or "").strip()
-        if not content and empty_retry:
-            empty_retry = False
-            continue
-        return content
-    raise RuntimeError(f"{p['label']} kena limit terus (HTTP 429). Coba model lain atau tunggu sebentar.")
+def chat(provider, model, key, system, user, job, json_mode=True, *, task_type="detect", word_count=0, emit=None):
+    return ai_router.chat_routed(
+        provider, model, key, system, user, job,
+        task_type=task_type, word_count=word_count, json_mode=json_mode, emit=emit,
+    )
 
 
 def fit_duration(units, a, b, lo, hi, total_dur):
@@ -223,7 +189,8 @@ def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key,
              detail=f"AI mencari potongan kompilasi bagian {wi + 1} dari {len(wins)}" if len(wins) > 1
              else "AI mencari potongan kompilasi")
         try:
-            raw = chat(provider, model, key, COMPILE_SYSTEM, user, job)
+            raw = chat(provider, model, key, COMPILE_SYSTEM, user, job,
+                       task_type="compile", word_count=sum(len(units[i]["text"].split()) for i in idxs), emit=emit)
             data = parse_json(raw)
         except (AuthError, Cancelled):
             raise
@@ -320,10 +287,11 @@ def _detect_compile(units, wins, total_dur, clip_duration, provider, model, key,
 
 def detect(transcript, total_dur, clip_count, clip_duration, provider, model, key, job, emit,
            heatmap=None, prompt=None, compile_mode=False):
-    if not key:
-        raise RuntimeError(f"API key {PROVIDERS[provider]['label']} belum diisi. Buka Pengaturan.")
+    if not ai_router.has_any_route(provider, key):
+        raise RuntimeError(f"API key {PROVIDERS[provider]['label']} belum diisi dan tidak ada jalur fallback aktif. Buka Pengaturan.")
     units = build_units(transcript["words"])
-    win_limit = PROVIDER_WINDOW_WORDS.get(provider, WINDOW_WORDS)
+    total_words = len(transcript.get("words") or [])
+    win_limit = ai_router.window_words_for(provider)
     wins = windows(units, limit=win_limit)
     emit("log", text=f"AI {PROVIDERS[provider]['label']} ({model}): {len(wins)} bagian transkrip (maks {win_limit} kata/bagian)")
     prompt = (prompt or "").strip()[:300]
@@ -357,7 +325,8 @@ def detect(transcript, total_dur, clip_count, clip_duration, provider, model, ke
         emit("progress", stage="detect", pct=round(wi * 100 / len(wins), 1),
              detail=f"AI membaca transkrip bagian {wi + 1} dari {len(wins)}" if len(wins) > 1 else None)
         try:
-            raw = chat(provider, model, key, sys_prompt, user, job)
+            raw = chat(provider, model, key, sys_prompt, user, job,
+                       task_type="detect", word_count=total_words, emit=emit)
             data = parse_json(raw)
         except (AuthError, Cancelled):
             raise
@@ -427,13 +396,13 @@ Balas HANYA JSON: {"titles": ["...", "...", "..."]}"""
 
 
 def regenerate_titles(text, current, provider, model, key, job, hint=None):
-    if not key:
-        raise RuntimeError(f"API key {PROVIDERS[provider]['label']} belum diisi. Buka Pengaturan.")
+    if not ai_router.has_any_route(provider, key):
+        raise RuntimeError(f"API key {PROVIDERS[provider]['label']} belum diisi dan tidak ada jalur fallback aktif. Buka Pengaturan.")
     user = f"Judul sekarang: {current}\n"
     if hint:
         user += f"Arahan tambahan: {hint}\n"
     user += f"\nTRANSKRIP KLIP:\n{text[:6000]}"
-    raw = chat(provider, model, key, TITLE_SYSTEM, user, job)
+    raw = chat(provider, model, key, TITLE_SYSTEM, user, job, task_type="title", word_count=len(text.split()))
     try:
         titles = [str(t).strip()[:80] for t in parse_json(raw).get("titles", []) if str(t).strip()]
     except Exception:  # noqa: BLE001

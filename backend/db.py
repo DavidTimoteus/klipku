@@ -68,6 +68,12 @@ def _migrate(c):
         c.execute("ALTER TABLE clips ADD COLUMN heat_score INTEGER NOT NULL DEFAULT 0 CHECK (heat_score BETWEEN 0 AND 100)")
     if "segments" not in cols:
         c.execute("ALTER TABLE clips ADD COLUMN segments TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(segments))")
+    if "word_styles" not in cols:
+        c.execute("ALTER TABLE clips ADD COLUMN word_styles TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_styles))")
+    if "subtitle_engine" not in cols:
+        c.execute("ALTER TABLE clips ADD COLUMN subtitle_engine TEXT")
+    if "subtitle_theme" not in cols:
+        c.execute("ALTER TABLE clips ADD COLUMN subtitle_theme TEXT")
     c.commit()
     _migrate_sessions_duration_check(c)
 
@@ -157,20 +163,29 @@ def update(table: str, id_: str, fields: dict, key: str = "id", *, transaction=N
 # ---------- settings (key-value JSON) ----------
 
 DEFAULT_SETTINGS = {
-    "provider": "groq",
-    "model": "openai/gpt-oss-120b",
-    "transcribe_mode": "online",
+    "provider": "gemini",
+    "model": "gemini-3.1-flash-lite",
+    "transcribe_mode": "offline",
     "output_dir": None,  # None = Videos\Klipku
     "clip_count": 5,
     "clip_duration": "30-60",
     "resolution": "1080p",
     "caption_style_id": "builtin-tegas-kuning",
-    "whisper_model": "small",
+    "whisper_model": "turbo",
     "watermark": {"mode": "off", "text": "", "position": "tr", "opacity": 0.85, "size": 0.18},
     "cookies_mode": "off",
     "cookies_browser": "firefox",
-    "theme": "dark",
     "welcome_seen": False,
+    "auto_model": True,
+    "fallback_enabled": True,
+    "fallback_order": ["gemini", "openrouter", "offline_ai", "9router", "opencode", "openrouter_local", "groq", "custom"],
+    "provider_bases": {},
+    "subtitle_engine": "gloss_v2",
+    "subtitle_theme": "kacaunk",
+    "gpu_encode": True,
+    "audio_loudnorm": True,
+    "censor_beep": True,
+    "proxy_url": "",
 }
 
 

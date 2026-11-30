@@ -30,6 +30,7 @@ import ytdlp_update  # noqa: E402
 
 ytdlp_update.activate()  # harus sebelum yt_dlp di-import di mana pun
 
+import ai_router  # noqa: E402
 import db  # noqa: E402
 import keys  # noqa: E402
 import pipeline  # noqa: E402
@@ -38,7 +39,7 @@ from variants import Format, Resolution, router as export_router  # noqa: E402
 from config import COOKIES_FILE, DENO, FFMPEG, GITHUB_REPO, PROVIDERS, SHELL_VERSION, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "2.0.0"
+VERSION = "1.6.0"
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.include_router(export_router)
 app.add_middleware(
@@ -126,7 +127,6 @@ class SettingsIn(BaseModel):
     watermark: WatermarkIn | None = None
     cookies_mode: str | None = None
     cookies_browser: str | None = None
-    theme: str | None = None
     caption_style_id: str | None = None
     provider: str | None = None
     model: str | None = None
@@ -135,6 +135,25 @@ class SettingsIn(BaseModel):
     clip_duration: str | None = None
     resolution: Resolution | None = None
     welcome_seen: bool | None = None
+    auto_model: bool | None = None
+    fallback_enabled: bool | None = None
+    fallback_order: list[str] | None = None
+    provider_bases: dict[str, str] | None = None
+    subtitle_engine: str | None = None
+    subtitle_theme: str | None = None
+    gpu_encode: bool | None = None
+    audio_loudnorm: bool | None = None
+    censor_beep: bool | None = None
+    proxy_url: str | None = None
+
+
+@app.get("/themes")
+def list_subtitle_themes():
+    import subtitle_v2
+    out = []
+    for th in subtitle_v2.list_themes():
+        out.append({**th, "warnings": subtitle_v2.validate_theme(th)})
+    return {"themes": out}
 
 
 @app.get("/settings")
@@ -146,7 +165,12 @@ def get_settings():
     st["watermark_image"] = pipeline.WATERMARK_IMG.exists()
     st["cookies_file"] = fetch.cookies_file_info(COOKIES_FILE)
     st["whisper"] = whisper_local.status()
-    return {"settings": st, "keys": keys.status(PROVIDERS), "providers": PROVIDERS}
+    return {
+        "settings": st,
+        "keys": keys.status(PROVIDERS),
+        "key_pools": keys.pool_info(PROVIDERS),
+        "providers": ai_router.effective_providers(st),
+    }
 
 
 @app.put("/settings")
@@ -157,14 +181,32 @@ def put_settings(body: SettingsIn):
         raise HTTPException(400, "Pilih resolusi video")
     if "provider" in data and data["provider"] not in PROVIDERS:
         raise HTTPException(400, "provider tidak dikenal")
+    if "subtitle_engine" in data and data["subtitle_engine"] not in ("gloss_v2", "ass_v2", "classic"):
+        raise HTTPException(400, "engine subtitle tidak dikenal")
+    if "proxy_url" in data and data["proxy_url"] is not None:
+        data["proxy_url"] = data["proxy_url"].strip()
+    if "fallback_order" in data and data["fallback_order"] is not None:
+        clean_order = [p for p in data["fallback_order"] if p in PROVIDERS]
+        if not clean_order:
+            raise HTTPException(400, "urutan fallback kosong atau tidak valid")
+        data["fallback_order"] = clean_order
+    if "provider_bases" in data and data["provider_bases"] is not None:
+        cur_bases = dict(db.get_settings().get("provider_bases") or {})
+        for pid, url in data["provider_bases"].items():
+            if pid not in PROVIDERS:
+                continue
+            val = (url or "").strip().rstrip("/")
+            if val:
+                cur_bases[pid] = val
+            else:
+                cur_bases.pop(pid, None)
+        data["provider_bases"] = cur_bases
     if "transcribe_mode" in data and data["transcribe_mode"] not in ("online", "offline"):
         raise HTTPException(400, "mode transkrip tidak dikenal")
     if "cookies_mode" in data and data["cookies_mode"] not in fetch.COOKIES_MODES:
         raise HTTPException(400, "mode cookies tidak dikenal")
     if "cookies_browser" in data and data["cookies_browser"] not in fetch.COOKIES_BROWSERS:
         raise HTTPException(400, "browser cookies tidak dikenal")
-    if "theme" in data and data["theme"] not in ("dark", "glass", "light"):
-        raise HTTPException(400, "tema tidak dikenal")
     if "whisper_model" in data:
         import whisper_local
         if data["whisper_model"] not in whisper_local.MODELS:
@@ -198,7 +240,23 @@ def put_key(provider: str, body: KeyIn):
     if provider not in PROVIDERS:
         raise HTTPException(404, "provider tidak dikenal")
     keys.set_(provider, body.key)
-    return {"ok": True, "keys": keys.status(PROVIDERS)}
+    return {"ok": True, "keys": keys.status(PROVIDERS), "key_pools": keys.pool_info(PROVIDERS)}
+
+
+@app.post("/settings/keys/{provider}/add")
+def add_keys(provider: str, body: KeyIn):
+    if provider not in PROVIDERS:
+        raise HTTPException(404, "provider tidak dikenal")
+    keys.add(provider, body.key)
+    return {"ok": True, "keys": keys.status(PROVIDERS), "key_pools": keys.pool_info(PROVIDERS)}
+
+
+@app.delete("/settings/keys/{provider}/{index}")
+def delete_key_at(provider: str, index: int):
+    if provider not in PROVIDERS:
+        raise HTTPException(404, "provider tidak dikenal")
+    keys.remove_at(provider, index)
+    return {"ok": True, "keys": keys.status(PROVIDERS), "key_pools": keys.pool_info(PROVIDERS)}
 
 
 class CookiesIn(BaseModel):
@@ -413,23 +471,26 @@ def _filter_provider_models(provider: str, data: list) -> list[str]:
 
 @app.get("/settings/models/{provider}")
 def list_provider_models(provider: str):
-    """Ambil daftar model chat yang tersedia langsung dari API key pengguna."""
+    """Ambil daftar model chat yang tersedia langsung dari API key / gateway lokal."""
     import httpx
     if provider not in PROVIDERS:
         raise HTTPException(404, "provider tidak dikenal")
     defaults = list(PROVIDERS[provider]["models"])
+    base = ai_router.get_base_url(provider)
     k = keys.get(provider)
-    if not k:
+    if not k and not PROVIDERS[provider].get("key_optional"):
         return {"ok": False, "models": defaults, "source": "default", "message": "Key belum diisi"}
+    headers = {"Authorization": f"Bearer {k}"} if k else {}
+    timeout = httpx.Timeout(8.0, connect=3.0) if ai_router.is_local_url(base) else httpx.Timeout(20.0, connect=10.0)
     try:
-        r = httpx.get(PROVIDERS[provider]["base"] + "/models", headers={"Authorization": f"Bearer {k}"}, timeout=20)
+        r = httpx.get(base + "/models", headers=headers, timeout=timeout)
     except httpx.HTTPError as e:
         return {"ok": False, "models": defaults, "source": "default", "message": f"Tidak bisa terhubung: {e}"}
     if r.status_code != 200:
         return {"ok": False, "models": defaults, "source": "default", "message": f"Ditolak (HTTP {r.status_code})"}
     try:
         payload = r.json()
-        items = payload.get("data") if isinstance(payload, dict) else []
+        items = payload.get("data") if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
     except Exception:  # noqa: BLE001
         items = []
     models = _filter_provider_models(provider, items)
@@ -438,26 +499,15 @@ def list_provider_models(provider: str):
 
 @app.post("/settings/test-key/{provider}")
 def test_key(provider: str):
-    import httpx
     if provider not in PROVIDERS:
         raise HTTPException(404, "provider tidak dikenal")
-    k = keys.get(provider)
-    if not k:
-        return {"ok": False, "message": "Key belum diisi"}
-    try:
-        r = httpx.get(PROVIDERS[provider]["base"] + "/models", headers={"Authorization": f"Bearer {k}"}, timeout=20)
-    except httpx.HTTPError as e:
-        return {"ok": False, "message": f"Tidak bisa terhubung: {e}"}
-    if r.status_code == 200:
-        return {"ok": True, "message": "Key valid"}
-    return {"ok": False, "message": f"Ditolak (HTTP {r.status_code})"}
+    return ai_router.test_provider(provider)
 
 
 # ---------- sesi & klip ----------
 
 class SessionIn(BaseModel):
     url: str | None = None
-    urls: list[str] | None = None
     file_path: str | None = None
     provider: str | None = None
     model: str | None = None
@@ -481,38 +531,12 @@ CLIP_DURATIONS = {"30", "60", "90", "30-60", "60-90"}
 SUBTITLE_LANGS = {"", "id", "en", "ms", "ja", "ko"}
 
 
-def _parse_session_urls(url: str | None, urls: list[str] | None) -> list[str]:
-    raw: list[str] = []
-    if urls:
-        for u in urls:
-            for line in str(u or "").splitlines():
-                s = line.strip()
-                if s:
-                    raw.append(s)
-    elif url:
-        for line in str(url).splitlines():
-            s = line.strip()
-            if s:
-                raw.append(s)
-    seen: set[str] = set()
-    out: list[str] = []
-    for s in raw:
-        if s not in seen:
-            seen.add(s)
-            out.append(s)
-    return out
-
-
 @app.post("/sessions")
 def create_session(body: SessionIn):
-    clean_urls = _parse_session_urls(body.url, body.urls)
-    if bool(clean_urls) == bool(body.file_path):
+    if bool(body.url) == bool(body.file_path):
         raise HTTPException(400, "Isi salah satu: link video atau file lokal")
-    if len(clean_urls) > 10:
-        raise HTTPException(400, "Maksimal 10 link video dalam satu sesi multi-link")
-    for u in clean_urls:
-        if not u.lower().startswith(("http://", "https://")):
-            raise HTTPException(400, f"Link harus diawali http:// atau https:// ({u[:60]})")
+    if body.url and not body.url.strip().lower().startswith(("http://", "https://")):
+        raise HTTPException(400, "Link harus diawali http:// atau https://")
     if body.file_path:
         try:
             exists = Path(body.file_path).is_file()
@@ -528,14 +552,8 @@ def create_session(body: SessionIn):
         raise HTTPException(400, "bahasa terjemahan subtitle tidak dikenal")
     if body.clip_count is not None and not 1 <= body.clip_count <= 10:
         raise HTTPException(400, "Jumlah klip 1 sampai 10")
-    payload = body.model_dump()
-    if clean_urls:
-        payload["url"] = clean_urls[0]
-        payload["urls"] = clean_urls if len(clean_urls) > 1 else []
-    else:
-        payload["urls"] = []
     try:
-        return pipeline.create_session(payload)
+        return pipeline.create_session(body.model_dump())
     except (ValueError, OSError) as e:
         raise HTTPException(400, str(e)) from None
 
@@ -741,6 +759,9 @@ class ClipPatch(BaseModel):
     format_options: dict[Format, FramingIn] | None = None
     start_s: float | None = None
     end_s: float | None = None
+    word_styles: dict[str, dict] | None = None
+    subtitle_engine: str | None = None
+    subtitle_theme: str | None = None
 
 
 @app.patch("/clips/{cid}")
@@ -780,6 +801,11 @@ def patch_clip(cid: str, body: ClipPatch):
     if "caption_overrides" in data:
         clean = {str(int(k)): str(v)[:60] for k, v in (data["caption_overrides"] or {}).items() if k.isascii() and k.isdecimal() and len(k) < 12}
         data["caption_overrides"] = json.dumps(clean, ensure_ascii=False)
+    if "word_styles" in data:
+        clean_ws = {str(int(k)): v for k, v in (data["word_styles"] or {}).items() if k.isascii() and k.isdecimal() and len(k) < 12 and isinstance(v, dict) and v}
+        data["word_styles"] = json.dumps(clean_ws, ensure_ascii=False)
+    if "subtitle_engine" in data and data["subtitle_engine"] not in (None, "", "gloss_v2", "ass_v2", "classic"):
+        raise HTTPException(400, "engine subtitle tidak dikenal")
     if data.get("caption_style_id") and not db.one("SELECT id FROM caption_styles WHERE id=?",
                                                     (data["caption_style_id"],)):
         raise HTTPException(400, "preset caption tidak ada")
@@ -907,6 +933,8 @@ def clip_preview(cid: str, body: PreviewIn):
         draft["segments"] = json.dumps(_clean_segments(body.segments, duration))
     if body.caption_overrides is not None:
         draft["caption_overrides"] = json.dumps(body.caption_overrides)
+    if body.word_styles is not None:
+        draft["word_styles"] = json.dumps(body.word_styles)
     if body.format_options is not None:
         draft["format_options"] = json.dumps(draft["format_options"])
     if body.gaming_crop is not None:
@@ -1210,6 +1238,72 @@ def clip_video(cid: str):
 @app.get("/clips/{cid}/thumb")
 def clip_thumb(cid: str):
     return FileResponse(_clip_file(cid, "thumb_path"), media_type="image/jpeg")
+
+
+class ThumbnailIn(BaseModel):
+    template: str = "viral_bold"
+    ratio: str = "916"
+    theme_id: str | None = None
+    title: str | None = None
+    badge: str = ""
+    timestamp: float | None = None
+    highlight_color: str | None = None
+    auto_frame: bool = True
+    save: bool = False
+
+
+@app.post("/clips/{cid}/thumbnail")
+def clip_thumbnail(cid: str, body: ThumbnailIn):
+    import thumbnail
+    row = db.one(
+        "SELECT c.*, s.source_path, s.output_dir FROM clips c JOIN sessions s ON s.id=c.session_id WHERE c.id=?",
+        (cid,),
+    )
+    if not row:
+        raise HTTPException(404, "klip tidak ada")
+    src = Path(row["source_path"] or "")
+    if not src.is_file():
+        raise HTTPException(404, "Video sumber sudah tidak tersedia")
+    out_png = None
+    if body.save:
+        if row.get("output_path"):
+            op = Path(row["output_path"])
+            out_png = op.with_name(op.stem + "_thumbnail.png")
+        else:
+            out_png = Path(row["output_dir"]) / f"thumbnail_{cid[:8]}.png"
+    try:
+        png_bytes = thumbnail.generate_thumbnail(
+            src, row, out_png,
+            template=body.template, ratio=body.ratio, theme_id=body.theme_id,
+            title=body.title, badge=body.badge, timestamp=body.timestamp,
+            highlight_color=body.highlight_color, auto_frame=body.auto_frame,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(422, f"Thumbnail gagal dibuat: {exc}") from exc
+    hdrs = {"Cache-Control": "no-store"}
+    if out_png is not None:
+        hdrs["X-Klipku-Thumb-Path"] = str(out_png)
+    return Response(png_bytes, media_type="image/png", headers=hdrs)
+
+
+@app.get("/offline-ai/status")
+def offline_ai_status():
+    import offline_llm
+    return offline_llm.status()
+
+
+@app.post("/offline-ai/start")
+def offline_ai_start():
+    import offline_llm
+    ok = offline_llm.ensure_running()
+    return {"ok": ok, **offline_llm.status()}
+
+
+@app.post("/offline-ai/stop")
+def offline_ai_stop():
+    import offline_llm
+    offline_llm.stop()
+    return {"ok": True, **offline_llm.status()}
 
 
 def main():

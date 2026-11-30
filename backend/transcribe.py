@@ -30,16 +30,18 @@ def groq_chunk(path: Path, key: str, language, job) -> dict:
     if language in ("id", "en"):
         data["language"] = language
     url = PROVIDERS["groq"]["base"] + "/audio/transcriptions"
+    import ai_router
+    proxy = ai_router.get_proxy_url()
     for attempt in range(4):
         job.check()
         with open(path, "rb") as f:
-            r = httpx.post(
-                url,
-                headers={"Authorization": f"Bearer {key}"},
-                data=data,
-                files={"file": (path.name, f, "audio/mpeg")},
-                timeout=httpx.Timeout(300, connect=20),
-            )
+            with httpx.Client(timeout=httpx.Timeout(300, connect=20), proxy=proxy) as cl:
+                r = cl.post(
+                    url,
+                    headers={"Authorization": f"Bearer {key}"},
+                    data=data,
+                    files={"file": (path.name, f, "audio/mpeg")},
+                )
         if r.status_code == 429 and attempt < 3:
             wait = float(r.headers.get("retry-after", "10") or 10)
             time.sleep(min(wait, 60))

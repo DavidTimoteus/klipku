@@ -51,9 +51,30 @@ def group_words(words, max_words):
     return groups
 
 
+def _format_ass_word(x: dict, is_active: bool, st: dict, base: str, hi: str, size: int, word_styles: dict, theme: dict | None) -> str:
+    txt = clean(x["t"])
+    ws = (word_styles or {}).get(str(x.get("orig_idx", ""))) or {}
+    if not ws and not theme:
+        shown = txt.upper() if st["uppercase"] else txt
+        return f"{{\\c{hi}}}{shown}{{\\c{base}}}" if is_active else shown
+    import subtitle_v2
+    th = theme or subtitle_v2.load_theme()
+    vis = subtitle_v2.resolve_word_visual(x, is_active, th, word_styles or {})
+    shown = txt.upper() if (vis["uppercase"] or (st["uppercase"] and not ws)) else txt
+    col = ass_color(vis["stops"][1])
+    scol = ass_color(vis["stroke_color"])
+    wsize = max(16, round(size * vis["scale"]))
+    tags = f"\\c{col}\\3c{scol}"
+    if wsize != size:
+        tags += f"\\fs{wsize}"
+    if is_active:
+        tags += "\\t(0,120,\\fscx107\\fscy107)\\t(120,240,\\fscx100\\fscy100)"
+    return f"{{{tags}}}{shown}{{\\rCap}}"
+
+
 def build_ass(words, clip_start, clip_end, width, height, style=None, overrides=None, positions=None,
               subtitles=True, title=None, title_y=0.10, watermark_text="", watermark_pos="tr",
-              watermark_opacity=0.85, segments=None):
+              watermark_opacity=0.85, segments=None, word_styles=None, theme_id=None, censor_enabled=False):
     """words: transkrip penuh [{t,s,e}]. Kembalikan teks file ASS untuk satu klip.
 
     positions: [(s, e, y)] posisi vertikal caption (0..1) per rentang waktu klip.
@@ -122,8 +143,12 @@ def build_ass(words, clip_start, clip_end, width, height, style=None, overrides=
         lines.append(f"Dialogue: 2,{ass_time(0)},{ass_time(total_dur + 1)},WM,,0,0,0,,"
                      f"{{\\an{an}\\pos({x},{y})}}{clean(watermark_text)}")
     if subtitles:
+        theme = None
+        if theme_id:
+            import subtitle_v2
+            theme = subtitle_v2.load_theme(theme_id)
         offset = 0.0
-        max_w = max(1, int(st["words_per_line"] or 3))
+        max_w = max(1, int((theme["timing"]["maxWordsPerChunk"] if theme else st["words_per_line"]) or 3))
         for seg_s, seg_e in segs:
             seg_dur = max(0.0, seg_e - seg_s)
             sel = []
@@ -134,10 +159,14 @@ def build_ass(words, clip_start, clip_end, width, height, style=None, overrides=
                 if not t.strip():
                     continue
                 sel.append({
+                    "orig_idx": idx,
                     "t": t.strip(),
                     "s": offset + (max(w["s"], seg_s) - seg_s),
                     "e": offset + (min(w["e"], seg_e) - seg_s),
                 })
+            if censor_enabled:
+                import subtitle_v2
+                sel, _ = subtitle_v2.apply_editorial(sel, theme or subtitle_v2.load_theme(), censor_enabled=True)
             groups = group_words(sel, max_w)
             seg_end_out = offset + seg_dur
             for gi, g in enumerate(groups):
@@ -149,10 +178,7 @@ def build_ass(words, clip_start, clip_end, width, height, style=None, overrides=
                     e = g[wi + 1]["s"] if wi + 1 < len(g) else hold
                     if e <= s:
                         continue
-                    parts = []
-                    for k, x in enumerate(g):
-                        txt = clean(x["t"].upper() if st["uppercase"] else x["t"])
-                        parts.append(f"{{\\c{hi}}}{txt}{{\\c{base}}}" if k == wi else txt)
+                    parts = [_format_ass_word(x, k == wi, st, base, hi, size, word_styles, theme) for k, x in enumerate(g)]
                     text = " ".join(parts)
                     lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Cap,,0,0,0,,{{\\pos({width // 2},{y_at(s)})}}{text}")
             offset = seg_end_out

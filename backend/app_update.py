@@ -89,7 +89,22 @@ def _safe_url(asset: dict | None) -> str | None:
 
 
 def check(current_version: str) -> dict:
-    """Cek versi terbaru & aset patch/installer + SHA256SUMS dari GitHub Releases."""
+    """Build Custom Pro: auto-update GitHub dinonaktifkan agar upgrade lokal tidak tertimpa patch resmi."""
+    return {
+        "current": current_version,
+        "shell_version": SHELL_VERSION or current_version,
+        "latest": current_version,
+        "has_update": False,
+        "url": f"https://github.com/{GITHUB_REPO}/releases",
+        "name": f"v{current_version} (Custom Pro)",
+        "can_download": False,
+        "update_mode": None,
+        "message": "Build Custom Pro (Subtitle v2 + Multi-Key AI Router) aktif.",
+    }
+
+
+def _check_upstream(current_version: str) -> dict:
+    """Cek versi terbaru & aset patch/installer + SHA256SUMS dari GitHub Releases (tidak dipakai di Custom Pro)."""
     releases_url = f"https://github.com/{GITHUB_REPO}/releases"
     headers = {"Accept": "application/vnd.github+json", "User-Agent": f"Klipku/{current_version}"}
     r = httpx.get(

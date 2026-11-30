@@ -6,3 +6,14 @@ selftest-out/
 klipku-offline/
 .DS_Store
 __pycache__/
+
+# Custom Pro build & local models/secrets
+*.gguf
+*.db
+*.db-*
+.env*
+.sentrux/
+*.bak
+*.orig
+__pycache__/
+

@@ -1,0 +1,421 @@
+"""Sistem Subtitle Terpadu v2 untuk Klipku:
+- Satu engine, tema token JSON (kacaunk, neon-biru, merah-gta, mono-putih, + override).
+- Pewarnaan kata per posisi (word_styles[str(orig_idx)]): solid, 3-stop gradasi, hero, accent, danger, stroke, bloom, uppercase, scale.
+- Dual-mode renderer:
+  1) ass_v2  : FFmpeg libass cepat dengan warna per-kata, hero size, pop scale, sensor.
+  2) gloss_v2: Pixel-accurate 3-stop vertical gradient + outer stroke + colored bloom + drop shadow (Pillow + NumPy + OpenCV) -> transparent RGBA overlay untuk FFmpeg.
+- Auto-sensor kata terlarang + ekstraksi jendela waktu audio beep 1000 Hz.
+"""
+import json
+import re
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from config import FONTS, THEMES
+
+DEFAULT_THEME_ID = "kacaunk"
+
+_FALLBACK_THEME = {
+    "id": "kacaunk",
+    "name": "Kacaunk (Default v2)",
+    "font": {"family": "Kanit", "file": "Kanit-BlackItalic.ttf", "weight": 900, "style": "italic", "sizeNormal": 72, "sizeHero": 80, "lineHeight": 1.15, "letterSpacing": 0},
+    "layout": {"top": 1240, "paddingX": 40, "align": "center", "wordGap": 26},
+    "stroke": {"color": "#000000", "widthNormal": 6, "widthHero": 7},
+    "gloss": {
+        "active": {"stops": ["#FFF8BE", "#FFE100", "#FF8E00"], "bloom": {"color": "#FFE100", "blur": 18, "opacity": 0.55}},
+        "hero": {"stops": ["#FFFFFF", "#FFE500", "#FF6200"], "bloom": {"color": "#FFC400", "blur": 22, "opacity": 0.65}, "uppercase": True},
+        "settled": {"stops": ["#FFFFFF", "#F2F6FC", "#DAE2F0"], "shadow": {"color": "#000000", "blur": 8, "dy": 3, "opacity": 0.75}},
+        "accent": {"stops": ["#D9FBFF", "#45E0FF", "#0077FF"], "bloom": {"color": "#45E0FF", "blur": 18, "opacity": 0.55}},
+        "danger": {"stops": ["#FFD6D6", "#FF3B30", "#9E0000"], "bloom": {"color": "#FF3B30", "blur": 20, "opacity": 0.60}, "uppercase": True},
+    },
+    "counter": {"suffix": "{n}x", "kind": "active", "separator": " "},
+    "motion": {"popScale": 1.07, "popRisePx": 10, "popRotateDeg": 3.8, "decayFrames": 5.4, "alternateRotation": True},
+    "timing": {"lingerFrames": 60, "dissolveSwitchOffset": 15, "maxWordsPerChunk": 4},
+    "editorial": {
+        "censorMap": {"anjir": "*nj*r", "anjing": "*nj*ng", "bangsat": "b*ngs*t", "kontol": "k*nt*l", "memek": "m*m*k", "fuck": "f*ck", "shit": "sh*t"},
+        "censorExempt": ["anjay"],
+        "plainWords": ["guys"],
+    },
+}
+
+
+def deep_merge(base: dict, over: dict | None) -> dict:
+    out = dict(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def list_themes() -> list[dict]:
+    items = []
+    if THEMES.exists():
+        for fp in sorted(THEMES.glob("*.json")):
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8"))
+                tid = data.get("id") or fp.stem
+                items.append({**deep_merge(_FALLBACK_THEME, data), "id": tid})
+            except Exception:  # noqa: BLE001
+                continue
+    return items or [dict(_FALLBACK_THEME)]
+
+
+def load_theme(theme_id: str | None = None, override: dict | None = None) -> dict:
+    tid = (theme_id or DEFAULT_THEME_ID).strip() or DEFAULT_THEME_ID
+    base = dict(_FALLBACK_THEME)
+    fp = THEMES / f"{tid}.json"
+    if fp.is_file():
+        try:
+            base = deep_merge(base, json.loads(fp.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001
+            pass
+    return deep_merge(base, override)
+
+
+def _hex_rgb(hex_color: str) -> tuple[int, int, int]:
+    h = (hex_color or "#FFFFFF").strip().lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) < 6:
+        return (255, 255, 255)
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def luminance(hex_color: str) -> float:
+    r, g, b = (c / 255.0 for c in _hex_rgb(hex_color))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def validate_theme(theme: dict) -> list[str]:
+    """Validator tema sesuai kontrak Sistem Subtitle Terpadu v2."""
+    warn = []
+    if theme["stroke"]["widthNormal"] < 4:
+        warn.append("stroke < 4px: teks berisiko tenggelam di gameplay terang")
+    stroke_lum = luminance(theme["stroke"]["color"])
+    for kind, g in theme["gloss"].items():
+        stops = g.get("stops") or []
+        if len(stops) != 3:
+            warn.append(f"{kind}: harus 3 stop gradasi")
+        elif luminance(stops[-1]) > 0.75 and stroke_lum > 0.30:
+            warn.append(f"{kind}: isi terang + stroke terang, kontras rendah")
+    if theme["font"]["sizeHero"] <= theme["font"]["sizeNormal"]:
+        warn.append("sizeHero harus lebih besar dari sizeNormal")
+    if theme["layout"]["top"] + theme["font"]["sizeHero"] * 2 > 1920 * 0.92:
+        warn.append("zona subtitle terlalu bawah, berisiko tertutup UI Shorts")
+    return warn
+
+
+def _norm_token(text: str) -> str:
+    return re.sub(r"^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$", "", (text or "").lower())
+
+
+def apply_editorial(sel: list[dict], theme: dict, censor_enabled: bool = True) -> tuple[list[dict], list[tuple[float, float]]]:
+    """Terapkan aturan sensor kata & ekstrak jendela waktu beep 1000 Hz."""
+    if not censor_enabled:
+        return sel, []
+    ed = theme.get("editorial") or {}
+    cmap = {k.lower(): v for k, v in (ed.get("censorMap") or {}).items()}
+    exempt = {x.lower() for x in (ed.get("censorExempt") or [])}
+    beeps: list[tuple[float, float]] = []
+    out = []
+    for w in sel:
+        item = dict(w)
+        norm = _norm_token(item["t"])
+        if norm and norm not in exempt and norm in cmap:
+            item["t"] = re.sub(re.escape(norm), cmap[norm], item["t"], flags=re.I)
+            item["censored"] = True
+            beeps.append((round(item["s"], 3), round(item["e"], 3)))
+        out.append(item)
+    return out, beeps
+
+
+def _solid_to_stops(hex_color: str) -> list[str]:
+    """Buat 3-stop subtle gloss dari 1 warna solid bebas."""
+    r, g, b = _hex_rgb(hex_color)
+    hi = f"#{min(255, int(r + (255 - r) * 0.45)):02X}{min(255, int(g + (255 - g) * 0.45)):02X}{min(255, int(b + (255 - b) * 0.45)):02X}"
+    lo = f"#{int(r * 0.72):02X}{int(g * 0.72):02X}{int(b * 0.72):02X}"
+    return [hi, hex_color.upper(), lo]
+
+
+def _apply_word_color_override(spec: dict, ws: dict, is_active: bool, role: str):
+    if isinstance(ws.get("stops"), list) and len(ws["stops"]) == 3:
+        spec["stops"] = list(ws["stops"])
+    elif ws.get("color"):
+        spec["stops"] = _solid_to_stops(ws["color"])
+        if is_active or role in ("hero", "accent", "danger", "custom"):
+            spec["bloom"] = {"color": ws["color"], "blur": 18, "opacity": 0.55}
+    if ws.get("bloom") is False:
+        spec.pop("bloom", None)
+    elif isinstance(ws.get("bloom"), str) and ws["bloom"].startswith("#"):
+        spec["bloom"] = {"color": ws["bloom"], "blur": 20, "opacity": 0.60}
+
+
+def resolve_word_visual(w: dict, is_active: bool, theme: dict, word_styles: dict) -> dict:
+    """Resolve visual 1 kata berdasarkan POSISI (orig_idx) — 100% fleksibel & tidak merembet ke kata lain."""
+    ws = (word_styles or {}).get(str(w.get("orig_idx", ""))) or {}
+    role = (ws.get("role") or "").strip().lower()
+    gloss_map = theme["gloss"]
+    spec = dict(gloss_map[role]) if role in gloss_map else dict(gloss_map["active" if is_active else "settled"])
+    is_hero = (role == "hero")
+    _apply_word_color_override(spec, ws, is_active, role)
+    uppercase = bool(ws["uppercase"]) if "uppercase" in ws else bool(spec.get("uppercase", False))
+    base_scale = theme["font"]["sizeHero"] / theme["font"]["sizeNormal"] if is_hero else 1.0
+    return {
+        "stops": spec.get("stops") or ["#FFFFFF", "#F2F6FC", "#DAE2F0"],
+        "bloom": spec.get("bloom"),
+        "shadow": spec.get("shadow"),
+        "uppercase": uppercase,
+        "scale": max(0.75, min(1.6, float(ws.get("scale") or base_scale))),
+        "stroke_color": ws.get("stroke") or theme["stroke"]["color"],
+        "stroke_w": theme["stroke"]["widthHero"] if is_hero else theme["stroke"]["widthNormal"],
+        "is_hero": is_hero,
+        "is_active": is_active,
+    }
+
+
+def _group_words_local(words: list[dict], max_words: int) -> list[list[dict]]:
+    groups, cur = [], []
+    for i, w in enumerate(words):
+        cur.append(w)
+        nxt = words[i + 1] if i + 1 < len(words) else None
+        if len(cur) >= max_words or re.search(r"[.,?!…;:]$", w["t"]) or (nxt is not None and nxt["s"] - w["e"] > 0.5) or nxt is None:
+            groups.append(cur)
+            cur = []
+    return groups
+
+
+def collect_words(words, segs, overrides, max_words, theme, censor_enabled=True):
+    """Kumpulkan kata per segmen dengan indeks asli (`orig_idx`), kelompokkan ke chunk, dan ekstrak jendela beep."""
+    overrides = overrides or {}
+    all_beeps: list[tuple[float, float]] = []
+    chunks_out = []
+    offset = 0.0
+    for seg_s, seg_e in segs:
+        seg_dur = max(0.0, seg_e - seg_s)
+        sel = [
+            {"orig_idx": idx, "t": t.strip(), "s": offset + (max(w["s"], seg_s) - seg_s), "e": offset + (min(w["e"], seg_e) - seg_s)}
+            for idx, w in enumerate(words)
+            if w["e"] > seg_s and w["s"] < seg_e and (t := overrides.get(str(idx), w["t"]) or "").strip()
+        ]
+        sel, beeps = apply_editorial(sel, theme, censor_enabled=censor_enabled)
+        all_beeps.extend(beeps)
+        groups = _group_words_local(sel, max_words)
+        seg_end_out = offset + seg_dur
+        for gi, g in enumerate(groups):
+            nxt_s = groups[gi + 1][0]["s"] if gi + 1 < len(groups) else seg_end_out
+            hold = min(nxt_s, g[-1]["e"] + min(2.0, theme["timing"]["lingerFrames"] / 30.0), seg_end_out)
+            chunks_out.append((g, hold))
+        offset = seg_end_out
+    return chunks_out, all_beeps, offset
+
+
+def _load_font(theme: dict, px: int) -> ImageFont.FreeTypeFont:
+    fname = theme["font"].get("file") or "Kanit-BlackItalic.ttf"
+    for cand in (FONTS / fname, FONTS / "Kanit-BlackItalic.ttf", FONTS / "Poppins-ExtraBold.ttf"):
+        if cand.is_file():
+            return ImageFont.truetype(str(cand), max(14, px))
+    return ImageFont.load_default()
+
+
+def _build_gradient_fill(fill_mask: Image.Image, stops: list[str], pad: int, th: int) -> Image.Image:
+    cw, ch = fill_mask.size
+    c0, c1, c2 = (_hex_rgb(c) for c in stops)
+    ys = np.linspace(0.0, 1.0, max(2, th), dtype=np.float32)
+    grad_1d = np.zeros((max(2, th), 3), dtype=np.uint8)
+    for ch_i in range(3):
+        grad_1d[:, ch_i] = np.where(
+            ys <= 0.5,
+            c0[ch_i] + (c1[ch_i] - c0[ch_i]) * (ys * 2.0),
+            c1[ch_i] + (c2[ch_i] - c1[ch_i]) * ((ys - 0.5) * 2.0),
+        ).astype(np.uint8)
+    grad_canvas = np.zeros((ch, cw, 4), dtype=np.uint8)
+    y0, y1 = max(0, pad), min(ch, max(0, pad) + grad_1d.shape[0])
+    grad_canvas[y0:y1, :, :3] = grad_1d[: y1 - y0, None, :]
+    grad_canvas[:, :, 3] = np.array(fill_mask, dtype=np.uint8)
+    return Image.fromarray(grad_canvas, mode="RGBA")
+
+
+def _build_glow_or_shadow(fill_mask: Image.Image, stroke_img: Image.Image, vis: dict, scale_f: float) -> Image.Image:
+    cw, ch = fill_mask.size
+    if vis.get("bloom"):
+        b = vis["bloom"]
+        sigma = max(1.0, float(b.get("blur", 18)) * scale_f * 0.45)
+        blurred = cv2.GaussianBlur(np.array(fill_mask, dtype=np.float32), (0, 0), sigma)
+        arr = np.zeros((ch, cw, 4), dtype=np.uint8)
+        arr[:, :, :3] = _hex_rgb(b["color"])
+        arr[:, :, 3] = np.clip(blurred * float(b.get("opacity", 0.55)), 0, 255).astype(np.uint8)
+        return Image.fromarray(arr, mode="RGBA")
+    if vis.get("shadow"):
+        sh = vis["shadow"]
+        sigma = max(1.0, float(sh.get("blur", 8)) * scale_f * 0.45)
+        shifted = np.roll(np.array(stroke_img)[:, :, 3].astype(np.float32), round(float(sh.get("dy", 3)) * scale_f), axis=0)
+        blurred = cv2.GaussianBlur(shifted, (0, 0), sigma)
+        arr = np.zeros((ch, cw, 4), dtype=np.uint8)
+        arr[:, :, :3] = _hex_rgb(sh["color"])
+        arr[:, :, 3] = np.clip(blurred * float(sh.get("opacity", 0.75)), 0, 255).astype(np.uint8)
+        return Image.fromarray(arr, mode="RGBA")
+    return Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+
+
+def _render_gloss_word_rgba(text: str, vis: dict, theme: dict, scale_f: float) -> Image.Image:
+    """Render 1 kata GlossWord (3-stop vertical gradient + outer stroke + bloom/shadow) ke RGBA Image."""
+    shown = text.upper() if vis["uppercase"] else text
+    px = max(16, round(theme["font"]["sizeNormal"] * vis["scale"] * scale_f))
+    font = _load_font(theme, px)
+    stroke_w = max(2, round(vis["stroke_w"] * scale_f))
+    pad = max(24, round(28 * scale_f))
+
+    bbox = font.getbbox(shown, stroke_width=stroke_w)
+    tw, th = max(4, bbox[2] - bbox[0]), max(4, bbox[3] - bbox[1])
+    cw, ch = tw + pad * 2, th + pad * 2
+    ox, oy = pad - bbox[0], pad - bbox[1]
+
+    fill_mask = Image.new("L", (cw, ch), 0)
+    ImageDraw.Draw(fill_mask).text((ox, oy), shown, font=font, fill=255)
+    stroke_img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    sr, sg, sb = _hex_rgb(vis["stroke_color"])
+    ImageDraw.Draw(stroke_img).text((ox, oy), shown, font=font, fill=(sr, sg, sb, 255), stroke_width=stroke_w, stroke_fill=(sr, sg, sb, 255))
+
+    fill_img = _build_gradient_fill(fill_mask, vis["stops"], pad, th)
+    bg_layer = _build_glow_or_shadow(fill_mask, stroke_img, vis, scale_f)
+    out = Image.alpha_composite(Image.alpha_composite(bg_layer, stroke_img), fill_img)
+
+    if vis["is_active"]:
+        mot = theme.get("motion") or {}
+        pop = float(mot.get("popScale", 1.07))
+        rot = float(mot.get("popRotateDeg", 3.0)) * 0.55
+        if pop > 1.01:
+            out = out.resize((round(out.width * pop), round(out.height * pop)), Image.Resampling.LANCZOS)
+        if abs(rot) > 0.2:
+            out = out.rotate(rot, resample=Image.Resampling.BICUBIC, expand=True)
+    return out
+
+
+def render_chunk_frame(group: list[dict], active_wi: int, width: int, height: int, y_px: int,
+                       theme: dict, word_styles: dict) -> Image.Image:
+    """Komposit satu baris/grup kata GlossWord ke kanvas transparan (W x H)."""
+    scale_f = (height / 1920.0) if width <= height else (height / 1080.0 * 0.72)
+    word_gap = max(8, round(theme["layout"].get("wordGap", 26) * scale_f))
+    pad_x = round(theme["layout"].get("paddingX", 40) * scale_f)
+    max_line_w = max(200, width - pad_x * 2)
+
+    rendered = []
+    for k, w in enumerate(group):
+        vis = resolve_word_visual(w, k == active_wi, theme, word_styles)
+        img = _render_gloss_word_rgba(w["t"], vis, theme, scale_f)
+        # crop alpha padding tipis agar jarak antar kata presisi
+        bbox = img.getbbox()
+        if bbox:
+            img = img.crop((max(0, bbox[0] - 8), max(0, bbox[1] - 8), min(img.width, bbox[2] + 8), min(img.height, bbox[3] + 8)))
+        rendered.append(img)
+
+    # Bungkus ke 1-2 baris jika melebihi lebar layar
+    rows, cur_row, cur_w = [], [], 0
+    for img in rendered:
+        add_w = img.width + (word_gap if cur_row else 0)
+        if cur_row and cur_w + add_w > max_line_w:
+            rows.append(cur_row)
+            cur_row, cur_w = [img], img.width
+        else:
+            cur_row.append(img)
+            cur_w += add_w
+    if cur_row:
+        rows.append(cur_row)
+
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    row_hs = [max(im.height for im in r) for r in rows]
+    total_h = sum(row_hs)
+    cur_y = max(20, min(height - total_h - 20, y_px - total_h // 2))
+
+    for row, rh in zip(rows, row_hs):
+        rw = sum(im.width for im in row) + word_gap * (len(row) - 1)
+        cx = max(pad_x, (width - rw) // 2)
+        for im in row:
+            cy = cur_y + (rh - im.height) // 2
+            canvas.alpha_composite(im, (cx, cy))
+            cx += im.width + word_gap
+        cur_y += rh
+    return canvas
+
+
+def _y_at_positions(t: float, positions, height: int, default_y: float) -> int:
+    pos_list = positions or []
+    for k, (ps, pe, py) in enumerate(pos_list):
+        if ps <= t and (t < pe or k == len(pos_list) - 1 or pe <= ps):
+            return round(height * (py if py is not None else default_y))
+    return round(height * default_y)
+
+
+def _build_timeline_events(chunks) -> list[tuple]:
+    events = []
+    for g, hold in chunks:
+        for wi, w in enumerate(g):
+            e = g[wi + 1]["s"] if wi + 1 < len(g) else hold
+            if e > w["s"] + 0.01:
+                events.append((w["s"], e, g, wi))
+    return events
+
+
+def _write_concat_frames(events, ov_dir: Path, blank_png: Path, width: int, height: int,
+                         positions, style_pos_y: float, theme: dict, word_styles: dict, total_dur: float) -> Path:
+    lines = ["ffconcat version 1.0"]
+    cur_t = 0.0
+    for idx, (s, e, g, wi) in enumerate(events):
+        if s > cur_t + 0.01:
+            lines.extend([f"file '{blank_png.name}'", f"duration {s - cur_t:.4f}"])
+        fn = f"f_{idx:04d}.png"
+        y_px = _y_at_positions(s, positions, height, style_pos_y)
+        render_chunk_frame(g, wi, width, height, y_px, theme, word_styles).save(ov_dir / fn, format="PNG", compress_level=1)
+        lines.extend([f"file '{fn}'", f"duration {e - s:.4f}"])
+        cur_t = e
+    if cur_t < total_dur + 0.05:
+        lines.extend([f"file '{blank_png.name}'", f"duration {max(0.05, total_dur - cur_t + 0.05):.4f}"])
+    lines.append(f"file '{blank_png.name}'")
+    concat_path = ov_dir / "sub_concat.txt"
+    concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return concat_path
+
+
+def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id: str,
+                               overrides=None, word_styles=None, positions=None,
+                               style_pos_y=0.70, censor_enabled=True, preview_t: float | None = None):
+    """Bangun PNG transparan + file concat FFmpeg untuk mode gloss_v2 (identik GlossWord)."""
+    theme = load_theme(theme_id)
+    max_w = max(1, int(theme["timing"].get("maxWordsPerChunk", 4)))
+    chunks, beeps, total_dur = collect_words(words, segs, overrides, max_w, theme, censor_enabled=censor_enabled)
+    events = _build_timeline_events(chunks)
+
+    ov_dir = work / ("sub_v2_prev" if preview_t is not None else "sub_v2")
+    ov_dir.mkdir(parents=True, exist_ok=True)
+    blank_png = ov_dir / "blank.png"
+    if not blank_png.exists():
+        Image.new("RGBA", (width, height), (0, 0, 0, 0)).save(blank_png, format="PNG", compress_level=1)
+
+    if preview_t is not None:
+        out_png = ov_dir / "preview_sub.png"
+        hit = next(((s, e, g, wi) for (s, e, g, wi) in events if s <= preview_t < e), None)
+        img = render_chunk_frame(hit[2], hit[3], width, height, _y_at_positions(hit[0], positions, height, style_pos_y), theme, word_styles or {}) if hit else Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        img.save(out_png, format="PNG", compress_level=1)
+        return out_png, beeps
+
+    concat_path = _write_concat_frames(events, ov_dir, blank_png, width, height, positions, style_pos_y, theme, word_styles or {}, total_dur)
+    return concat_path, beeps
+
+
+def build_beep_audio_filter(audio_in: str, beep_windows: list[tuple[float, float]], dur: float) -> tuple[str, str]:
+    """Bangun filtergraph FFmpeg untuk mute suara asli & sisipkan beep 1000 Hz pada jendela kata bersensor."""
+    if not beep_windows:
+        return "", audio_in
+    cond = "+".join(f"between(t,{s:.3f},{e:.3f})" for s, e in beep_windows)
+    filt = (
+        f";{audio_in}volume=0:enable='{cond}'[amuted];"
+        f"sine=frequency=1000:duration={max(0.5, dur):.3f},volume=0.22,"
+        f"volume=0:enable='not({cond})'[abeep];"
+        "[amuted][abeep]amix=inputs=2:duration=first:normalize=0[abeeped]"
+    )
+    return filt, "[abeeped]"

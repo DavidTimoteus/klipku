@@ -1,0 +1,43 @@
+{
+  "id": "merah-gta",
+  "name": "Merah GTA",
+  "font": {
+    "family": "Kanit",
+    "file": "Kanit-BlackItalic.ttf",
+    "weight": 900,
+    "style": "italic",
+    "sizeNormal": 74,
+    "sizeHero": 84,
+    "lineHeight": 1.15,
+    "letterSpacing": 0
+  },
+  "layout": { "top": 1240, "paddingX": 40, "align": "center", "wordGap": 26 },
+  "stroke": { "color": "#0A0404", "widthNormal": 6, "widthHero": 8 },
+  "gloss": {
+    "active": {
+      "stops": ["#FFE0D6", "#FF5238", "#C80018"],
+      "bloom": { "color": "#FF3B30", "blur": 18, "opacity": 0.60 }
+    },
+    "hero": {
+      "stops": ["#FFFFFF", "#FFE500", "#FF6200"],
+      "bloom": { "color": "#FFC400", "blur": 24, "opacity": 0.68 },
+      "uppercase": true
+    },
+    "settled": {
+      "stops": ["#FFFFFF", "#F5F2F2", "#DFD6D6"],
+      "shadow": { "color": "#000000", "blur": 8, "dy": 3, "opacity": 0.80 }
+    },
+    "accent": {
+      "stops": ["#D9FBFF", "#45E0FF", "#0077FF"],
+      "bloom": { "color": "#45E0FF", "blur": 18, "opacity": 0.55 }
+    },
+    "danger": {
+      "stops": ["#FFF0F0", "#FF1E42", "#880015"],
+      "bloom": { "color": "#FF1E42", "blur": 22, "opacity": 0.65 },
+      "uppercase": true
+    }
+  },
+  "counter": { "suffix": "{n}x", "kind": "active", "separator": " " },
+  "motion": { "popScale": 1.08, "popRisePx": 10, "popRotateDeg": 4.0, "decayFrames": 5.4, "alternateRotation": true },
+  "timing": { "lingerFrames": 60, "dissolveSwitchOffset": 15, "maxWordsPerChunk": 4 }
+}

@@ -29,6 +29,7 @@ FIELDS = ["name", "font_family", "font_size", "color", "highlight_color", "outli
           "bold", "uppercase", "box", "words_per_line", "position_y"]
 
 FONT_FILES = {
+    "Kanit": "Kanit-BlackItalic.ttf",
     "Poppins ExtraBold": "Poppins-ExtraBold.ttf",
     "Poppins SemiBold": "Poppins-SemiBold.ttf",
     "Anton": "Anton-Regular.ttf",

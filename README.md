@@ -1,3 +1,17 @@
+> **Fork & Upstream Attribution**
+>
+> Repositori ini adalah **fork pengembangan & portofolio** dari proyek original [**creative273/klipku**](https://github.com/creative273/klipku). Seluruh kredit arsitektur awal, desain, dan hak cipta karya asli sepenuhnya milik kreator [**creative273 (@misterisia)**](https://github.com/creative273/klipku).
+>
+> ### Peningkatan Engineering pada Fork Ini (`DavidTimoteus/klipku`)
+> - **Multi-Key AI Router & Cross-Provider Fallback (`backend/ai_router.py`, `backend/keys.py`):** Mendukung banyak API key per provider (mis. pool multi-key Gemini / OpenRouter / Groq) dengan auto-chunking aman untuk batas Windows Credential Manager, rotasi instan saat `429`/`401`/`403`, pemilihan model otomatis berbasis beban tugas (`auto_model`), dukungan gateway lokal (`9Router`, `OpenCode`, `OpenRouter Unlimited`, `Custom`), dan HTTP/SOCKS5 proxy.
+> - **On-Demand Offline CUDA LLM (`backend/offline_llm.py`):** Integrasi `llama.cpp` (`llama-server` GPU CUDA) + model GGUF ringan (`Qwen3-4B-Q4_K_M`) yang menyala otomatis saat dibutuhkan dan auto-unload saat idle untuk menghemat RAM/VRAM.
+> - **Sistem Subtitle Terpadu v2 (`backend/subtitle_v2.py`, `themes/*.json`):** Engine dual-mode **`gloss_v2`** (3-stop vertical gradient + outer stroke + bloom Gaussian + drop shadow + pop scale) dan **`ass_v2`**, 4 tema token JSON tervalidasi (`kacaunk`, `neon-biru`, `merah-gta`, `mono-putih`), **pewarnaan kata fleksibel berbasis posisi (Hero by Position)** langsung dari Editor, serta **auto-sensor kata + audio beep 1000 Hz**.
+> - **Auto-Thumbnail Studio Pro (`backend/thumbnail.py`):** Pemilihan frame terbaik otomatis (OpenCV YuNet face detection + Laplacian sharpness + exposure), 4 template viral (`viral_bold`, `shorts_cover`, `podcast_clean`, `cinematic_blur`), rasio `9:16` (`1080×1920`) & `16:9` (`1280×720`), dan highlight kata `*kata*` bergaya GlossWord.
+> - **GPU Hardware Encoding & Audio Broadcast (`backend/render.py`):** Auto-deteksi encoder GPU (`h264_nvenc` / `h264_qsv` / `h264_amf`, fallback mulus ke `libx264`) dan normalisasi audio EBU R128 `-14 LUFS` (`loudnorm`).
+> - **Automated Verification:** Dilengkapi test suite `test_ai_router.py`, `test_subtitle_v2_e2e.py`, dan `test_offline_and_thumb.py`.
+
+---
+
 <div align="center">
   <img src="build/icon.png" alt="Klipku Logo" width="110" height="110" />
   <h1>Klipku</h1>

@@ -1,0 +1,43 @@
+{
+  "id": "neon-biru",
+  "name": "Neon Biru",
+  "font": {
+    "family": "Kanit",
+    "file": "Kanit-BlackItalic.ttf",
+    "weight": 900,
+    "style": "italic",
+    "sizeNormal": 72,
+    "sizeHero": 82,
+    "lineHeight": 1.15,
+    "letterSpacing": 0
+  },
+  "layout": { "top": 1240, "paddingX": 40, "align": "center", "wordGap": 26 },
+  "stroke": { "color": "#070B18", "widthNormal": 6, "widthHero": 7 },
+  "gloss": {
+    "active": {
+      "stops": ["#D9FBFF", "#45E0FF", "#0077FF"],
+      "bloom": { "color": "#45E0FF", "blur": 18, "opacity": 0.60 }
+    },
+    "hero": {
+      "stops": ["#FFFFFF", "#9BFF57", "#00B140"],
+      "bloom": { "color": "#6CFF47", "blur": 22, "opacity": 0.65 },
+      "uppercase": true
+    },
+    "settled": {
+      "stops": ["#FFFFFF", "#EBF3FF", "#C9D8EE"],
+      "shadow": { "color": "#000000", "blur": 8, "dy": 3, "opacity": 0.78 }
+    },
+    "accent": {
+      "stops": ["#FFF8BE", "#FFE100", "#FF8E00"],
+      "bloom": { "color": "#FFE100", "blur": 18, "opacity": 0.55 }
+    },
+    "danger": {
+      "stops": ["#FFD6D6", "#FF3B30", "#9E0000"],
+      "bloom": { "color": "#FF3B30", "blur": 20, "opacity": 0.60 },
+      "uppercase": true
+    }
+  },
+  "counter": { "suffix": "{n}x", "kind": "active", "separator": " " },
+  "motion": { "popScale": 1.07, "popRisePx": 10, "popRotateDeg": 3.5, "decayFrames": 5.4, "alternateRotation": true },
+  "timing": { "lingerFrames": 60, "dissolveSwitchOffset": 15, "maxWordsPerChunk": 4 }
+}
