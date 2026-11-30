@@ -576,6 +576,7 @@ async function loadSettings() {
   settingsCache = st;
   fillTranscribe(st.settings);
   fillWatermark(st.settings);
+  fillCookies(st.settings);
   if (APP_VERSION && !$('app-ver-status').dataset.checked) {
     $('app-ver-status').textContent = `Versi ${APP_VERSION}`;
   }
@@ -1906,6 +1907,109 @@ $('wm-save').onclick = async () => {
     } } });
     toast(mode === 'off' ? 'Watermark dimatikan.' : 'Watermark disimpan.');
   } catch (e) { toast(e.message, true); }
+};
+
+// ---------- Pengaturan: Cookies YouTube ----------
+
+function renderCookiesFileStatus(cf) {
+  const info = cf || { exists: false, entries: 0, yt_entries: 0 };
+  const st = $('ck-file-st');
+  const del = $('ck-del');
+  if (info.exists) {
+    st.textContent = info.yt_entries
+      ? `Tersimpan (${info.yt_entries} cookies YouTube/Google)`
+      : `Tersimpan (${info.entries} baris · belum ada youtube.com)`;
+    st.className = info.yt_entries ? 'ok' : 'warn';
+    del.classList.remove('hidden');
+  } else {
+    st.textContent = 'Belum ada file';
+    st.className = 'hint';
+    del.classList.add('hidden');
+  }
+}
+
+function ckUi() {
+  const mode = $('ck-mode').value;
+  document.querySelectorAll('.ck-file').forEach((e) => e.classList.toggle('hidden', mode !== 'file'));
+  document.querySelectorAll('.ck-browser').forEach((e) => e.classList.toggle('hidden', mode !== 'browser'));
+}
+
+function fillCookies(st) {
+  $('ck-mode').value = st.cookies_mode || 'off';
+  $('ck-browser').value = st.cookies_browser || 'firefox';
+  renderCookiesFileStatus(st.cookies_file);
+  $('ck-test-st').textContent = '';
+  $('ck-test-st').className = 'hint';
+  ckUi();
+}
+
+$('ck-mode').addEventListener('change', async () => {
+  ckUi();
+  const mode = $('ck-mode').value;
+  try {
+    await api('/settings', { method: 'PUT', body: { cookies_mode: mode } });
+    $('ck-test-st').textContent = '';
+    toast(mode === 'off' ? 'Cookies YouTube dimatikan.' : 'Mode Cookies YouTube disimpan.');
+  } catch (e) { toast(e.message, true); }
+});
+
+$('ck-browser').addEventListener('change', async () => {
+  try {
+    await api('/settings', { method: 'PUT', body: { cookies_browser: $('ck-browser').value } });
+    $('ck-test-st').textContent = '';
+    toast(`Browser cookies diatur ke ${$('ck-browser').selectedOptions[0].textContent}.`);
+  } catch (e) { toast(e.message, true); }
+});
+
+$('ck-pick').onclick = () => {
+  $('ck-file-inp').value = '';
+  $('ck-file-inp').click();
+};
+
+$('ck-file-inp').addEventListener('change', async (ev) => {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  try {
+    const content = await f.text();
+    const r = await api('/settings/cookies', { method: 'PUT', body: { content } });
+    $('ck-mode').value = 'file';
+    ckUi();
+    renderCookiesFileStatus(r.cookies_file);
+    $('ck-test-st').textContent = r.message || 'Tersimpan.';
+    $('ck-test-st').className = r.yt_entries > 0 ? 'ok' : 'warn';
+    toast(r.yt_entries > 0 ? 'cookies.txt berhasil disimpan.' : (r.message || 'cookies.txt disimpan.'), r.yt_entries === 0);
+  } catch (e) {
+    toast(e.message, true);
+  }
+});
+
+$('ck-del').onclick = async () => {
+  if (!confirm('Hapus file cookies.txt yang tersimpan?')) return;
+  try {
+    const r = await api('/settings/cookies', { method: 'DELETE' });
+    $('ck-mode').value = 'off';
+    ckUi();
+    renderCookiesFileStatus(r.cookies_file);
+    $('ck-test-st').textContent = '';
+    toast('File cookies.txt dihapus.');
+  } catch (e) { toast(e.message, true); }
+};
+
+$('ck-test').onclick = async () => {
+  const b = $('ck-test');
+  const st = $('ck-test-st');
+  b.disabled = true;
+  st.textContent = 'Mengecek…';
+  st.className = 'hint';
+  try {
+    const r = await api('/settings/test-cookies', { method: 'POST' });
+    st.textContent = r.message || (r.ok ? 'OK' : 'Gagal');
+    st.className = r.ok ? 'ok' : 'bad';
+  } catch (e) {
+    st.textContent = e.message;
+    st.className = 'bad';
+  }
+  b.disabled = false;
 };
 
 // ---------- Pengaturan: yt-dlp ----------

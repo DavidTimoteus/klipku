@@ -35,7 +35,7 @@ def selftest():
     results = []
     output = output_root()
     work = output / ".work"
-    work.mkdir(exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
 
     # 1. ffmpeg punya filter ass + vstack (dipakai format Gaming)
     ok, out = run([FFMPEG, "-hide_banner", "-filters"])

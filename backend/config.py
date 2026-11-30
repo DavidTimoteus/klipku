@@ -16,6 +16,7 @@ DENO = BIN / f"deno{EXE}"
 YUNET = ENGINE / "models" / "face_detection_yunet_2023mar.onnx"
 FONTS = ENGINE / "fonts"
 DB_PATH = DATA / "klipku.db"
+COOKIES_FILE = DATA / "cookies.txt"
 SCHEMA = Path(__file__).resolve().parent / "schema.sql"
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW

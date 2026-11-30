@@ -14,7 +14,7 @@ from pathlib import Path
 
 import db
 import keys
-from config import DATA, DEFAULT_OUTPUT
+from config import COOKIES_FILE, DATA, DEFAULT_OUTPUT
 from detect import detect
 from fetch import download, safe_name
 from proc import Cancelled, Job, probe
@@ -275,7 +275,18 @@ def _run_pipeline(sid, opts, job: Job):
     _stage(sid, "fetch")
     heatmap = []
     if s["source_type"] == "url":
-        got = download(s["source_url"], work, opts["resolution"], job, ev, language=s.get("language"))
+        st_cur = db.get_settings()
+        ck_mode = st_cur.get("cookies_mode") or "off"
+        ck_browser = st_cur.get("cookies_browser") or "firefox"
+        if ck_mode == "file" and COOKIES_FILE.is_file():
+            log_line(sid, "Cookies YouTube: file cookies.txt")
+        elif ck_mode == "browser":
+            log_line(sid, f"Cookies YouTube: browser {ck_browser}")
+        got = download(
+            s["source_url"], work, opts["resolution"], job, ev,
+            language=s.get("language"),
+            cookies_mode=ck_mode, cookies_browser=ck_browser, cookies_file=COOKIES_FILE,
+        )
         src, title, heatmap = got["path"], got["title"], got.get("heatmap") or []
     else:
         src, title = Path(s["source_path"]), s["title"]

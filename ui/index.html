@@ -544,6 +544,46 @@
       <div class="row mt"><button class="ghost" id="wm-save">Simpan watermark</button><span class="hint">Berlaku untuk render berikutnya.</span></div>
     </div>
     <div class="panel">
+      <h2>Cookies YouTube <span class="hint" style="font-weight:400">(opsional)</span></h2>
+      <p class="hint">Dipakai jika YouTube menampilkan error <i>"Sign in to confirm you're not a bot"</i> atau video membutuhkan login. Disimpan lokal di laptopmu.</p>
+      <div class="grid2">
+        <div>
+          <label class="lbl" for="ck-mode">Sumber cookies</label>
+          <select id="ck-mode">
+            <option value="off">Tidak pakai (default)</option>
+            <option value="file">Upload file cookies.txt (paling stabil)</option>
+            <option value="browser" class="desktop-only">Baca otomatis dari browser</option>
+          </select>
+        </div>
+        <div class="ck-browser hidden">
+          <label class="lbl" for="ck-browser">Browser</label>
+          <select id="ck-browser">
+            <option value="firefox">Firefox (paling stabil)</option>
+            <option value="chrome">Chrome</option>
+            <option value="edge">Microsoft Edge</option>
+            <option value="brave">Brave</option>
+            <option value="opera">Opera</option>
+            <option value="safari">Safari (macOS)</option>
+          </select>
+        </div>
+        <div class="ck-file hidden">
+          <span class="lbl">File cookies.txt</span>
+          <div class="row wrap">
+            <input id="ck-file-inp" type="file" accept=".txt,text/plain" class="hidden">
+            <button class="ghost sm" id="ck-pick" type="button">Pilih file cookies.txt</button>
+            <button class="ghost sm hidden" id="ck-del" type="button">Hapus</button>
+            <span class="hint" id="ck-file-st">Belum ada file</span>
+          </div>
+        </div>
+      </div>
+      <p class="hint ck-file hidden">Ekspor dari browser yang sudah login YouTube pakai ekstensi <b>Get cookies.txt LOCALLY</b> (format Netscape).</p>
+      <p class="hint ck-browser hidden">Jika Chrome/Edge di Windows gagal terbaca karena terkunci/enkripsi terbaru, tutup browser dulu, pakai Firefox, atau pilih mode <b>Upload file cookies.txt</b>.</p>
+      <div class="row mt wrap">
+        <button class="ghost sm" id="ck-test" type="button">Tes cookies</button>
+        <span class="hint" id="ck-test-st"></span>
+      </div>
+    </div>
+    <div class="panel">
       <h2>Folder hasil</h2>
       <div class="row"><code id="outdir"></code><button class="ghost sm desktop-only" id="pick-out">Ganti folder</button></div>
     </div>

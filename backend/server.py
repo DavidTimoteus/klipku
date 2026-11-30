@@ -35,10 +35,10 @@ import keys  # noqa: E402
 import pipeline  # noqa: E402
 import styles  # noqa: E402
 from variants import Format, Resolution, router as export_router  # noqa: E402
-from config import DENO, FFMPEG, GITHUB_REPO, PROVIDERS, SHELL_VERSION, TOKEN, YUNET  # noqa: E402
+from config import COOKIES_FILE, DENO, FFMPEG, GITHUB_REPO, PROVIDERS, SHELL_VERSION, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.include_router(export_router)
 app.add_middleware(
@@ -124,6 +124,8 @@ class SettingsIn(BaseModel):
     transcribe_mode: str | None = None
     whisper_model: str | None = None
     watermark: WatermarkIn | None = None
+    cookies_mode: str | None = None
+    cookies_browser: str | None = None
     caption_style_id: str | None = None
     provider: str | None = None
     model: str | None = None
@@ -136,16 +138,19 @@ class SettingsIn(BaseModel):
 
 @app.get("/settings")
 def get_settings():
+    import fetch
     import whisper_local
     st = db.get_settings()
     st["output_dir_effective"] = str(pipeline.output_root())
     st["watermark_image"] = pipeline.WATERMARK_IMG.exists()
+    st["cookies_file"] = fetch.cookies_file_info(COOKIES_FILE)
     st["whisper"] = whisper_local.status()
     return {"settings": st, "keys": keys.status(PROVIDERS), "providers": PROVIDERS}
 
 
 @app.put("/settings")
 def put_settings(body: SettingsIn):
+    import fetch
     data = body.model_dump(exclude_unset=True)
     if "resolution" in data and data["resolution"] is None:
         raise HTTPException(400, "Pilih resolusi video")
@@ -153,6 +158,10 @@ def put_settings(body: SettingsIn):
         raise HTTPException(400, "provider tidak dikenal")
     if "transcribe_mode" in data and data["transcribe_mode"] not in ("online", "offline"):
         raise HTTPException(400, "mode transkrip tidak dikenal")
+    if "cookies_mode" in data and data["cookies_mode"] not in fetch.COOKIES_MODES:
+        raise HTTPException(400, "mode cookies tidak dikenal")
+    if "cookies_browser" in data and data["cookies_browser"] not in fetch.COOKIES_BROWSERS:
+        raise HTTPException(400, "browser cookies tidak dikenal")
     if "whisper_model" in data:
         import whisper_local
         if data["whisper_model"] not in whisper_local.MODELS:
@@ -187,6 +196,49 @@ def put_key(provider: str, body: KeyIn):
         raise HTTPException(404, "provider tidak dikenal")
     keys.set_(provider, body.key)
     return {"ok": True, "keys": keys.status(PROVIDERS)}
+
+
+class CookiesIn(BaseModel):
+    content: str
+
+
+@app.put("/settings/cookies")
+def put_cookies(body: CookiesIn):
+    """Simpan file Netscape cookies.txt ke folder data lokal (tidak pernah diekspos ulang)."""
+    import os
+    import fetch
+
+    raw = body.content or ""
+    if len(raw.encode("utf-8", errors="ignore")) > 5 * 1024 * 1024:
+        raise HTTPException(400, "File cookies.txt terlalu besar (maks 5 MB).")
+    ok, total, yt, msg = fetch.validate_cookies_text(raw)
+    if not ok:
+        raise HTTPException(400, msg)
+    COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    COOKIES_FILE.write_text(raw, encoding="utf-8")
+    if os.name != "nt":
+        try:
+            os.chmod(COOKIES_FILE, 0o600)
+        except OSError:
+            pass
+    db.set_setting("cookies_mode", "file")
+    return {"ok": True, "message": msg, "yt_entries": yt, "entries": total, "cookies_file": fetch.cookies_file_info(COOKIES_FILE)}
+
+
+@app.delete("/settings/cookies")
+def delete_cookies():
+    import fetch
+    COOKIES_FILE.unlink(missing_ok=True)
+    if db.get_settings().get("cookies_mode") == "file":
+        db.set_setting("cookies_mode", "off")
+    return {"ok": True, "cookies_file": fetch.cookies_file_info(COOKIES_FILE)}
+
+
+@app.post("/settings/test-cookies")
+def test_cookies():
+    import fetch
+    st = db.get_settings()
+    return fetch.test_cookies_config(st.get("cookies_mode") or "off", st.get("cookies_browser") or "firefox", COOKIES_FILE)
 
 
 class PathIn(BaseModel):
