@@ -57,6 +57,25 @@ def cookies_file_info(path: Path) -> dict:
         return {"exists": False, "entries": 0, "yt_entries": 0, "size": 0}
 
 
+def _test_browser_cookies(browser: str) -> dict:
+    if browser not in COOKIES_BROWSERS:
+        return {"ok": False, "message": f"Browser tidak dikenal: {browser}"}
+    try:
+        from yt_dlp.cookies import extract_cookies_from_browser
+        jar = extract_cookies_from_browser(browser)
+        total, yt = 0, 0
+        for c in jar:
+            total += 1
+            dom = (getattr(c, "domain", "") or "").lower()
+            if "youtube.com" in dom or "youtu.be" in dom or "google.com" in dom:
+                yt += 1
+        if yt == 0:
+            return {"ok": False, "message": f"Browser {browser} terbaca ({total} cookies), tapi tidak ada sesi login YouTube."}
+        return {"ok": True, "message": f"Berhasil! Terbaca {yt} cookies YouTube/Google dari {browser}."}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": _friendly_browser_cookie_error(_ANSI_RE.sub("", str(e)).strip(), browser)}
+
+
 def test_cookies_config(mode: str, browser: str, cookies_file: Path) -> dict:
     """Uji apakah cookies (file atau browser) bisa dibaca oleh yt-dlp."""
     if mode == "off":
@@ -67,27 +86,7 @@ def test_cookies_config(mode: str, browser: str, cookies_file: Path) -> dict:
         ok, total, yt, msg = validate_cookies_text(cookies_file.read_text(encoding="utf-8", errors="ignore"))
         return {"ok": ok and yt > 0, "message": msg, "entries": total, "yt_entries": yt}
     if mode == "browser":
-        if browser not in COOKIES_BROWSERS:
-            return {"ok": False, "message": f"Browser tidak dikenal: {browser}"}
-        try:
-            from yt_dlp.cookies import extract_cookies_from_browser
-            jar = extract_cookies_from_browser(browser)
-            total = 0
-            yt = 0
-            for c in jar:
-                total += 1
-                dom = (getattr(c, "domain", "") or "").lower()
-                if "youtube.com" in dom or "google.com" in dom:
-                    yt += 1
-            if yt == 0:
-                return {
-                    "ok": False,
-                    "message": f"Browser {browser} terbaca ({total} cookies), tapi tidak ada sesi login YouTube. Login YouTube dulu di {browser}.",
-                }
-            return {"ok": True, "message": f"Berhasil! Terbaca {yt} cookies YouTube/Google dari {browser}."}
-        except Exception as e:  # noqa: BLE001
-            raw = _ANSI_RE.sub("", str(e)).strip()
-            return {"ok": False, "message": _friendly_browser_cookie_error(raw, browser)}
+        return _test_browser_cookies(browser)
     return {"ok": False, "message": "Mode cookies tidak dikenal."}
 
 
@@ -150,10 +149,73 @@ def build_format(resolution: str, language: str | None = None) -> str:
     return "/".join(fmt_parts)
 
 
+def _read_proxy_url() -> str:
+    try:
+        import db
+        return str(db.get_settings().get("proxy_url") or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _build_ytdlp_opts(work: Path, fmt: str, proxy_url: str, cookies_mode: str, cookies_browser: str,
+                      cookies_file: Path | None, hook) -> dict:
+    opts = {
+        "format": fmt, "merge_output_format": "mp4", "outtmpl": str(work / "source.%(ext)s"),
+        "ffmpeg_location": str(BIN), "noplaylist": True, "quiet": True, "no_warnings": True,
+        "noprogress": True, "progress_hooks": [hook], "socket_timeout": 30, "retries": 3, "overwrites": True,
+    }
+    if proxy_url:
+        opts["proxy"] = proxy_url
+    legacy_cookies = work.parent.parent / "cookies.txt"
+    if cookies_mode == "file" and cookies_file and cookies_file.is_file():
+        opts["cookiefile"] = str(cookies_file)
+    elif cookies_mode == "browser" and cookies_browser in COOKIES_BROWSERS:
+        opts["cookiesfrombrowser"] = (cookies_browser,)
+    elif legacy_cookies.is_file():
+        opts["cookiefile"] = str(legacy_cookies)
+    return opts
+
+
+def _extract_heatmap(info: dict) -> list[dict]:
+    heatmap = []
+    for h in (info.get("heatmap") or []):
+        try:
+            s_, e_, v_ = float(h["start_time"]), float(h["end_time"]), float(h["value"])
+            if e_ > s_:
+                heatmap.append({"s": round(s_, 2), "e": round(e_, 2), "v": round(max(0.0, min(1.0, v_)), 3)})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return heatmap
+
+
+def _download_with_fallbacks(url: str, work: Path, fmt: str, opts: dict, proxy_url: str,
+                             cookies_mode: str, cookies_browser: str, cookies_file: Path | None, job, emit):
+    import fetch_fallback
+    import yt_dlp
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            return info, Path(ydl.prepare_filename(info)).with_suffix(".mp4")
+    except Cancelled:
+        raise
+    except Exception as primary_err:  # noqa: BLE001
+        if job.cancelled.is_set():
+            raise Cancelled() from None
+        emit("progress", stage="fetch", pct=15.0, detail="Mencoba rotasi client YouTube (cadangan)…")
+        res = fetch_fallback.try_client_rotation(url, opts, job)
+        if res is None:
+            emit("progress", stage="fetch", pct=20.0, detail="Mencoba mesin cadangan yt-dlp.exe…")
+            res = fetch_fallback.try_backup_binary(
+                url, work, fmt, cookies_mode=cookies_mode, cookies_browser=cookies_browser,
+                cookies_file=cookies_file, proxy_url=proxy_url, job=job,
+            )
+        if res is not None:
+            return res
+        raise RuntimeError(_friendly_download_error(str(primary_err), cookies_mode, cookies_browser)) from None
+
+
 def download(url: str, work: Path, resolution: str, job, emit, language: str | None = None,
              cookies_mode: str = "off", cookies_browser: str = "firefox", cookies_file: Path | None = None) -> dict:
-    import yt_dlp
-
     def hook(d):
         if job.cancelled.is_set():
             raise Cancelled()
@@ -164,48 +226,13 @@ def download(url: str, work: Path, resolution: str, job, emit, language: str | N
                 emit("progress", stage="fetch", pct=round(got * 100 / total, 1),
                      detail=f"Mengunduh video · {got / 1e6:.0f} dari {total / 1e6:.0f} MB")
 
-    opts = {
-        "format": build_format(resolution, language),
-        "merge_output_format": "mp4",
-        "outtmpl": str(work / "source.%(ext)s"),
-        "ffmpeg_location": str(BIN),
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-        "progress_hooks": [hook],
-        "socket_timeout": 30,
-        "retries": 3,
-        "overwrites": True,
-    }
-    legacy_cookies = work.parent.parent / "cookies.txt"
-    if cookies_mode == "file" and cookies_file and cookies_file.is_file():
-        opts["cookiefile"] = str(cookies_file)
-    elif cookies_mode == "browser" and cookies_browser in COOKIES_BROWSERS:
-        opts["cookiesfrombrowser"] = (cookies_browser,)
-    elif legacy_cookies.is_file():
-        opts["cookiefile"] = str(legacy_cookies)
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            path = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
-    except Cancelled:
-        raise
-    except Exception as e:  # noqa: BLE001
-        if job.cancelled.is_set():  # yt-dlp membungkus exception dari hook
-            raise Cancelled() from None
-        raise RuntimeError(_friendly_download_error(str(e), cookies_mode, cookies_browser)) from None
+    fmt = build_format(resolution, language)
+    proxy_url = _read_proxy_url()
+    opts = _build_ytdlp_opts(work, fmt, proxy_url, cookies_mode, cookies_browser, cookies_file, hook)
+    info, path = _download_with_fallbacks(url, work, fmt, opts, proxy_url, cookies_mode, cookies_browser, cookies_file, job, emit)
     if not path.exists():
         cands = sorted(work.glob("source.*"), key=lambda p: p.stat().st_size, reverse=True)
         if not cands:
             raise RuntimeError("Download selesai tapi file video tidak ditemukan")
         path = cands[0]
-    heatmap = []
-    for h in (info.get("heatmap") or []):
-        try:
-            s_, e_, v_ = float(h["start_time"]), float(h["end_time"]), float(h["value"])
-            if e_ > s_:
-                heatmap.append({"s": round(s_, 2), "e": round(e_, 2), "v": round(max(0.0, min(1.0, v_)), 3)})
-        except (KeyError, TypeError, ValueError):
-            continue
-    return {"path": path, "title": info.get("title") or "video", "heatmap": heatmap}
+    return {"path": path, "title": info.get("title") or "video", "heatmap": _extract_heatmap(info)}

@@ -315,6 +315,34 @@ def generate_thumbnail(
     return png_bytes
 
 
+def extract_scene_strip(src: Path, start_s: float, end_s: float, count: int = 8) -> list[dict]:
+    """Ekstrak 8 frame scene kandidat (JPEG kecil base64 + timestamp) untuk Thumbnail Scene Picker."""
+    dur = max(0.5, end_s - start_s)
+    n = max(3, min(12, int(count)))
+    cap = cv2.VideoCapture(str(src))
+    out: list[dict] = []
+    try:
+        for i in range(n):
+            ts = round(start_s + dur * (i + 0.5) / n, 2)
+            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, ts) * 1000.0)
+            ok, bgr = cap.read()
+            if not ok or bgr is None:
+                continue
+            h, w = bgr.shape[:2]
+            tw = 240
+            th = max(80, round(tw * h / max(1, w)))
+            small = cv2.resize(bgr, (tw, th), interpolation=cv2.INTER_AREA)
+            ok_enc, buf = cv2.imencode(".jpg", small, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+            if ok_enc:
+                out.append({
+                    "ts": ts,
+                    "data_url": "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii"),
+                })
+    finally:
+        cap.release()
+    return out
+
+
 def generate_variants(
     src: Path,
     clip: dict,

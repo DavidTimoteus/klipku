@@ -740,6 +740,7 @@ async function loadSettings() {
     };
   }
   syncQuickWatermarkUi(st.settings);
+  if (typeof window.syncV5Settings === 'function') window.syncV5Settings(st.settings);
   if ($('set-vfx-flash')) {
     $('set-vfx-flash').checked = Boolean(st.settings.vfx_peak_flash);
     $('set-vfx-flash').onchange = async () => {
@@ -1618,6 +1619,11 @@ async function openEditor(cid) {
   ED.words = r.words;
   ED.overrides = JSON.parse(r.clip.caption_overrides || '{}');
   ED.wordStyles = JSON.parse(r.clip.word_styles || '{}');
+  ED.wordTimings = JSON.parse(r.clip.word_timings || '{}');
+  ED.subPos = JSON.parse(r.clip.sub_pos || '{}');
+  ED.outroOn = r.clip.outro_on != null ? Boolean(r.clip.outro_on) : Boolean(settingsCache && settingsCache.settings && settingsCache.settings.outro && settingsCache.settings.outro.enabled);
+  ED.dirty = false;
+  if ($('ed-dirty-badge')) $('ed-dirty-badge').classList.add('hidden');
   ED.subEngine = r.clip.subtitle_engine || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_engine) || 'gloss_v2';
   ED.subTheme = r.clip.subtitle_theme || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_theme) || 'kacaunk';
   ED.subMotion = r.clip.subtitle_motion || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_motion) || 'kacaunk_duo_alt';
@@ -1684,6 +1690,7 @@ async function openEditor(cid) {
   renderPresets();
   renderWords();
   fillCustomForm(edStyle());
+  if (typeof window.syncV5OnOpen === 'function') window.syncV5OnOpen();
   drawOverlay();
 }
 
@@ -1841,7 +1848,11 @@ function drawOverlay() {
     if (gcIsManual()) y = ED.gamingCrop.swap ? 1 - gcSplit() : gcSplit();
     else if (shot?.kind === 'gaming') y = shot.top / currentLayout.height;
   }
+  const sp = ED.subPos || {};
+  if (sp.y != null) y = sp.y;
   cap.style.top = `${y * 100}%`;
+  cap.style.left = `${(sp.x != null ? sp.x : 0.5) * 100}%`;
+  cap.style.transform = `translate(-50%, -50%) scale(${sp.scale || 1})`;
   drawPipAndWatermarkPreview(stage);
   if ($('ed-subs').checked) {
     const useV2 = (ED.subEngine || 'gloss_v2') !== 'classic';
@@ -2025,6 +2036,7 @@ function _syncWordStyleBar() {
   lbl.textContent = `Kata #${ED.selectedWordIdx}: "${(ED.overrides[ED.selectedWordIdx] ?? (w && w.orig) ?? '')}"${ws.role ? ` [${ws.role}]` : ''}`;
   if ($('ed-ws-color') && _wsPreviewColor(ws)) $('ed-ws-color').value = _wsPreviewColor(ws);
   if ($('ed-ws-upper')) $('ed-ws-upper').checked = Boolean(ws.uppercase || ws.role === 'hero' || ws.role === 'danger');
+  if (typeof window.syncV5WordTimingBar === 'function') window.syncV5WordTimingBar(w);
 }
 
 function _applyWordStyle(patch) {
@@ -2365,8 +2377,10 @@ function edPayload() {
   return {
     hook_title: $('ed-title').value, title_overlay: $('ed-title-ov').checked, subtitle_on: $('ed-subs').checked,
     caption_style_id: ED.styleId, caption_overrides: ED.overrides,
-    word_styles: ED.wordStyles || {}, subtitle_engine: ED.subEngine || 'gloss_v2',
-    subtitle_theme: ED.subTheme || 'kacaunk', subtitle_motion: ED.subMotion || 'kacaunk_spring',
+    word_styles: ED.wordStyles || {}, word_timings: ED.wordTimings || {}, sub_pos: ED.subPos || {},
+    outro_on: Boolean(ED.outroOn),
+    subtitle_engine: ED.subEngine || 'gloss_v2',
+    subtitle_theme: ED.subTheme || 'kacaunk', subtitle_motion: ED.subMotion || 'kacaunk_duo_alt',
     vfx_peak_flash: Boolean(ED.vfxFlash), vfx_sfx_hits: Boolean(ED.vfxSfx),
     format: ED.format, face_tracking: $('ed-face').checked, gaming_split: gcSplit(), gaming_crop: ED.gamingCrop,
     hook_clip_on: $('ed-hook-clip').checked, peak_s: ED.peak, format_options: ED.formatOptions,
@@ -2380,6 +2394,8 @@ async function edSave(render) {
   const payload = edPayload();
   try {
     await api(`/clips/${ED.clip.id}`, { method: 'PATCH', body: payload });
+    ED.dirty = false;
+    if ($('ed-dirty-badge')) $('ed-dirty-badge').classList.add('hidden');
     if (render) {
       await api(`/clips/${ED.clip.id}/render`, { method: 'POST' });
       toast(`Klip #${ED.clip.rank} masuk antrian render.`);
@@ -2391,7 +2407,11 @@ async function edSave(render) {
 }
 $('ed-save').onclick = () => edSave(false);
 $('ed-render').onclick = () => edSave(true);
-$('ed-back').onclick = () => openSession(ED.clip.session_id);
+$('ed-back').onclick = () => {
+  if (ED.dirty && !confirm('Ada perubahan yang belum disimpan. Yakin keluar tanpa menyimpan?')) return;
+  ED.dirty = false;
+  openSession(ED.clip.session_id);
+};
 
 // ---------- Pengaturan: transkrip offline ----------
 
@@ -3160,15 +3180,23 @@ function drawPipAndWatermarkPreview(stage) {
     wmEl.classList.toggle('hidden', !showWm);
     if (showWm) {
       const pos = wm.position || 'tr';
+      const sw = stage.clientWidth || 260;
+      const sh = stage.clientHeight || 460;
+      const wFrac = Math.max(0.06, Math.min(0.55, Number(wm.size || 0.16)));
+      const boxW = wm.mode === 'image' ? sw * wFrac : 110;
+      const fx = pos === 'custom' ? Number(wm.x ?? 0.94) : (pos.includes('l') ? 0.04 : 0.96);
+      const fy = pos === 'custom' ? Number(wm.y ?? 0.04) : (pos.includes('t') ? 0.04 : 0.92);
+      const leftPx = Math.max(0, Math.min(sw - boxW, (sw - boxW) * fx));
+      const topPx = Math.max(0, Math.min(sh - 36, (sh - 36) * fy));
       Object.assign(wmEl.style, {
-        left: pos.includes('l') ? '4%' : 'auto', right: pos.includes('r') ? '4%' : 'auto',
-        top: pos.includes('t') ? '4%' : 'auto', bottom: pos.includes('b') ? '4%' : 'auto',
-        width: wm.mode === 'image' ? `${Math.round((wm.size || 0.16) * 100)}%` : 'auto',
+        left: `${leftPx}px`, top: `${topPx}px`, right: 'auto', bottom: 'auto',
+        width: wm.mode === 'image' ? `${Math.round(wFrac * 100)}%` : 'auto',
         opacity: String(wm.opacity || 0.85),
       });
       wmEl.innerHTML = '';
       if (wm.mode === 'image') wmEl.append(el('img', { src: `${media('/settings/watermark-image')}&r=${_wmRev}`, alt: 'Watermark' }));
-      else wmEl.append(el('span', { style: `font-size:${Math.max(10, Math.round((stage.clientHeight || 400) * 0.032))}px` }, wm.text));
+      else wmEl.append(el('span', { style: `font-size:${Math.max(10, Math.round(sh * 0.032))}px` }, wm.text));
+      wmEl.append(el('i', { class: 'ov-resize-h', 'data-resize': 'wm', title: 'Tarik untuk ubah ukuran watermark' }));
     }
   }
 }

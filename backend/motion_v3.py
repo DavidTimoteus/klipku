@@ -109,8 +109,8 @@ def spring_ease(t: float, omega: float = 14.5, zeta: float = 0.56) -> float:
 
 
 def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: int, y_px: int,
-                          word_gap: int, pad_x: int) -> list[dict]:
-    """Hitung pusat (cx, cy) float tetap untuk tiap kata dalam chunk (zero-jitter layout)."""
+                          word_gap: int, pad_x: int, center_x_frac: float = 0.5) -> list[dict]:
+    """Hitung pusat (cx, cy) float tetap untuk tiap kata dalam chunk (zero-jitter + dukungan custom X/Y)."""
     max_line_w = max(200, width - pad_x * 2)
     rows: list[list[tuple[int, Image.Image]]] = []
     cur_row: list[tuple[int, Image.Image]] = []
@@ -129,11 +129,12 @@ def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: i
     row_hs = [max(im.height for _, im in r) for r in rows]
     total_h = sum(row_hs)
     cur_y = max(28, min(height - total_h - 28, y_px - total_h // 2))
+    target_cx = max(0.08, min(0.92, float(center_x_frac))) * width
 
     anchors: list[dict] = [{} for _ in base_sprites]
     for row, rh in zip(rows, row_hs):
         rw = sum(im.width for _, im in row) + word_gap * (len(row) - 1)
-        cx_left = max(pad_x, (width - rw) // 2)
+        cx_left = max(pad_x, min(width - pad_x - rw, int(round(target_cx - rw / 2.0))))
         for idx, im in row:
             cy_top = cur_y + (rh - im.height) // 2
             anchors[idx] = {

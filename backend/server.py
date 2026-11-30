@@ -117,14 +117,29 @@ class WatermarkIn(BaseModel):
     mode: str = "off"
     text: str = ""
     position: str = "tr"
+    x: float = 0.94
+    y: float = 0.04
     opacity: float = 0.85
     size: float = 0.18
+
+
+class OutroIn(BaseModel):
+    enabled: bool = False
+    mode: str = "auto_card"
+    transition: str = "fade"
+    duration_s: float = 2.5
+    transition_s: float = 0.6
+    title: str = "FOLLOW & SUBSCRIBE!"
+    subtitle: str = ""
+    bg_color: str = "#0B0F19"
+    accent_color: str = "#FFE100"
 
 
 class SettingsIn(BaseModel):
     transcribe_mode: str | None = None
     whisper_model: str | None = None
     watermark: WatermarkIn | None = None
+    outro: OutroIn | None = None
     cookies_mode: str | None = None
     cookies_browser: str | None = None
     caption_style_id: str | None = None
@@ -171,10 +186,14 @@ def list_subtitle_themes():
 @app.get("/settings")
 def get_settings():
     import fetch
+    import fetch_fallback
+    import outro_engine
     import whisper_local
     st = db.get_settings()
     st["output_dir_effective"] = str(pipeline.output_root())
     st["watermark_image"] = pipeline.WATERMARK_IMG.exists()
+    st["outro_media"] = outro_engine.outro_status()
+    st["downloader"] = fetch_fallback.backup_status()
     st["cookies_file"] = fetch.cookies_file_info(COOKIES_FILE)
     st["whisper"] = whisper_local.status()
     st["whisper_cuda_ready"] = whisper_local.cuda_available()
@@ -225,12 +244,20 @@ def put_settings(body: SettingsIn):
         if data["whisper_model"] not in whisper_local.MODELS:
             raise HTTPException(400, "model tidak dikenal")
     if body.watermark is not None:
-        data["watermark"] = w = body.watermark.model_dump()  # isi default untuk field yang tidak dikirim
-        if w["mode"] not in ("off", "text", "image") or w["position"] not in ("tl", "tr", "bl", "br"):
+        data["watermark"] = w = body.watermark.model_dump()
+        if w["mode"] not in ("off", "text", "image") or w["position"] not in ("tl", "tr", "bl", "br", "custom"):
             raise HTTPException(400, "pengaturan watermark tidak valid")
+        w["x"] = round(max(0.0, min(1.0, float(w.get("x", 0.94)))), 4)
+        w["y"] = round(max(0.0, min(1.0, float(w.get("y", 0.04)))), 4)
         w["opacity"] = max(0.05, min(1.0, float(w["opacity"])))
-        w["size"] = max(0.05, min(0.5, float(w["size"])))
+        w["size"] = max(0.05, min(0.55, float(w["size"])))
         w["text"] = (w["text"] or "")[:60]
+    if body.outro is not None:
+        data["outro"] = o = body.outro.model_dump()
+        o["duration_s"] = max(1.2, min(8.0, float(o.get("duration_s", 2.5))))
+        o["transition_s"] = max(0.25, min(1.2, float(o.get("transition_s", 0.6))))
+        o["title"] = (o.get("title") or "")[:40]
+        o["subtitle"] = (o.get("subtitle") or "")[:48]
     if data.get("output_dir"):
         p = Path(data["output_dir"])
         try:
@@ -855,6 +882,9 @@ class ClipPatch(BaseModel):
     start_s: float | None = None
     end_s: float | None = None
     word_styles: dict[str, dict] | None = None
+    word_timings: dict[str, dict] | None = None
+    sub_pos: dict[str, float] | None = None
+    outro_on: bool | None = None
     subtitle_engine: str | None = None
     subtitle_theme: str | None = None
     subtitle_motion: str | None = None
@@ -902,6 +932,13 @@ def patch_clip(cid: str, body: ClipPatch):
     if "word_styles" in data:
         clean_ws = {str(int(k)): v for k, v in (data["word_styles"] or {}).items() if k.isascii() and k.isdecimal() and len(k) < 12 and isinstance(v, dict) and v}
         data["word_styles"] = json.dumps(clean_ws, ensure_ascii=False)
+    if "word_timings" in data:
+        clean_wt = {str(int(k)): v for k, v in (data["word_timings"] or {}).items() if k.isascii() and k.isdecimal() and len(k) < 12 and isinstance(v, dict)}
+        data["word_timings"] = json.dumps(clean_wt, ensure_ascii=False)
+    if "sub_pos" in data:
+        data["sub_pos"] = json.dumps(data["sub_pos"] or {})
+    if "outro_on" in data and data["outro_on"] is not None:
+        data["outro_on"] = 1 if data["outro_on"] else 0
     if "subtitle_engine" in data and data["subtitle_engine"] not in (None, "", "gloss_v2", "ass_v2", "classic"):
         raise HTTPException(400, "engine subtitle tidak dikenal")
     if "vfx_peak_flash" in data and data["vfx_peak_flash"] is not None:
@@ -1129,6 +1166,7 @@ def clip_words(cid: str, start_s: float | None = None, end_s: float | None = Non
     fc = json.loads(ct["path"]).get("facecam") if ct else None
     words = json.loads(tr["words"]) if tr else []
     ov = json.loads(c["caption_overrides"] or "{}")
+    wt_map = json.loads(c.get("word_timings") or "{}")
 
     from render import clip_segments
 
@@ -1155,10 +1193,14 @@ def clip_words(cid: str, start_s: float | None = None, end_s: float | None = Non
             if w["e"] <= ss or w["s"] >= se:
                 continue
             ws, we = max(w["s"], ss), min(w["e"], se)
+            rel_s, rel_e = round(offset + ws - ss, 3), round(offset + we - ss, 3)
+            wt = wt_map.get(str(i))
+            if isinstance(wt, dict):
+                rel_s = round(float(wt.get("s", rel_s)), 3)
+                rel_e = round(max(rel_s + 0.05, float(wt.get("e", rel_e))), 3)
             out.append({
                 "i": i, "orig": w["t"], "t": ov.get(str(i), w["t"]),
-                "s": round(offset + ws - ss, 3), "e": round(offset + we - ss, 3),
-                "src_s": round(ws, 3), "seg": si,
+                "s": rel_s, "e": rel_e, "src_s": round(ws, 3), "seg": si,
             })
         offset += se - ss
     return {
@@ -1431,6 +1473,70 @@ def clip_thumbnail(cid: str, body: ThumbnailIn):
     if out_png is not None:
         hdrs["X-Klipku-Thumb-Path"] = str(out_png)
     return Response(png_bytes, media_type="image/png", headers=hdrs)
+
+
+class OutroUploadIn(BaseModel):
+    filename: str
+    data_url: str
+
+
+@app.post("/settings/outro-upload")
+def upload_outro_media(body: OutroUploadIn):
+    import base64
+    import outro_engine
+    raw_b64 = (body.data_url or "").split(",", 1)[-1].strip()
+    if not raw_b64:
+        raise HTTPException(400, "File outro kosong")
+    try:
+        st_outro = outro_engine.save_outro_media(body.filename, base64.b64decode(raw_b64))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    st = db.get_settings()
+    o = dict(st.get("outro") or {})
+    o["mode"] = "media"
+    o["enabled"] = True
+    db.set_setting("outro", o)
+    return {"ok": True, "outro": o, "outro_media": st_outro}
+
+
+@app.delete("/settings/outro-media")
+def delete_outro_media():
+    import outro_engine
+    outro_engine.clear_outro_media()
+    st = db.get_settings()
+    o = dict(st.get("outro") or {})
+    if o.get("mode") == "media":
+        o["mode"] = "auto_card"
+        db.set_setting("outro", o)
+    return {"ok": True, "outro_media": outro_engine.outro_status()}
+
+
+@app.get("/settings/downloader/status")
+def downloader_status():
+    import fetch_fallback
+    return fetch_fallback.backup_status()
+
+
+@app.post("/settings/downloader/install-backup")
+def install_backup_downloader():
+    import fetch_fallback
+    try:
+        return fetch_fallback.install_backup_binary()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(422, f"Gagal mengunduh mesin cadangan yt-dlp: {exc}") from exc
+
+
+@app.get("/clips/{cid}/scene-strip")
+def clip_scene_strip(cid: str, count: int = 8):
+    import thumbnail
+    row = db.one("SELECT c.*, s.source_path FROM clips c JOIN sessions s ON s.id=c.session_id WHERE c.id=?", (cid,))
+    if not row:
+        raise HTTPException(404, "klip tidak ada")
+    src = Path(row["source_path"] or "")
+    if not src.is_file():
+        raise HTTPException(404, "Video sumber sudah tidak tersedia")
+    scenes = thumbnail.extract_scene_strip(src, float(row.get("start_s") or 0), float(row.get("end_s") or 5), count=count)
+    return {"scenes": scenes}
 
 
 @app.get("/offline-ai/status")

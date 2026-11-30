@@ -363,12 +363,17 @@ def _render_settings() -> dict:
 def _watermark_overlay(graph: str, wm_idx: int, W: int, H: int, wm: dict) -> tuple[str, str, list, int]:
     if wm.get("mode") != "image" or not wm.get("image") or not Path(wm["image"]).exists():
         return graph, "base", [], wm_idx
-    ww = even(W * float(wm.get("size", 0.18)))
+    ww = even(W * max(0.05, min(0.55, float(wm.get("size", 0.18)))))
     op = max(0.05, min(1.0, float(wm.get("opacity", 0.85))))
     m = round(W * 0.03)
     pos = wm.get("position", "tr")
-    ox = f"{m}" if pos in ("tl", "bl") else f"W-w-{m}"
-    oy = f"{m}" if pos in ("tl", "tr") else f"H-h-{m}"
+    if pos == "custom":
+        fx = max(0.0, min(1.0, float(wm.get("x", 0.04))))
+        fy = max(0.0, min(1.0, float(wm.get("y", 0.04))))
+        ox, oy = f"(W-w)*{fx:.4f}", f"(H-h)*{fy:.4f}"
+    else:
+        ox = f"{m}" if pos in ("tl", "bl") else f"W-w-{m}"
+        oy = f"{m}" if pos in ("tl", "tr") else f"H-h-{m}"
     graph += (f";[{wm_idx}:v]scale={ww}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa={op:.2f}[wm];"
               f"[base][wm]overlay={ox}:{oy}:format=auto[basew]")
     return graph, "basew", ["-loop", "1", "-i", str(wm["image"])], wm_idx + 1
@@ -394,13 +399,14 @@ def _ass_overlay(graph: str, base_label: str, out_lbl: str, clip: dict, words, W
 
 def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: int, H: int, work: Path,
                    sub_theme: str, overrides: dict, word_styles: dict, cap_pos, style, censor_on: bool,
-                   preview: bool, preview_t, motion_preset: str = "kacaunk_duo_alt"):
+                   preview: bool, preview_t, motion_preset: str = "kacaunk_duo_alt",
+                   word_timings: dict | None = None, sub_pos: dict | None = None):
     import subtitle_v2
     ov_path, beep_windows = subtitle_v2.build_gloss_overlay_concat(
         words, segs, W, H, work, sub_theme, overrides=overrides, word_styles=word_styles,
         positions=cap_pos, style_pos_y=float((style or {}).get("position_y", 0.70)),
         censor_enabled=censor_on, preview_t=(preview_t if preview else None),
-        motion_preset=motion_preset,
+        motion_preset=motion_preset, word_timings=word_timings, sub_pos=sub_pos,
     )
     is_concat = ov_path.suffix.lower() == ".txt"
     extra = ["-f", "concat", "-safe", "0", "-i", str(ov_path)] if (not preview and is_concat) else ["-i", str(ov_path)]
@@ -413,25 +419,29 @@ def _clip_flag(clip: dict, st_global: dict, key: str, default: bool = False) -> 
     return bool(val) if val is not None else bool(st_global.get(key, default))
 
 
+def _json_obj(raw) -> dict:
+    try:
+        return json.loads(raw or "{}")
+    except ValueError:
+        return {}
+
+
 def _overlay_config(clip: dict, wm: dict, st_global: dict) -> dict:
-    import json
     subs = bool(clip.get("subtitle_on", 1))
     sub_engine = clip.get("subtitle_engine") or st_global.get("subtitle_engine") or "gloss_v2"
     use_gloss = subs and sub_engine == "gloss_v2"
-    has_title = bool(clip.get("title_overlay") and clip.get("hook_title"))
-    has_wm_txt = bool(wm.get("mode") == "text" and wm.get("text", "").strip())
+    need_ass = (subs and not use_gloss) or bool(clip.get("title_overlay") and clip.get("hook_title")) or (wm.get("mode") == "text" and bool(wm.get("text", "").strip()))
     return {
-        "subs": subs,
-        "sub_engine": sub_engine,
+        "subs": subs, "sub_engine": sub_engine, "use_gloss": use_gloss, "need_ass": need_ass,
         "sub_theme": clip.get("subtitle_theme") or st_global.get("subtitle_theme") or "kacaunk",
         "sub_motion": clip.get("subtitle_motion") or st_global.get("subtitle_motion") or "kacaunk_duo_alt",
         "vfx_flash": _clip_flag(clip, st_global, "vfx_peak_flash", False),
         "vfx_sfx": _clip_flag(clip, st_global, "vfx_sfx_hits", False),
         "censor_on": bool(st_global.get("censor_beep", True)),
-        "use_gloss": use_gloss,
-        "need_ass": (subs and not use_gloss) or has_title or has_wm_txt,
-        "word_styles": json.loads(clip.get("word_styles") or "{}"),
-        "overrides": json.loads(clip.get("caption_overrides") or "{}"),
+        "word_styles": _json_obj(clip.get("word_styles")),
+        "word_timings": _json_obj(clip.get("word_timings")),
+        "sub_pos": _json_obj(clip.get("sub_pos")),
+        "overrides": _json_obj(clip.get("caption_overrides")),
     }
 
 
@@ -463,7 +473,8 @@ def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_
         graph, gloss_in, beep_windows = _gloss_overlay(graph, base_label, next_idx, words, segs, W, H, work,
                                                        cfg["sub_theme"], cfg["overrides"], cfg["word_styles"],
                                                        cap_pos, style, cfg["censor_on"], preview, preview_t,
-                                                       motion_preset=cfg["sub_motion"])
+                                                       motion_preset=cfg["sub_motion"],
+                                                       word_timings=cfg["word_timings"], sub_pos=cfg["sub_pos"])
         extra_inputs.extend(gloss_in)
     elif not cfg["need_ass"]:
         graph += f";[{base_label}]null[v]"
@@ -527,51 +538,68 @@ def _apply_audio_post(graph: str, audio_map: str, beep_windows: list[tuple[float
     return graph, (cur_in if changed else audio_map)
 
 
+def _prepare_segment_inputs(src: Path, segs: list[tuple[float, float]]) -> tuple[list, str, str, int, str]:
+    if len(segs) < 2:
+        ss, se = segs[0]
+        return ["-ss", f"{ss:.3f}", "-t", f"{max(0.2, se - ss):.3f}", "-i", src], "", "0:a:0", 1, "0:v"
+    input_args, pre, concat_in = [], [], []
+    n = len(segs)
+    for k, (ss, se) in enumerate(segs):
+        d = max(0.2, se - ss)
+        input_args.extend(["-ss", f"{ss:.3f}", "-t", f"{d:.3f}", "-i", src])
+        pre.append(f"[{k}:v]setpts=PTS-STARTPTS[sv{k}]")
+        af = ["asetpts=PTS-STARTPTS"]
+        if d > 0.08:
+            if k > 0:
+                af.append("afade=t=in:st=0:d=0.02")
+            if k < n - 1:
+                af.append(f"afade=t=out:st={max(0.0, d - 0.02):.3f}:d=0.02")
+        pre.append(f"[{k}:a:0]{','.join(af)}[sa{k}]")
+        concat_in.append(f"[sv{k}][sa{k}]")
+    prefix = ";".join(pre) + ";" + "".join(concat_in) + f"concat=n={n}:v=1:a=1[rawv][aout];"
+    return input_args, prefix, "[aout]", n, "rawv"
+
+
+def _post_render_extras(src: Path, clip: dict, out_path: Path, work: Path, job, W: int, H: int,
+                        dur: float, fmt: str, watermark, st_global: dict) -> Path:
+    outro_cfg = dict(st_global.get("outro") or {})
+    if _clip_flag(clip, {"outro_on": bool(outro_cfg.get("enabled", False))}, "outro_on", False):
+        import outro_engine
+        vcodec = (detect_gpu_encoder() if bool(st_global.get("gpu_encode", True)) else None) or ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19"]
+        wm_img = Path(watermark["image"]) if (watermark and watermark.get("image")) else None
+        outro_engine.append_outro_transition(out_path, W, H, dur, outro_cfg, wm_img, work, job, vcodec)
+
+    thumb = work / f"thumb_{clip['id']}.jpg"
+    job.run([FFMPEG, "-hide_banner", "-y", "-ss", f"{min(1.5, dur / 2):.2f}", "-i", out_path,
+             "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "4", thumb])
+    try:
+        import thumbnail
+        thumbnail.generate_thumbnail(
+            src, clip, out_path.with_name(out_path.stem + "_thumbnail.png"),
+            template="auto", ratio=("169" if fmt == "landscape" else "916"),
+            theme_id=clip.get("subtitle_theme") or st_global.get("subtitle_theme") or "kacaunk",
+            title=None,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    return thumb
+
+
 def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work: Path, job, style=None,
                 analysis=None, watermark=None, on_progress=None, source_dur=None):
     """watermark: {"mode": "off|text|image", "text", "image" (path), "position", "opacity", "size"}"""
-    import json
-
     import facecam_pip
     st_global = _render_settings()
     fmt = clip["format"]
     W, H = out_size(fmt, clip["resolution"])
     gc = json.loads(clip.get("gaming_crop") or "{}")
     segs = clip_segments(clip, source_dur)
-    multi = len(segs) >= 2
     framing = json.loads(clip.get("format_options") or "{}").get(fmt)
-    use_pip = facecam_pip.is_pip_mode(fmt, gc)
     dur = sum(max(0.0, e - s) for s, e in segs)
 
-    if multi:
-        input_args, pre, concat_in = [], [], []
-        n = len(segs)
-        for k, (ss, se) in enumerate(segs):
-            d = max(0.2, se - ss)
-            input_args.extend(["-ss", f"{ss:.3f}", "-t", f"{d:.3f}", "-i", src])
-            pre.append(f"[{k}:v]setpts=PTS-STARTPTS[sv{k}]")
-            af = ["asetpts=PTS-STARTPTS"]
-            if d > 0.08:
-                if k > 0:
-                    af.append("afade=t=in:st=0:d=0.02")
-                if k < n - 1:
-                    af.append(f"afade=t=out:st={max(0.0, d - 0.02):.3f}:d=0.02")
-            pre.append(f"[{k}:a:0]{','.join(af)}[sa{k}]")
-            concat_in.append(f"[sv{k}][sa{k}]")
-        prefix = ";".join(pre) + ";" + "".join(concat_in) + f"concat=n={n}:v=1:a=1[rawv][aout];"
-        audio_map = "[aout]"
-        wm_idx = n
-        base_in = "rawv"
-    else:
-        ss, se = segs[0]
-        input_args = ["-ss", f"{ss:.3f}", "-t", f"{max(0.2, se - ss):.3f}", "-i", src]
-        prefix = ""
-        audio_map = "0:a:0"
-        wm_idx = 1
-        base_in = "0:v"
-
+    input_args, prefix, audio_map, wm_idx, base_in = _prepare_segment_inputs(src, segs)
     pip_extra: list = []
-    if use_pip:
+    if facecam_pip.is_pip_mode(fmt, gc):
         graph, pip_extra, wm_idx = _build_pip_video_graph(src_w, src_h, W, H, gc, analysis, base_in, wm_idx, work)
         graph = prefix + graph.replace(f"[{base_in}]", f"[{base_in}]scale={src_w}:{src_h},setsar=1,", 1)
         cap_pos = None
@@ -582,12 +610,10 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
     graph, extra_inputs, beep_windows = overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs)
     extra_inputs = [*pip_extra, *extra_inputs]
     sfx_idx = None
-    sfx_on = bool(clip["vfx_sfx_hits"]) if clip.get("vfx_sfx_hits") is not None else bool(st_global.get("vfx_sfx_hits", False))
-    if sfx_on:
+    if _clip_flag(clip, st_global, "vfx_sfx_hits", False):
         import vfx_polish
         sfx_wav = vfx_polish.build_sfx_track(work, dur, vfx_polish.map_peak_to_output(clip, segs))
         if sfx_wav is not None:
-            # Hitung index input ke-N berdasarkan jumlah "-i" di input_args + extra_inputs
             sfx_idx = sum(1 for a in (*input_args, *extra_inputs) if a == "-i")
             extra_inputs = [*extra_inputs, "-i", str(sfx_wav)]
     graph, audio_map = _apply_audio_post(graph, audio_map, beep_windows, dur, st_global, sfx_idx=sfx_idx)
@@ -599,21 +625,7 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
         tmp.unlink(missing_ok=True)
         raise
     os.replace(tmp, out_path)
-
-    thumb = work / f"thumb_{clip['id']}.jpg"
-    job.run([FFMPEG, "-hide_banner", "-y", "-ss", f"{min(1.5, dur / 2):.2f}", "-i", out_path,
-             "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "4", thumb])
-    try:
-        import thumbnail
-        ratio = "169" if fmt == "landscape" else "916"
-        thumbnail.generate_thumbnail(
-            src, clip, out_path.with_name(out_path.stem + "_thumbnail.png"),
-            template="auto", ratio=ratio, theme_id=clip.get("subtitle_theme") or st_global.get("subtitle_theme") or "kacaunk",
-            title=None,
-        )
-    except Exception:  # noqa: BLE001
-        pass
-    return thumb
+    return _post_render_extras(src, clip, out_path, work, job, W, H, dur, fmt, watermark, st_global)
 
 
 def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, analysis, watermark, source_dur):

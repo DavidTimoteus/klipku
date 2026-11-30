@@ -65,6 +65,9 @@ _CLIP_MIGRATIONS = (
     ("subtitle_motion", "ALTER TABLE clips ADD COLUMN subtitle_motion TEXT"),
     ("vfx_peak_flash", "ALTER TABLE clips ADD COLUMN vfx_peak_flash INTEGER"),
     ("vfx_sfx_hits", "ALTER TABLE clips ADD COLUMN vfx_sfx_hits INTEGER"),
+    ("word_timings", "ALTER TABLE clips ADD COLUMN word_timings TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_timings))"),
+    ("sub_pos", "ALTER TABLE clips ADD COLUMN sub_pos TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(sub_pos))"),
+    ("outro_on", "ALTER TABLE clips ADD COLUMN outro_on INTEGER"),
 )
 
 
@@ -176,7 +179,18 @@ DEFAULT_SETTINGS = {
     "resolution": "1080p",
     "caption_style_id": "builtin-tegas-kuning",
     "whisper_model": "turbo",
-    "watermark": {"mode": "off", "text": "", "position": "tr", "opacity": 0.85, "size": 0.18},
+    "watermark": {"mode": "off", "text": "", "position": "tr", "x": 0.94, "y": 0.04, "opacity": 0.85, "size": 0.18},
+    "outro": {
+        "enabled": False,
+        "mode": "auto_card",
+        "transition": "fade",
+        "duration_s": 2.5,
+        "transition_s": 0.6,
+        "title": "FOLLOW & SUBSCRIBE!",
+        "subtitle": "",
+        "bg_color": "#0B0F19",
+        "accent_color": "#FFE100",
+    },
     "cookies_mode": "off",
     "cookies_browser": "firefox",
     "welcome_seen": False,

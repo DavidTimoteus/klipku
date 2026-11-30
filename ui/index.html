@@ -317,7 +317,10 @@
   <section id="view-editor" class="view">
     <button class="back" id="ed-back">← Galeri</button>
     <div class="row between head">
-      <h1 id="ed-head">Edit klip</h1>
+      <div class="row wrap">
+        <h1 id="ed-head">Edit klip</h1>
+        <span id="ed-dirty-badge" class="dirty-pill hidden">● Belum disimpan</span>
+      </div>
       <div class="row">
         <button class="ghost" id="ed-save">Simpan</button>
         <button class="primary" id="ed-render">Simpan &amp; render</button>
@@ -329,22 +332,24 @@
           <video id="ed-video" preload="auto" playsinline></video>
           <canvas id="ed-gaming-preview" class="gaming-prev hidden" aria-hidden="true"></canvas>
           <div class="ov-title hidden" id="ed-ov-title"></div>
-          <div class="ov-cap" id="ed-ov-cap"></div>
-          <div class="ov-pip hidden" id="ed-ov-pip" aria-hidden="true"><span>Facecam PiP</span></div>
-          <div class="ov-wm hidden" id="ed-ov-wm" aria-hidden="true"></div>
-          <div class="safe-area hidden" id="ed-safe-area" aria-hidden="true">
-            <span class="safe-badge">Safe-Zone TikTok / Reels</span>
-            <div class="safe-tiktok-rail"><span>♥</span><span>💬</span><span>↗</span></div>
-            <div class="safe-tiktok-bot">Zona caption &amp; tombol bawah</div>
-          </div>
+          <div class="ov-cap draggable-ov" id="ed-ov-cap" title="Seret untuk atur posisi subtitle"></div>
+          <div class="ov-pip draggable-ov hidden" id="ed-ov-pip" title="Seret untuk geser posisi Facecam PiP"><span>Facecam PiP</span><i class="ov-resize-h" data-resize="pip"></i></div>
+          <div class="ov-wm draggable-ov hidden" id="ed-ov-wm" title="Seret watermark ke posisi bebas, tarik sudut untuk ubah ukuran"></div>
+          <div class="safe-area hidden" id="ed-safe-area" aria-hidden="true"></div>
         </div>
         <div class="ed-ctrl">
           <button class="ghost sm" id="ed-play">Putar</button>
           <input type="range" id="ed-seek" min="0" max="100" step="0.01" value="0" aria-label="Posisi">
           <span class="hint tnum" id="ed-time">0:00</span>
         </div>
-        <div class="row mt-s">
-          <label><input type="checkbox" id="ed-show-safe-area"> Area aman</label>
+        <div class="row wrap mt-s">
+          <select id="ed-platform-preview" class="sm-sel" title="Pratinjau ukuran & UI Platform">
+            <option value="off">Preview Platform: Mati</option>
+            <option value="tiktok">Preview: TikTok 9:16</option>
+            <option value="reels">Preview: Instagram Reels</option>
+            <option value="shorts">Preview: YouTube Shorts</option>
+          </select>
+          <input type="checkbox" id="ed-show-safe-area" class="hidden">
           <button class="ghost sm" type="button" id="ed-check-frame">Cek hasil render</button>
           <button class="ghost sm hidden" type="button" id="ed-close-frame">Tutup frame</button>
         </div>
@@ -383,6 +388,11 @@
               <b class="tnum" id="ed-peak-val">0:00</b>
             </div>
             <input id="ed-peak" type="range" min="0" max="60" step="0.5" style="max-width:100%">
+            <div class="row wrap mt-s">
+              <input id="ed-peak-ts" placeholder="Ketik MM:SS (mis. 01:24)" style="max-width:160px">
+              <button type="button" class="ghost xs" id="ed-peak-apply">Terapkan Hook</button>
+              <button type="button" class="ghost xs" id="ed-peak-now">Dari Posisi Video Ini</button>
+            </div>
             <span class="hint" id="ed-peak-info"></span>
           </div>
           <div class="inline-opt col hidden" id="ed-framing">
@@ -587,6 +597,17 @@
             <label class="switch"><input type="checkbox" id="ed-vfx-flash"><span class="sw"></span>VFX Peak Impact Flash</label>
             <label class="switch"><input type="checkbox" id="ed-vfx-sfx"><span class="sw"></span>SFX Impact Thud &amp; Pop</label>
           </div>
+          <div class="sub-box" id="ed-sub-pos-box">
+            <div class="row between wrap">
+              <span class="lbl" style="margin:0">Posisi &amp; Ukuran Subtitle (atau seret langsung di preview video)</span>
+              <button type="button" class="ghost xs" id="ed-sub-pos-reset">Reset Tengah</button>
+            </div>
+            <div class="row wrap mt-s">
+              <label class="row" style="gap:6px;font-size:12px">Posisi X <input type="range" id="ed-sub-x" min="10" max="90" value="50" style="width:90px"></label>
+              <label class="row" style="gap:6px;font-size:12px">Posisi Y <input type="range" id="ed-sub-y" min="10" max="92" value="70" style="width:90px"></label>
+              <label class="row" style="gap:6px;font-size:12px">Skala <input type="range" id="ed-sub-scale" min="70" max="140" value="100" style="width:90px"><b id="ed-sub-scale-val">100%</b></label>
+            </div>
+          </div>
           <div id="ed-classic-box" class="hidden mt-s">
             <div class="presets" id="ed-presets" role="radiogroup" aria-label="Gaya caption"></div>
             <details id="ed-custom" class="mt-s">
@@ -643,6 +664,19 @@
               <button type="button" class="swatch-btn" data-ws-swatch="#FF55D4" style="background:#FF55D4" title="Pink"></button>
               <label class="row" style="gap:5px;cursor:pointer;font-size:12px"><input type="checkbox" id="ed-ws-upper"> <span>KAPITAL</span></label>
             </div>
+            <div class="row wrap" id="ed-ws-time-row">
+              <span class="hint" style="font-size:11.5px">Timing kata (dtk):</span>
+              <input type="number" id="ed-wt-s" step="0.05" min="0" placeholder="Mulai" style="width:76px;padding:4px 6px;font-size:12px">
+              <span class="hint">→</span>
+              <input type="number" id="ed-wt-e" step="0.05" min="0" placeholder="Akhir" style="width:76px;padding:4px 6px;font-size:12px">
+              <button type="button" class="ghost xs" data-wt-nudge="-0.1">-0.1s</button>
+              <button type="button" class="ghost xs" data-wt-nudge="-0.05">-0.05s</button>
+              <button type="button" class="ghost xs" data-wt-nudge="0.05">+0.05s</button>
+              <button type="button" class="ghost xs" data-wt-nudge="0.1">+0.1s</button>
+              <button type="button" class="ghost xs" id="ed-wt-now" title="Set waktu mulai kata ke posisi video saat ini">Dari Video</button>
+              <button type="button" class="ghost xs" id="ed-wt-shift-m" title="Geser semua kata -100ms">Semua -0.1s</button>
+              <button type="button" class="ghost xs" id="ed-wt-shift-p" title="Geser semua kata +100ms">Semua +0.1s</button>
+            </div>
           </div>
           <div class="words" id="ed-words"></div>
         </div>
@@ -666,7 +700,9 @@
           <p class="hint">Bungkus 1 kata kunci dengan bintang (mis. <code>HANCUR *TOTAL*?</code>). Klik <b>AI Director: 3 Variasi</b> untuk membuat 3 konsep komposisi berbeda sekaligus.</p>
           <div class="row wrap mt-s">
             <button type="button" class="primary sm" id="th-variants-btn">✨ AI Director: Buat 3 Variasi Berbeda</button>
+            <button type="button" class="ghost sm" id="th-scene-load">🎞 Pilih Scene dari Video (8 Frame)</button>
           </div>
+          <div id="th-scene-strip" class="scene-strip hidden mt-s"></div>
           <div id="th-variants-grid" class="thumb-variants hidden mt-s"></div>
           <div class="thumb-studio mt">
             <div class="thumb-preview-box">
@@ -743,6 +779,7 @@
               <option value="tl">Kiri Atas</option>
               <option value="br">Kanan Bawah</option>
               <option value="bl">Kiri Bawah</option>
+              <option value="custom">Posisi Bebas (Drag di Preview)</option>
             </select>
             <label class="ghost sm file-btn">Upload Logo PNG/JPG<input type="file" id="ewm-file" accept="image/png,image/jpeg,image/webp" hidden></label>
             <img id="ewm-prev" class="wm-mini-prev hidden" alt="Preview Watermark">
@@ -752,6 +789,48 @@
             <label class="row" style="gap:6px;font-size:12px">Ukuran <input type="range" id="ewm-size" min="6" max="38" value="16" style="width:90px"></label>
             <label class="row" style="gap:6px;font-size:12px">Opasitas <input type="range" id="ewm-op" min="15" max="100" value="85" style="width:90px"></label>
             <button type="button" class="primary sm" id="ewm-save">Simpan &amp; Terapkan</button>
+          </div>
+        </div>
+        <div class="panel" id="ed-outro-panel">
+          <div class="row between wrap">
+            <h2>Outro Video &amp; Transisi Smooth</h2>
+            <label class="switch"><input type="checkbox" id="ed-outro-on"><span class="sw"></span>Sisipkan Outro di Akhir Klip</label>
+          </div>
+          <div class="grid2 tight mt-s">
+            <div>
+              <label class="lbl" for="outro-mode">Sumber Outro</label>
+              <select id="outro-mode" class="sm-sel">
+                <option value="auto_card">Auto-Outro Card (Teks CTA + Logo)</option>
+                <option value="media">File Upload Sendiri (MP4/MOV/PNG)</option>
+              </select>
+            </div>
+            <div>
+              <label class="lbl" for="outro-tr">Efek Transisi Smooth</label>
+              <select id="outro-tr" class="sm-sel">
+                <option value="fade">Cross Dissolve (Halus)</option>
+                <option value="fadeblack">Fade Through Black (Sinematik)</option>
+                <option value="slideleft">Smooth Slide Left (Energik)</option>
+                <option value="smoothup">Smooth Lift Up (Modern)</option>
+                <option value="zoomin">Zoom Reveal (Punchy)</option>
+                <option value="wipeleft">Clean Wipe</option>
+              </select>
+            </div>
+            <div>
+              <label class="lbl" for="outro-title">Teks CTA Auto-Card</label>
+              <input id="outro-title" placeholder="FOLLOW &amp; SUBSCRIBE!" maxlength="40">
+            </div>
+            <div>
+              <label class="lbl" for="outro-sub">Subjudul / Handle</label>
+              <input id="outro-sub" placeholder="@channelkamu" maxlength="48">
+            </div>
+          </div>
+          <div class="row wrap mt-s">
+            <label class="row" style="gap:6px;font-size:12px">Durasi Card <input type="number" id="outro-dur" min="1.2" max="8" step="0.5" value="2.5" style="width:68px"> dtk</label>
+            <label class="row" style="gap:6px;font-size:12px">Transisi <input type="number" id="outro-tdur" min="0.3" max="1.2" step="0.1" value="0.6" style="width:68px"> dtk</label>
+            <label class="ghost sm file-btn">Upload Outro MP4/PNG<input type="file" id="outro-file" accept="video/mp4,video/quicktime,video/webm,image/png,image/jpeg,image/webp" hidden></label>
+            <button type="button" class="ghost xs hidden" id="outro-del">Hapus File</button>
+            <span id="outro-media-st" class="hint"></span>
+            <button type="button" class="primary sm" id="outro-save">Simpan Outro</button>
           </div>
         </div>
         <div class="panel">
@@ -1025,8 +1104,16 @@
           <span class="meter big"><span id="app-up-bar"></span></span>
         </div>
         <div class="row between sep desktop-only">
-          <div><b>yt-dlp</b> <span id="yt-ver" class="hint">Mengecek versi…</span><p class="hint">Kalau download YouTube mulai gagal, update dulu lalu buka ulang app.</p></div>
+          <div><b>yt-dlp (Mesin Utama)</b> <span id="yt-ver" class="hint">Mengecek versi…</span><p class="hint">Kalau download YouTube mulai gagal, update dulu lalu buka ulang app.</p></div>
           <button class="ghost sm" id="yt-update">Update yt-dlp</button>
+        </div>
+        <div class="row between sep" id="set-dl-box">
+          <div>
+            <b>Mesin Downloader Cadangan (Multi-Lapis)</b>
+            <span id="dl-backup-st" class="hint">Memeriksa…</span>
+            <p class="hint">Otomatis rotasi client YouTube (android_vr → tv → ios → mweb) + binary independen yt-dlp.exe jika engine utama bermasalah.</p>
+          </div>
+          <button class="ghost sm" id="dl-backup-install" type="button">Pasang / Update Cadangan</button>
         </div>
         <div class="row between sep">
           <div><b>Tes mesin</b><p class="hint">Cek ffmpeg, deteksi wajah, yt-dlp, dan penyimpanan key di laptop ini.</p></div>
@@ -1082,6 +1169,7 @@
 
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 <script src="app.js"></script>
+<script src="editor_v5.js"></script>
 <script src="exports.js"></script>
 </body>
 </html>
