@@ -30,10 +30,14 @@ def ff_filter_path(p: Path) -> str:
 
 
 def selftest():
+    from config import DEFAULT_OUTPUT
     from pipeline import output_root
 
     results = []
-    output = output_root()
+    try:
+        output = output_root()
+    except Exception:  # noqa: BLE001  dipanggil sebelum db.init() (mis. TestClient tanpa lifespan)
+        output = DEFAULT_OUTPUT
     work = output / ".work"
     work.mkdir(parents=True, exist_ok=True)
 
