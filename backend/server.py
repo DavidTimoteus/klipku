@@ -141,6 +141,9 @@ class SettingsIn(BaseModel):
     provider_bases: dict[str, str] | None = None
     subtitle_engine: str | None = None
     subtitle_theme: str | None = None
+    subtitle_motion: str | None = None
+    vfx_peak_flash: bool | None = None
+    vfx_sfx_hits: bool | None = None
     gpu_encode: bool | None = None
     audio_loudnorm: bool | None = None
     censor_beep: bool | None = None
@@ -151,11 +154,17 @@ class SettingsIn(BaseModel):
 
 @app.get("/themes")
 def list_subtitle_themes():
+    import motion_v3
     import subtitle_v2
+    import thumbnail
     out = []
     for th in subtitle_v2.list_themes():
         out.append({**th, "warnings": subtitle_v2.validate_theme(th)})
-    return {"themes": out}
+    return {
+        "themes": out,
+        "motion_presets": list(motion_v3.MOTION_PRESETS.values()),
+        "thumbnail_archetypes": thumbnail.list_archetypes(),
+    }
 
 
 @app.get("/settings")
@@ -767,6 +776,9 @@ class ClipPatch(BaseModel):
     word_styles: dict[str, dict] | None = None
     subtitle_engine: str | None = None
     subtitle_theme: str | None = None
+    subtitle_motion: str | None = None
+    vfx_peak_flash: bool | None = None
+    vfx_sfx_hits: bool | None = None
 
 
 @app.patch("/clips/{cid}")
@@ -811,6 +823,10 @@ def patch_clip(cid: str, body: ClipPatch):
         data["word_styles"] = json.dumps(clean_ws, ensure_ascii=False)
     if "subtitle_engine" in data and data["subtitle_engine"] not in (None, "", "gloss_v2", "ass_v2", "classic"):
         raise HTTPException(400, "engine subtitle tidak dikenal")
+    if "vfx_peak_flash" in data and data["vfx_peak_flash"] is not None:
+        data["vfx_peak_flash"] = 1 if data["vfx_peak_flash"] else 0
+    if "vfx_sfx_hits" in data and data["vfx_sfx_hits"] is not None:
+        data["vfx_sfx_hits"] = 1 if data["vfx_sfx_hits"] else 0
     if data.get("caption_style_id") and not db.one("SELECT id FROM caption_styles WHERE id=?",
                                                     (data["caption_style_id"],)):
         raise HTTPException(400, "preset caption tidak ada")
@@ -1246,7 +1262,7 @@ def clip_thumb(cid: str):
 
 
 class ThumbnailIn(BaseModel):
-    template: str = "viral_bold"
+    template: str = "depth_behind"
     ratio: str = "916"
     theme_id: str | None = None
     title: str | None = None
@@ -1255,6 +1271,46 @@ class ThumbnailIn(BaseModel):
     highlight_color: str | None = None
     auto_frame: bool = True
     save: bool = False
+
+
+class ThumbnailVariantsIn(BaseModel):
+    ratio: str = "916"
+    theme_id: str | None = None
+    use_ai: bool = True
+
+
+def _clip_transcript_excerpt(session_id: str, start_s: float, end_s: float) -> str:
+    tr_row = db.one("SELECT words FROM transcripts WHERE session_id=?", (session_id,))
+    if not tr_row or not tr_row.get("words"):
+        return ""
+    try:
+        wlist = json.loads(tr_row["words"])
+        return " ".join(w["t"] for w in wlist if start_s <= float(w.get("s", -1)) <= end_s)[:600]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@app.post("/clips/{cid}/thumbnail-variants")
+def clip_thumbnail_variants(cid: str, body: ThumbnailVariantsIn):
+    import thumbnail
+    row = db.one(
+        "SELECT c.*, s.source_path, s.output_dir FROM clips c JOIN sessions s ON s.id=c.session_id WHERE c.id=?",
+        (cid,),
+    )
+    if not row:
+        raise HTTPException(404, "klip tidak ada")
+    src = Path(row["source_path"] or "")
+    if not src.is_file():
+        raise HTTPException(404, "Video sumber sudah tidak tersedia")
+    excerpt = _clip_transcript_excerpt(row["session_id"], float(row.get("start_s") or 0), float(row.get("end_s") or 0))
+    try:
+        variants = thumbnail.generate_variants(
+            src, row, ratio=body.ratio, theme_id=body.theme_id,
+            transcript_excerpt=excerpt, use_ai=body.use_ai,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(422, f"Variasi thumbnail gagal dibuat: {exc}") from exc
+    return {"variants": variants}
 
 
 @app.post("/clips/{cid}/thumbnail")

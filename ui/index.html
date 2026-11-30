@@ -239,7 +239,11 @@
           <canvas id="ed-gaming-preview" class="gaming-prev hidden" aria-hidden="true"></canvas>
           <div class="ov-title hidden" id="ed-ov-title"></div>
           <div class="ov-cap" id="ed-ov-cap"></div>
-          <div class="safe-area hidden" id="ed-safe-area" aria-hidden="true"></div>
+          <div class="safe-area hidden" id="ed-safe-area" aria-hidden="true">
+            <span class="safe-badge">Safe-Zone TikTok / Reels</span>
+            <div class="safe-tiktok-rail"><span>♥</span><span>💬</span><span>↗</span></div>
+            <div class="safe-tiktok-bot">Zona caption &amp; tombol bawah</div>
+          </div>
         </div>
         <div class="ed-ctrl">
           <button class="ghost sm" id="ed-play">Putar</button>
@@ -418,7 +422,7 @@
             <h2>Engine &amp; Gaya Subtitle</h2>
             <div class="row wrap">
               <select id="ed-sub-engine" title="Engine Subtitle" class="sm-sel">
-                <option value="gloss_v2">GlossWord v2 (Gradasi + Glow)</option>
+                <option value="gloss_v2">GlossWord v3 (30fps + Gradasi + Glow)</option>
                 <option value="ass_v2">ASS v2 Cepat (Warna Per-Kata)</option>
                 <option value="classic">Klasik (Preset Bawaan)</option>
               </select>
@@ -428,7 +432,18 @@
                 <option value="merah-gta">Tema: Merah GTA</option>
                 <option value="mono-putih">Tema: Mono Putih</option>
               </select>
+              <select id="ed-sub-motion" title="Animasi Kinetic 30fps" class="sm-sel">
+                <option value="kacaunk_spring">Animasi: Kacaunk Spring (30fps)</option>
+                <option value="bounce_karaoke">Animasi: Bounce Karaoke</option>
+                <option value="word_pop">Animasi: Word-by-Word Pop</option>
+                <option value="glow_pill">Animasi: Glow Pill Slide</option>
+                <option value="hero_punch">Animasi: Hero Impact Punch</option>
+              </select>
             </div>
+          </div>
+          <div class="row gap-l wrap mt-s">
+            <label class="switch"><input type="checkbox" id="ed-vfx-flash"><span class="sw"></span>VFX Peak Impact Flash</label>
+            <label class="switch"><input type="checkbox" id="ed-vfx-sfx"><span class="sw"></span>SFX Impact Thud &amp; Pop</label>
           </div>
           <div id="ed-classic-box" class="hidden mt-s">
             <div class="presets" id="ed-presets" role="radiogroup" aria-label="Gaya caption"></div>
@@ -503,26 +518,32 @@
         <div id="ed-tab-thumb" class="tab-pane">
         <div class="panel" id="ed-thumb-studio">
           <div class="row between wrap">
-            <h2>Thumbnail Studio Pro</h2>
+            <h2>Thumbnail Studio Pro v2 (Cutout &amp; AI Director)</h2>
             <span id="th-status" class="hint"></span>
           </div>
-          <p class="hint">Bungkus kata tertentu dengan bintang (mis. <code>RAHASIA *CUAN* 2026</code>) untuk warna highlight otomatis.</p>
+          <p class="hint">Bungkus 1 kata kunci dengan bintang (mis. <code>HANCUR *TOTAL*?</code>). Klik <b>AI Director: 3 Variasi</b> untuk membuat 3 konsep komposisi berbeda sekaligus.</p>
+          <div class="row wrap mt-s">
+            <button type="button" class="primary sm" id="th-variants-btn">✨ AI Director: Buat 3 Variasi Berbeda</button>
+          </div>
+          <div id="th-variants-grid" class="thumb-variants hidden mt-s"></div>
           <div class="thumb-studio mt">
             <div class="thumb-preview-box">
               <img id="th-img" alt="Preview Thumbnail">
-              <span id="th-placeholder" class="hint">Klik <b>Auto Frame Terbaik</b> atau <b>Preview</b> untuk melihat hasil.</span>
+              <span id="th-placeholder" class="hint">Klik <b>AI Director: 3 Variasi</b>, <b>Auto Frame</b>, atau <b>Frame Video Ini</b>.</span>
             </div>
             <div class="thumb-controls">
-              <div><label class="lbl" for="th-title">Judul thumbnail</label><input id="th-title" placeholder="RAHASIA *CUAN* 2026"></div>
-              <div><label class="lbl" for="th-badge">Badge pojok (opsional)</label><input id="th-badge" placeholder="VIRAL / WAJIB NONTON"></div>
+              <div><label class="lbl" for="th-title">Judul thumbnail (2–4 kata punchy)</label><input id="th-title" placeholder="HANCUR *TOTAL*?"></div>
+              <div><label class="lbl" for="th-badge">Badge pojok (opsional)</label><input id="th-badge" placeholder="VIRAL / PLOT TWIST"></div>
               <div class="grid2 tight">
                 <div>
-                  <label class="lbl" for="th-tpl">Template</label>
+                  <label class="lbl" for="th-tpl">Archetype Komposisi</label>
                   <select id="th-tpl">
-                    <option value="viral_bold">Viral Bold</option>
-                    <option value="shorts_cover">Shorts Cover</option>
-                    <option value="podcast_clean">Podcast Clean</option>
-                    <option value="cinematic_blur">Cinematic Blur</option>
+                    <option value="depth_behind">Text-Behind-Person (Cutout + Rim)</option>
+                    <option value="split_editorial">Split Editorial (Sticker + Panel)</option>
+                    <option value="reaction_zoom">Reaction Zoom + Speedlines</option>
+                    <option value="magazine_spotlight">Dark Spotlight Documentary</option>
+                    <option value="comic_card">Comic / GTA Halftone Frame</option>
+                    <option value="dual_versus">Dual Split (2 Momen Berbeda)</option>
                   </select>
                 </div>
                 <div>
@@ -534,10 +555,10 @@
                 </div>
               </div>
               <div class="row wrap">
-                <label class="row" style="gap:6px;font-size:12.5px"><span>Warna Highlight:</span><input type="color" id="th-color" class="color-mini" value="#FFE100"></label>
+                <label class="row" style="gap:6px;font-size:12.5px"><span>Warna Highlight / Rim-Light:</span><input type="color" id="th-color" class="color-mini" value="#FFE100"></label>
               </div>
               <div class="row wrap mt-s">
-                <button type="button" class="ghost sm" id="th-auto">Auto Frame Terbaik (AI)</button>
+                <button type="button" class="ghost sm" id="th-auto">Auto Frame Terbaik</button>
                 <button type="button" class="ghost sm" id="th-preview-btn">Pakai Frame Video Ini</button>
                 <button type="button" class="primary sm" id="th-save-btn">Simpan PNG</button>
               </div>
@@ -656,6 +677,16 @@
               <option value="mono-putih">Mono Putih Bersih</option>
             </select>
           </div>
+          <div>
+            <label class="lbl" for="set-sub-motion">Animasi Subtitle 30fps Default</label>
+            <select id="set-sub-motion">
+              <option value="kacaunk_spring">Kacaunk Spring (30fps Elastis)</option>
+              <option value="bounce_karaoke">Bounce Karaoke</option>
+              <option value="word_pop">Word-by-Word Pop</option>
+              <option value="glow_pill">Glow Pill Slide</option>
+              <option value="hero_punch">Hero Impact Punch</option>
+            </select>
+          </div>
         </div>
         <div id="set-v2-themes" class="theme-cards mt"></div>
         <div class="sub-box">
@@ -663,6 +694,8 @@
             <label class="switch"><input type="checkbox" id="set-gpu-encode"><span class="sw"></span>Encode GPU Hardware (NVENC / QSV / AMF)</label>
             <label class="switch"><input type="checkbox" id="set-loudnorm"><span class="sw"></span>Normalisasi Audio -14 LUFS</label>
             <label class="switch"><input type="checkbox" id="set-censor-beep"><span class="sw"></span>Auto-Sensor Kata &amp; Beep 1000 Hz</label>
+            <label class="switch"><input type="checkbox" id="set-vfx-flash"><span class="sw"></span>VFX Peak Impact Flash (Default)</label>
+            <label class="switch"><input type="checkbox" id="set-vfx-sfx"><span class="sw"></span>SFX Impact Thud &amp; Pop (Default)</label>
           </div>
         </div>
       </div>

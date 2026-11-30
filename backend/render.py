@@ -394,16 +394,22 @@ def _ass_overlay(graph: str, base_label: str, out_lbl: str, clip: dict, words, W
 
 def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: int, H: int, work: Path,
                    sub_theme: str, overrides: dict, word_styles: dict, cap_pos, style, censor_on: bool,
-                   preview: bool, preview_t):
+                   preview: bool, preview_t, motion_preset: str = "kacaunk_spring"):
     import subtitle_v2
     ov_path, beep_windows = subtitle_v2.build_gloss_overlay_concat(
         words, segs, W, H, work, sub_theme, overrides=overrides, word_styles=word_styles,
         positions=cap_pos, style_pos_y=float((style or {}).get("position_y", 0.70)),
         censor_enabled=censor_on, preview_t=(preview_t if preview else None),
+        motion_preset=motion_preset,
     )
     extra = ["-i", str(ov_path)] if preview else ["-f", "concat", "-safe", "0", "-i", str(ov_path)]
     graph += f";[{base_label}][{next_idx}:v]overlay=0:0:format=auto{'' if preview else ':eof_action=pass'}[v]"
     return graph, extra, beep_windows
+
+
+def _clip_flag(clip: dict, st_global: dict, key: str, default: bool = False) -> bool:
+    val = clip.get(key)
+    return bool(val) if val is not None else bool(st_global.get(key, default))
 
 
 def _overlay_config(clip: dict, wm: dict, st_global: dict) -> dict:
@@ -417,6 +423,9 @@ def _overlay_config(clip: dict, wm: dict, st_global: dict) -> dict:
         "subs": subs,
         "sub_engine": sub_engine,
         "sub_theme": clip.get("subtitle_theme") or st_global.get("subtitle_theme") or "kacaunk",
+        "sub_motion": clip.get("subtitle_motion") or st_global.get("subtitle_motion") or "kacaunk_spring",
+        "vfx_flash": _clip_flag(clip, st_global, "vfx_peak_flash", False),
+        "vfx_sfx": _clip_flag(clip, st_global, "vfx_sfx_hits", False),
         "censor_on": bool(st_global.get("censor_beep", True)),
         "use_gloss": use_gloss,
         "need_ass": (subs and not use_gloss) or has_title or has_wm_txt,
@@ -427,11 +436,17 @@ def _overlay_config(clip: dict, wm: dict, st_global: dict) -> dict:
 
 def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=False, preview_t=None):
     import subtitle_v2
+    import vfx_polish
 
     wm = watermark or {}
     cfg = _overlay_config(clip, wm, _render_settings())
     graph, base_label, extra_inputs, next_idx = _watermark_overlay(graph, wm_idx, W, H, wm)
     beep_windows: list[tuple[float, float]] = []
+
+    if not preview and cfg["vfx_flash"]:
+        peak_t = vfx_polish.map_peak_to_output(clip, segs)
+        vf, base_label = vfx_polish.build_peak_flash_filter(base_label, "basevfx", peak_t, W, H)
+        graph += vf
 
     if cfg["need_ass"]:
         out_lbl = "baseass" if cfg["use_gloss"] else "v"
@@ -446,7 +461,8 @@ def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_
     if cfg["use_gloss"]:
         graph, gloss_in, beep_windows = _gloss_overlay(graph, base_label, next_idx, words, segs, W, H, work,
                                                        cfg["sub_theme"], cfg["overrides"], cfg["word_styles"],
-                                                       cap_pos, style, cfg["censor_on"], preview, preview_t)
+                                                       cap_pos, style, cfg["censor_on"], preview, preview_t,
+                                                       motion_preset=cfg["sub_motion"])
         extra_inputs.extend(gloss_in)
     elif not cfg["need_ass"]:
         graph += f";[{base_label}]null[v]"
@@ -454,13 +470,18 @@ def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_
     return graph, extra_inputs, beep_windows
 
 
-def _apply_audio_post(graph: str, audio_map: str, beep_windows: list[tuple[float, float]], dur: float, st_global: dict) -> tuple[str, str]:
+def _apply_audio_post(graph: str, audio_map: str, beep_windows: list[tuple[float, float]], dur: float,
+                      st_global: dict, sfx_idx: int | None = None) -> tuple[str, str]:
     import subtitle_v2
     cur_in = f"[{audio_map}]" if not audio_map.startswith("[") else audio_map
     changed = False
     if st_global.get("censor_beep", True) and beep_windows:
         bf, cur_in = subtitle_v2.build_beep_audio_filter(cur_in, beep_windows, dur)
         graph += bf
+        changed = True
+    if sfx_idx is not None:
+        graph += f";{cur_in}[{sfx_idx}:a]amix=inputs=2:duration=first:normalize=0[asfx]"
+        cur_in = "[asfx]"
         changed = True
     if st_global.get("audio_loudnorm", True):
         graph += f";{cur_in}loudnorm=I=-14:TP=-1.5:LRA=11[anorm]"
@@ -511,7 +532,16 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
         wm_idx = 1
 
     graph, extra_inputs, beep_windows = overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs)
-    graph, audio_map = _apply_audio_post(graph, audio_map, beep_windows, dur, st_global)
+    sfx_idx = None
+    sfx_on = bool(clip["vfx_sfx_hits"]) if clip.get("vfx_sfx_hits") is not None else bool(st_global.get("vfx_sfx_hits", False))
+    if sfx_on:
+        import vfx_polish
+        sfx_wav = vfx_polish.build_sfx_track(work, dur, vfx_polish.map_peak_to_output(clip, segs))
+        if sfx_wav is not None:
+            # Hitung index input ke-N berdasarkan jumlah "-i" di input_args + extra_inputs
+            sfx_idx = sum(1 for a in (*input_args, *extra_inputs) if a == "-i")
+            extra_inputs = [*extra_inputs, "-i", str(sfx_wav)]
+    graph, audio_map = _apply_audio_post(graph, audio_map, beep_windows, dur, st_global, sfx_idx=sfx_idx)
 
     tmp = out_path.with_name(out_path.stem + ".part.mp4")
     try:
@@ -529,8 +559,8 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
         ratio = "169" if fmt == "landscape" else "916"
         thumbnail.generate_thumbnail(
             src, clip, out_path.with_name(out_path.stem + "_thumbnail.png"),
-            ratio=ratio, theme_id=clip.get("subtitle_theme") or st_global.get("subtitle_theme") or "kacaunk",
-            title=clip.get("hook_title"),
+            template="auto", ratio=ratio, theme_id=clip.get("subtitle_theme") or st_global.get("subtitle_theme") or "kacaunk",
+            title=None,
         )
     except Exception:  # noqa: BLE001
         pass

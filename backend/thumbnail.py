@@ -1,21 +1,35 @@
-"""Auto-Thumbnail Studio Pro untuk Klipku:
-- Smart Best-Frame Picker berbasis OpenCV YuNet (deteksi wajah) + Laplacian sharpness + eksposur.
-- 4 Template Viral (viral_bold, shorts_cover, podcast_clean, cinematic_blur) untuk 9:16 (1080x1920) & 16:9 (1280x720).
-- Tipografi GlossWord 3-stop gradasi + stroke tebal + bloom dari subtitle_v2, dengan penanda *kata* untuk highlight warna bebas.
+"""Auto-Thumbnail Studio Pro v2 untuk Klipku:
+- Smart Best-Frame Picker (YuNet wajah + Laplacian sharpness + eksposur).
+- Local ONNX Subject Cutout (silueta.onnx) untuk Text-Behind-Person, Sticker Outline, & Rim-Light.
+- 6 Archetype Komposisi Berbeda Total (depth_behind, split_editorial, reaction_zoom,
+  magazine_spotlight, comic_card, dual_versus).
+- AI Visual Director (meringkas hook 2-4 kata & menghasilkan 3 variasi konsep berbeda).
 """
+import base64
+import hashlib
 import io
+import json
 import re
 from pathlib import Path
 
 import cv2
-import numpy as np
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from PIL import Image
 
 import subtitle_v2
-from config import FONTS, YUNET
+import thumbnail_cutout as cutout
+import thumbnail_layouts as layouts
+from config import YUNET
 
-TEMPLATES = ("viral_bold", "shorts_cover", "podcast_clean", "cinematic_blur")
+TEMPLATES = tuple(layouts.ARCHETYPES.keys())
 RATIOS = {"916": (1080, 1920), "169": (1280, 720)}
+PALETTE_CYCLE = ("#FFE100", "#FF3B3B", "#22D3EE", "#4ADE80", "#F97316", "#E879F9")
+
+
+def list_archetypes() -> list[dict]:
+    return [
+        {**meta, "cutout_ready": cutout.cutout_available()}
+        for meta in layouts.ARCHETYPES.values()
+    ]
 
 
 def _create_detector():
@@ -27,34 +41,29 @@ def _create_detector():
         return None
 
 
-def _score_frame(bgr: np.ndarray, detector) -> tuple[float, tuple[float, float] | None]:
+def _score_frame(bgr, detector) -> tuple[float, tuple[float, float] | None]:
     h, w = bgr.shape[:2]
     small = cv2.resize(bgr, (320, max(120, round(320 * h / max(1, w)))))
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     sharp = min(1.0, float(cv2.Laplacian(gray, cv2.CV_64F).var()) / 350.0)
-    mean_luma = float(gray.mean())
-    expo = max(0.0, 1.0 - abs(mean_luma - 135.0) / 135.0)
-
-    face_bonus = 0.0
-    face_center = None
+    expo = max(0.0, 1.0 - abs(float(gray.mean()) - 135.0) / 135.0)
+    face_bonus, face_center = 0.0, None
     if detector is not None:
         try:
             detector.setInputSize((small.shape[1], small.shape[0]))
             _, faces = detector.detect(small)
             if faces is not None and len(faces) > 0:
                 best = max(faces, key=lambda f: float(f[2] * f[3]) * float(f[-1]))
-                fx, fy, fw, fh, conf = float(best[0]), float(best[1]), float(best[2]), float(best[3]), float(best[-1])
-                area_ratio = min(1.0, (fw * fh) / max(1.0, small.shape[0] * small.shape[1]) * 8.0)
-                face_bonus = conf * (0.4 + 0.6 * area_ratio)
+                fx, fy, fw, fh, conf = (float(best[0]), float(best[1]), float(best[2]), float(best[3]), float(best[-1]))
+                area = min(1.0, (fw * fh) / max(1.0, small.shape[0] * small.shape[1]) * 8.0)
+                face_bonus = conf * (0.4 + 0.6 * area)
                 face_center = ((fx + fw * 0.5) / small.shape[1], (fy + fh * 0.5) / small.shape[0])
         except Exception:  # noqa: BLE001
             pass
-
     return sharp * 0.45 + expo * 0.20 + face_bonus * 0.35, face_center
 
 
 def pick_best_frame(src: Path, start_s: float, end_s: float, peak_s: float | None = None) -> tuple[float, tuple[float, float] | None]:
-    """Pilih timestamp frame terbaik (tajam + terang + wajah jelas) di rentang klip."""
     dur = max(0.5, end_s - start_s)
     samples = [start_s + dur * (i + 0.5) / 8.0 for i in range(8)]
     if peak_s is not None and start_s <= peak_s <= end_s:
@@ -93,145 +102,132 @@ def _read_frame_rgb(src: Path, ts: float) -> Image.Image:
 
 def _smart_crop(img: Image.Image, target_w: int, target_h: int, face_center: tuple[float, float] | None) -> Image.Image:
     sw, sh = img.size
-    target_ratio = target_w / target_h
-    src_ratio = sw / sh
-    if src_ratio > target_ratio:
-        crop_h = sh
-        crop_w = round(sh * target_ratio)
-    else:
-        crop_w = sw
-        crop_h = round(sw / target_ratio)
+    tr, sr = target_w / target_h, sw / sh
+    crop_w, crop_h = (round(sh * tr), sh) if sr > tr else (sw, round(sw / tr))
     cx = int((face_center[0] if face_center else 0.5) * sw)
-    cy = int((face_center[1] if face_center else 0.45) * sh)
+    cy = int((face_center[1] if face_center else 0.44) * sh)
     x0 = max(0, min(sw - crop_w, cx - crop_w // 2))
     y0 = max(0, min(sh - crop_h, cy - crop_h // 2))
     return img.crop((x0, y0, x0 + crop_w, y0 + crop_h)).resize((target_w, target_h), Image.Resampling.LANCZOS)
 
 
-def _apply_visual_grade(img: Image.Image, template: str) -> Image.Image:
-    W, H = img.size
-    base = ImageEnhance.Color(ImageEnhance.Contrast(img).enhance(1.12)).enhance(1.18).convert("RGBA")
-
-    if template == "cinematic_blur":
-        blurred = base.filter(ImageFilter.GaussianBlur(radius=max(6, W // 90)))
-        mask = Image.new("L", (W, H), 0)
-        ImageDraw.Draw(mask).ellipse((int(W * 0.12), int(H * 0.08), int(W * 0.88), int(H * 0.72)), fill=255)
-        mask = mask.filter(ImageFilter.GaussianBlur(radius=max(24, W // 18)))
-        base = Image.composite(base, blurred, mask)
-
-    # Bottom gradient scrim agar teks selalu terbaca kontras tinggi
-    scrim = np.zeros((H, W, 4), dtype=np.uint8)
-    start_y = int(H * (0.48 if template == "podcast_clean" else 0.54))
-    ys = np.linspace(0.0, 1.0, max(2, H - start_y), dtype=np.float32)
-    alpha = (ys ** 1.35 * (215 if template != "podcast_clean" else 230)).astype(np.uint8)
-    scrim[start_y:, :, 3] = alpha[:, None]
-    out = Image.alpha_composite(base, Image.fromarray(scrim, mode="RGBA"))
-
-    if template in ("viral_bold", "shorts_cover"):
-        # Subtle top darkening for badge/eye-focus
-        top_scrim = np.zeros((H, W, 4), dtype=np.uint8)
-        th = int(H * 0.16)
-        top_scrim[:th, :, 3] = np.linspace(115, 0, max(2, th), dtype=np.uint8)[:, None]
-        out = Image.alpha_composite(out, Image.fromarray(top_scrim, mode="RGBA"))
-    return out
+def _auto_archetype_for_clip(clip: dict) -> tuple[str, str]:
+    """Pilih archetype & warna aksen beragam per klip agar tidak pernah seragam."""
+    seed_src = f"{clip.get('id', '')}:{clip.get('hook_title', '')}:{clip.get('start_s', 0)}"
+    h = int(hashlib.sha256(seed_src.encode("utf-8")).hexdigest()[:8], 16)
+    return TEMPLATES[h % len(TEMPLATES)], PALETTE_CYCLE[(h >> 4) % len(PALETTE_CYCLE)]
 
 
-def _parse_title_tokens(title: str) -> list[tuple[str, bool]]:
-    raw = [w for w in (title or "").strip().split() if w]
-    if not raw:
-        return []
-    has_star = any(len(w) >= 2 and w.startswith("*") and w.endswith("*") for w in raw)
-    if has_star:
-        out = []
-        for w in raw:
-            hi = len(w) >= 2 and w.startswith("*") and w.endswith("*")
-            clean = w.strip("*") if hi else w
-            if clean:
-                out.append((clean, hi))
-        return out
-    # Auto-highlight angka atau kata terpanjang (>4 huruf)
-    best_i = max(range(len(raw)), key=lambda i: (any(c.isdigit() for c in raw[i]), len(re.sub(r"\W", "", raw[i]))))
-    return [(w, i == best_i) for i, w in enumerate(raw)]
+def _condense_hook(raw_title: str, max_words: int = 4) -> str:
+    words = [w for w in re.sub(r"[^\w\s*?!]", " ", raw_title or "").split() if w]
+    if not words:
+        return "MOMEN *GILA!*"
+    stop = {"yang", "dan", "di", "ke", "dari", "ini", "itu", "untuk", "dengan", "pada", "adalah", "the", "and", "of"}
+    picked = [w for w in words if w.lower().strip("*") not in stop] or words
+    short = picked[:max_words]
+    if not any(w.startswith("*") and w.endswith("*") for w in short):
+        bi = max(range(len(short)), key=lambda i: (any(c.isdigit() for c in short[i]), len(short[i])))
+        short[bi] = f"*{short[bi]}*"
+    return " ".join(short).upper()
 
 
-def _draw_hook_text(canvas: Image.Image, title: str, theme: dict, template: str, highlight_color: str | None):
-    tokens = _parse_title_tokens(title)
-    if not tokens:
-        return
-    W, H = canvas.size
-    is_land = W > H
-    scale_f = (H / 1080.0 * 1.18) if is_land else (H / 1920.0 * 1.32)
-    word_gap = max(14, round(26 * scale_f))
-    max_w = int(W * 0.88)
-
-    hero_stops = subtitle_v2._solid_to_stops(highlight_color) if highlight_color else theme["gloss"]["hero"]["stops"]
-    hero_bloom = {"color": highlight_color or theme["gloss"]["hero"]["bloom"]["color"], "blur": 24, "opacity": 0.68}
-    settled_stops = theme["gloss"]["settled"]["stops"]
-    settled_shadow = theme["gloss"]["settled"].get("shadow")
-
-    imgs = []
-    for text, is_hi in tokens[:10]:
-        vis = {
-            "stops": hero_stops if is_hi else settled_stops,
-            "bloom": hero_bloom if is_hi else None,
-            "shadow": None if is_hi else settled_shadow,
-            "uppercase": True,
-            "scale": 1.16 if is_hi else 1.0,
-            "stroke_color": theme["stroke"]["color"],
-            "stroke_w": max(7, theme["stroke"]["widthHero"]),
-            "is_hero": is_hi,
-            "is_active": False,
-        }
-        im = subtitle_v2._render_gloss_word_rgba(text, vis, theme, scale_f)
-        bb = im.getbbox()
-        if bb:
-            im = im.crop((max(0, bb[0] - 8), max(0, bb[1] - 8), min(im.width, bb[2] + 8), min(im.height, bb[3] + 8)))
-        imgs.append(im)
-
-    rows, cur, cw = [], [], 0
-    for im in imgs:
-        add = im.width + (word_gap if cur else 0)
-        if cur and cw + add > max_w:
-            rows.append(cur)
-            cur, cw = [im], im.width
-        else:
-            cur.append(im)
-            cw += add
-    if cur:
-        rows.append(cur)
-    rows = rows[:3]
-
-    y_frac = {"shorts_cover": 0.64, "viral_bold": 0.68 if is_land else 0.72, "podcast_clean": 0.76, "cinematic_blur": 0.70}.get(template, 0.72)
-    row_hs = [max(im.height for im in r) for r in rows]
-    total_h = sum(row_hs)
-    cy = max(40, min(H - total_h - 40, int(H * y_frac) - total_h // 2))
-
-    for r, rh in zip(rows, row_hs):
-        rw = sum(im.width for im in r) + word_gap * (len(r) - 1)
-        cx = max(24, (W - rw) // 2)
-        for im in r:
-            canvas.alpha_composite(im, (cx, cy + (rh - im.height) // 2))
-            cx += im.width + word_gap
-        cy += int(rh * 0.92)
+def _fallback_concepts(clip: dict) -> list[dict]:
+    title = clip.get("hook_title") or "Momen Viral"
+    hook = _condense_hook(title, 4)
+    hook_short = _condense_hook(title, 3)
+    h = int(hashlib.sha256((clip.get("id") or title).encode("utf-8")).hexdigest()[:6], 16)
+    picks = [TEMPLATES[(h + i * 2) % len(TEMPLATES)] for i in range(3)]
+    colors = [PALETTE_CYCLE[(h + i * 2) % len(PALETTE_CYCLE)] for i in range(3)]
+    badges = ["VIRAL", "PLOT TWIST", "WAJIB TONTON"]
+    titles = [hook, hook_short, hook]
+    return [
+        {"template": picks[i], "title": titles[i], "badge": badges[i], "highlight_color": colors[i], "source": "smart_local"}
+        for i in range(3)
+    ]
 
 
-def _draw_badge(canvas: Image.Image, badge: str, accent_hex: str):
-    txt = (badge or "").strip().upper()[:24]
-    if not txt:
-        return
-    W, H = canvas.size
-    px = max(24, round(min(W, H) * 0.042))
-    font_path = FONTS / "Poppins-ExtraBold.ttf"
-    font = ImageFont.truetype(str(font_path), px) if font_path.is_file() else ImageFont.load_default()
-    draw = ImageDraw.Draw(canvas)
-    bb = draw.textbbox((0, 0), txt, font=font)
-    tw, th = bb[2] - bb[0], bb[3] - bb[1]
-    pad_x, pad_y = round(px * 0.7), round(px * 0.35)
-    x0, y0 = round(W * 0.05), round(H * 0.05)
-    r, g, b = subtitle_v2._hex_rgb(accent_hex or "#FFE100")
-    draw.rounded_rectangle((x0, y0, x0 + tw + pad_x * 2, y0 + th + pad_y * 2), radius=round(px * 0.4), fill=(r, g, b, 245), outline=(0, 0, 0, 255), width=3)
-    text_col = (18, 18, 18, 255) if subtitle_v2.luminance(accent_hex or "#FFE100") > 0.45 else (255, 255, 255, 255)
-    draw.text((x0 + pad_x - bb[0], y0 + pad_y - bb[1]), txt, font=font, fill=text_col)
+def _normalize_concept(it: dict, idx: int, used_tpl: set, fallback: list[dict]) -> dict:
+    tpl = layouts.resolve_archetype(it.get("template"))
+    if tpl in used_tpl:
+        tpl = next((t for t in TEMPLATES if t not in used_tpl), tpl)
+    used_tpl.add(tpl)
+    col = str(it.get("highlight_color") or PALETTE_CYCLE[idx]).strip()
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", col):
+        col = PALETTE_CYCLE[idx]
+    return {
+        "template": tpl,
+        "title": (str(it.get("title") or "").strip() or fallback[idx]["title"])[:48],
+        "badge": str(it.get("badge") or "").strip()[:18],
+        "highlight_color": col.upper(),
+        "source": "ai_director",
+    }
+
+
+def _parse_director_concepts(raw: str, fallback: list[dict]) -> list[dict]:
+    m = re.search(r"\{.*\}", raw, re.DOTALL)
+    parsed = json.loads(m.group(0) if m else raw)
+    items = parsed.get("concepts") if isinstance(parsed, dict) else None
+    if not isinstance(items, list) or len(items) < 2:
+        return fallback
+    used_tpl: set[str] = set()
+    out = [_normalize_concept(it, idx, used_tpl, fallback) for idx, it in enumerate(items[:3]) if isinstance(it, dict)]
+    return out if len(out) >= 2 else fallback
+
+
+def ai_direct_concepts(clip: dict, transcript_excerpt: str = "", use_ai: bool = True) -> list[dict]:
+    """AI Visual Director: buat 3 konsep thumbnail berbeda (archetype, hook 2-4 kata, warna, badge)."""
+    fallback = _fallback_concepts(clip)
+    if not use_ai:
+        return fallback
+    try:
+        import ai_router
+        import db
+        st = dict(db.get_settings())
+        # Batasi hanya 2 provider teratas agar AI Director selalu responsif (<10 detik)
+        st["fallback_order"] = (st.get("fallback_order") or ["gemini", "openrouter"])[:2]
+        prompt = (
+            "Kamu adalah YouTube/TikTok Viral Thumbnail Visual Director. Buat TEPAT 3 konsep thumbnail yang BERBEDA TOTAL "
+            "untuk klip ini. Pilih 3 template BERBEDA dari: depth_behind, split_editorial, reaction_zoom, "
+            "magazine_spotlight, comic_card, dual_versus.\n"
+            "Aturan: title HARUS sangat singkat (2-4 kata maksimal), punchy, bungkus 1 kata paling penting dengan *tanda bintang* "
+            "(contoh: 'HANCUR *TOTAL*?'), badge 1-2 kata maksimal, highlight_color hex terang kontras.\n"
+            'Balas JSON valid saja: {"concepts":[{"template":"...","title":"...","badge":"...","highlight_color":"#FFE100"}]}\n\n'
+            f"Judul klip: {clip.get('hook_title') or ''}\n"
+            f"Alasan: {clip.get('reason') or ''}\n"
+            f"Kutipan transkrip: {(transcript_excerpt or '')[:450]}"
+        )
+        raw, _meta = ai_router.chat(st, [{"role": "user", "content": prompt}], task="fast", json_mode=True, max_tokens=420, timeout=10)
+        return _parse_director_concepts(raw, fallback)
+    except Exception:  # noqa: BLE001
+        return fallback
+
+
+def _render_dual_from_clip(src: Path, start_s: float, end_s: float, peak_s: float | None,
+                           W: int, H: int, face_center, hook_title: str, badge: str, theme: dict, accent: str) -> Image.Image:
+    ts_a = start_s + max(0.3, (end_s - start_s) * 0.18)
+    ts_b = peak_s if (peak_s is not None and start_s <= peak_s <= end_s) else (start_s + max(0.5, (end_s - start_s) * 0.78))
+    if abs(ts_b - ts_a) < 0.8:
+        ts_b = min(end_s - 0.1, start_s + max(0.8, (end_s - start_s) * 0.85))
+    fa = _smart_crop(_read_frame_rgb(src, ts_a), W, H, face_center)
+    fb = _smart_crop(_read_frame_rgb(src, ts_b), W, H, face_center)
+    return layouts.render_dual_versus(fa, fb, hook_title, badge, theme, accent)
+
+
+_SINGLE_RENDERERS = {
+    "depth_behind": layouts.render_depth_behind,
+    "split_editorial": layouts.render_split_editorial,
+    "magazine_spotlight": layouts.render_magazine_spotlight,
+    "comic_card": layouts.render_comic_card,
+}
+
+
+def _resolve_hook_and_accent(clip: dict, template: str, theme: dict, title: str | None,
+                             highlight_color: str | None, auto_col: str) -> tuple[str, str]:
+    accent = highlight_color or (auto_col if template in ("", "auto") else theme["gloss"]["hero"]["stops"][1])
+    hook = (title if title is not None else (clip.get("hook_title") or "")).strip() or "MOMEN *VIRAL*"
+    if title is None and len(hook.split()) > 5:
+        hook = _condense_hook(hook, 4)
+    return hook, accent
 
 
 def generate_thumbnail(
@@ -239,7 +235,7 @@ def generate_thumbnail(
     clip: dict,
     out_path: Path | None = None,
     *,
-    template: str = "viral_bold",
+    template: str = "auto",
     ratio: str = "916",
     theme_id: str | None = None,
     title: str | None = None,
@@ -248,25 +244,25 @@ def generate_thumbnail(
     highlight_color: str | None = None,
     auto_frame: bool = True,
 ) -> bytes:
-    """Bangun thumbnail viral high-res PNG (9:16 atau 16:9) dari video klip."""
-    tpl = template if template in TEMPLATES else "viral_bold"
+    """Bangun thumbnail viral high-res PNG (9:16 atau 16:9) dari video klip dengan 6 archetype berbeda."""
+    auto_tpl, auto_col = _auto_archetype_for_clip(clip)
+    tpl = auto_tpl if not template or template == "auto" else layouts.resolve_archetype(template)
     W, H = RATIOS.get(ratio, RATIOS["916"])
     start_s = float(clip.get("start_s") or 0.0)
     end_s = float(clip.get("end_s") or (start_s + 5.0))
     peak_s = float(clip["peak_s"]) if clip.get("peak_s") is not None else None
 
-    face_center = None
-    if auto_frame or timestamp is None:
-        ts, face_center = pick_best_frame(src, start_s, end_s, peak_s)
-    else:
-        ts = max(0.0, float(timestamp))
+    ts, face_center = pick_best_frame(src, start_s, end_s, peak_s) if (auto_frame or timestamp is None) else (max(0.0, float(timestamp)), None)
+    base_rgb = _smart_crop(_read_frame_rgb(src, ts), W, H, face_center)
+    theme = subtitle_v2.load_theme(theme_id or "kacaunk")
+    hook_title, accent = _resolve_hook_and_accent(clip, template, theme, title, highlight_color, auto_col)
 
-    frame = _read_frame_rgb(src, ts)
-    cropped = _smart_crop(frame, W, H, face_center)
-    canvas = _apply_visual_grade(cropped, tpl)
-    theme = subtitle_v2.load_theme(theme_id or clip.get("subtitle_theme") or "kacaunk")
-    _draw_hook_text(canvas, (title if title is not None else (clip.get("hook_title") or "")), theme, tpl, highlight_color)
-    _draw_badge(canvas, badge, highlight_color or theme["gloss"]["active"]["stops"][1])
+    if tpl == "dual_versus":
+        canvas = _render_dual_from_clip(src, start_s, end_s, peak_s, W, H, face_center, hook_title, badge, theme, accent)
+    elif tpl == "reaction_zoom":
+        canvas = layouts.render_reaction_zoom(base_rgb, hook_title, badge, theme, accent, face_center)
+    else:
+        canvas = _SINGLE_RENDERERS.get(tpl, layouts.render_depth_behind)(base_rgb, hook_title, badge, theme, accent)
 
     buf = io.BytesIO()
     canvas.convert("RGB").save(buf, format="PNG", optimize=True)
@@ -275,3 +271,34 @@ def generate_thumbnail(
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(png_bytes)
     return png_bytes
+
+
+def generate_variants(
+    src: Path,
+    clip: dict,
+    *,
+    ratio: str = "916",
+    theme_id: str | None = None,
+    transcript_excerpt: str = "",
+    use_ai: bool = True,
+) -> list[dict]:
+    """Generate 3 variasi thumbnail dengan archetype, warna, & hook berbeda sekaligus (1x best-frame seek)."""
+    concepts = ai_direct_concepts(clip, transcript_excerpt=transcript_excerpt, use_ai=use_ai)
+    start_s = float(clip.get("start_s") or 0.0)
+    end_s = float(clip.get("end_s") or (start_s + 5.0))
+    peak_s = float(clip["peak_s"]) if clip.get("peak_s") is not None else None
+    best_ts, _ = pick_best_frame(src, start_s, end_s, peak_s)
+    results = []
+    for c in concepts:
+        png = generate_thumbnail(
+            src, clip, None,
+            template=c["template"], ratio=ratio, theme_id=theme_id,
+            title=c["title"], badge=c["badge"], highlight_color=c["highlight_color"],
+            timestamp=best_ts, auto_frame=False,
+        )
+        results.append({
+            **c,
+            "archetype_name": layouts.ARCHETYPES.get(c["template"], {}).get("name", c["template"]),
+            "data_url": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+        })
+    return results

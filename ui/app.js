@@ -710,6 +710,27 @@ async function loadSettings() {
       toast('Tema subtitle v2 default disimpan.');
     };
   }
+  if ($('set-sub-motion')) {
+    $('set-sub-motion').value = st.settings.subtitle_motion || 'kacaunk_spring';
+    $('set-sub-motion').onchange = async () => {
+      await api('/settings', { method: 'PUT', body: { subtitle_motion: $('set-sub-motion').value } });
+      toast('Gaya animasi subtitle 30fps disimpan.');
+    };
+  }
+  if ($('set-vfx-flash')) {
+    $('set-vfx-flash').checked = Boolean(st.settings.vfx_peak_flash);
+    $('set-vfx-flash').onchange = async () => {
+      await api('/settings', { method: 'PUT', body: { vfx_peak_flash: $('set-vfx-flash').checked } });
+      toast($('set-vfx-flash').checked ? 'VFX Peak Impact Flash diaktifkan.' : 'VFX Peak Impact Flash dimatikan.');
+    };
+  }
+  if ($('set-vfx-sfx')) {
+    $('set-vfx-sfx').checked = Boolean(st.settings.vfx_sfx_hits);
+    $('set-vfx-sfx').onchange = async () => {
+      await api('/settings', { method: 'PUT', body: { vfx_sfx_hits: $('set-vfx-sfx').checked } });
+      toast($('set-vfx-sfx').checked ? 'SFX Impact Thud & Pop diaktifkan.' : 'SFX Impact Thud & Pop dimatikan.');
+    };
+  }
   if ($('set-gpu-encode')) {
     $('set-gpu-encode').checked = st.settings.gpu_encode !== false;
     $('set-gpu-encode').onchange = async () => {
@@ -1574,13 +1595,20 @@ async function openEditor(cid) {
   ED.wordStyles = JSON.parse(r.clip.word_styles || '{}');
   ED.subEngine = r.clip.subtitle_engine || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_engine) || 'gloss_v2';
   ED.subTheme = r.clip.subtitle_theme || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_theme) || 'kacaunk';
+  ED.subMotion = r.clip.subtitle_motion || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_motion) || 'kacaunk_spring';
+  ED.vfxFlash = r.clip.vfx_peak_flash != null ? Boolean(r.clip.vfx_peak_flash) : Boolean(settingsCache && settingsCache.settings && settingsCache.settings.vfx_peak_flash);
+  ED.vfxSfx = r.clip.vfx_sfx_hits != null ? Boolean(r.clip.vfx_sfx_hits) : Boolean(settingsCache && settingsCache.settings && settingsCache.settings.vfx_sfx_hits);
   ED.selectedWordIdx = null;
   if ($('ed-sub-engine')) $('ed-sub-engine').value = ED.subEngine;
   if ($('ed-sub-theme')) $('ed-sub-theme').value = ED.subTheme;
+  if ($('ed-sub-motion')) $('ed-sub-motion').value = ED.subMotion;
+  if ($('ed-vfx-flash')) $('ed-vfx-flash').checked = ED.vfxFlash;
+  if ($('ed-vfx-sfx')) $('ed-vfx-sfx').checked = ED.vfxSfx;
   _syncEdEngineUi();
   if ($('th-title')) $('th-title').value = r.clip.hook_title || '';
   if ($('th-img')) { $('th-img').style.display = 'none'; $('th-img').src = ''; }
   if ($('th-placeholder')) $('th-placeholder').classList.remove('hidden');
+  if ($('th-variants-grid')) { $('th-variants-grid').innerHTML = ''; $('th-variants-grid').classList.add('hidden'); }
   if ($('th-status')) $('th-status').textContent = '';
   ED.styleId = r.clip.caption_style_id || (r.style && r.style.id);
   ED.source = r.source || { width: 1920, height: 1080, duration_s: r.clip.end_s };
@@ -1794,11 +1822,18 @@ function drawOverlay() {
       if (useV2) {
         ensureKanitFont();
         const th = V2_THEMES[ED.subTheme || 'kacaunk'] || V2_THEMES.kacaunk;
+        const motion = ED.subMotion || 'kacaunk_spring';
         const basePx = 72 * (land ? 0.72 * H / 1080 : H / 1920);
+        const chunkP = Math.min(1, Math.max(0, (t - g[0].s) / 0.14));
+        const chunkEase = 1 - Math.pow(1 - chunkP, 3);
         line.style.fontFamily = th.font;
         line.style.fontStyle = th.italic ? 'italic' : 'normal';
         line.style.fontSize = `${basePx}px`;
+        line.style.display = 'inline-block';
+        line.style.opacity = String(Math.min(1, chunkP * 1.4));
+        line.style.transform = `translateY(${((1 - chunkEase) * 10).toFixed(1)}px) scale(${(0.94 + 0.06 * chunkEase).toFixed(3)})`;
         g.forEach((w, k) => {
+          if (motion === 'word_pop' && k > active) return;
           const ws = (ED.wordStyles || {})[String(w.i)] || {};
           const role = ws.role || '';
           const isAct = k === active;
@@ -1809,7 +1844,38 @@ function drawOverlay() {
           const txt = upper ? w.t.toUpperCase() : w.t;
           const sw = Math.max(2, (isHero ? 7 : 6) * (land ? 0.72 * H / 1080 : H / 1920));
           const glowCol = ws.color || stops[1];
-          const wWrap = el('span', { class: 'gloss-w', style: isHero ? 'font-size:1.12em' : (isAct ? 'transform:scale(1.06)' : '') },
+          let tf = '';
+          let extraCls = 'gloss-w';
+          let pillBg = '';
+          if (isAct) {
+            const wp = Math.min(1, Math.max(0, (t - w.s) / 0.22));
+            const decay = 1 - (wp * wp * wp * (wp * (6 * wp - 15) + 10));
+            const sign = k % 2 === 0 ? 1 : -1;
+            let sc = 1.0, dy = 0, rot = 0;
+            if (motion === 'bounce_karaoke') {
+              const arc = Math.sin(Math.PI * Math.min(1, wp * 1.15));
+              sc = 1.0 + 0.14 * arc + 0.04;
+              dy = -14 * arc;
+              rot = sign * 2.8 * arc;
+            } else if (motion === 'word_pop') {
+              const u = wp - 1;
+              const bo = 1 + 3.1 * u * u * u + 2.1 * u * u;
+              sc = 0.65 + 0.42 * bo;
+              dy = (1 - Math.pow(1 - wp, 3)) * 0 + (1 - wp) * 10;
+              rot = sign * 2.2 * decay;
+            } else if (motion === 'glow_pill') {
+              sc = 1.0 + 0.05 * Math.sin(Math.PI * wp);
+              extraCls += ' pill-active';
+              pillBg = `background:${glowCol}dd;box-shadow:0 0 16px ${glowCol}aa;`;
+            } else {
+              const sp = 1 - Math.exp(-7.5 * wp) * Math.cos(11.5 * wp);
+              sc = 0.90 + (isHero && motion === 'hero_punch' ? 0.28 : 0.19) * sp;
+              dy = -9 * decay;
+              rot = sign * 3.8 * decay;
+            }
+            tf = `transform:translateY(${dy.toFixed(1)}px) scale(${sc.toFixed(3)}) rotate(${rot.toFixed(2)}deg);`;
+          }
+          const wWrap = el('span', { class: extraCls, style: `${isHero ? 'font-size:1.12em;' : ''}${pillBg}${tf}` },
             el('span', { class: 'gw-stroke', 'aria-hidden': 'true', style: `-webkit-text-stroke:${sw * 2}px ${th.stroke}` }, txt),
             el('span', { class: 'gw-fill', style: `background-image:linear-gradient(180deg,${stops.join(',')});filter:${(isAct || isHero || ws.color) ? `drop-shadow(0 0 8px ${glowCol}99)` : 'drop-shadow(0 2px 4px rgba(0,0,0,0.75))'}` }, txt));
           line.append(wWrap, k < g.length - 1 ? ' ' : '');
@@ -1937,9 +2003,13 @@ function _syncEdEngineUi() {
   const isClassic = (ED.subEngine || 'gloss_v2') === 'classic';
   if ($('ed-classic-box')) $('ed-classic-box').classList.toggle('hidden', !isClassic);
   if ($('ed-sub-theme')) $('ed-sub-theme').classList.toggle('hidden', isClassic);
+  if ($('ed-sub-motion')) $('ed-sub-motion').classList.toggle('hidden', (ED.subEngine || 'gloss_v2') !== 'gloss_v2');
 }
 if ($('ed-sub-engine')) $('ed-sub-engine').onchange = () => { ED.subEngine = $('ed-sub-engine').value; _syncEdEngineUi(); drawOverlay(); };
 if ($('ed-sub-theme')) $('ed-sub-theme').onchange = () => { ED.subTheme = $('ed-sub-theme').value; drawOverlay(); };
+if ($('ed-sub-motion')) $('ed-sub-motion').onchange = () => { ED.subMotion = $('ed-sub-motion').value; drawOverlay(); };
+if ($('ed-vfx-flash')) $('ed-vfx-flash').onchange = () => { ED.vfxFlash = $('ed-vfx-flash').checked; };
+if ($('ed-vfx-sfx')) $('ed-vfx-sfx').onchange = () => { ED.vfxSfx = $('ed-vfx-sfx').checked; };
 document.querySelectorAll('[data-ws-role]').forEach((b) => { b.onclick = () => _applyWordStyle({ role: b.dataset.wsRole, color: undefined }); });
 document.querySelectorAll('[data-ws-swatch]').forEach((b) => { b.onclick = () => _applyWordStyle({ role: 'custom', color: b.dataset.wsSwatch }); });
 if ($('ed-ws-color')) $('ed-ws-color').oninput = () => _applyWordStyle({ role: 'custom', color: $('ed-ws-color').value });
@@ -1956,7 +2026,7 @@ async function _runThumbnailStudio(autoFrame, save) {
       method: 'POST',
       headers: { 'X-Klipku-Token': B.token, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        template: ($('th-tpl') && $('th-tpl').value) || 'viral_bold',
+        template: ($('th-tpl') && $('th-tpl').value) || 'depth_behind',
         ratio: ($('th-ratio') && $('th-ratio').value) || '916',
         theme_id: ED.subTheme || 'kacaunk',
         title: ($('th-title') && $('th-title').value) || ED.clip.hook_title || '',
@@ -1988,6 +2058,57 @@ async function _runThumbnailStudio(autoFrame, save) {
 if ($('th-auto')) $('th-auto').onclick = () => _runThumbnailStudio(true, false);
 if ($('th-preview-btn')) $('th-preview-btn').onclick = () => _runThumbnailStudio(false, false);
 if ($('th-save-btn')) $('th-save-btn').onclick = () => _runThumbnailStudio(false, true);
+
+async function _runThumbnailVariants() {
+  if (!ED.clip) return;
+  const btn = $('th-variants-btn');
+  const stEl = $('th-status');
+  const grid = $('th-variants-grid');
+  if (btn) { btn.disabled = true; btn.textContent = '✨ AI Director sedang merancang 3 konsep…'; }
+  if (stEl) stEl.textContent = 'AI Director + Cutout ONNX…';
+  try {
+    const r = await api(`/clips/${ED.clip.id}/thumbnail-variants`, {
+      method: 'POST',
+      body: {
+        ratio: ($('th-ratio') && $('th-ratio').value) || '916',
+        theme_id: ED.subTheme || 'kacaunk',
+        use_ai: true,
+      },
+    });
+    const list = r.variants || [];
+    if (!grid) return;
+    grid.innerHTML = '';
+    grid.classList.remove('hidden');
+    list.forEach((v, idx) => {
+      const card = el('button', { type: 'button', class: `th-var-card${idx === 0 ? ' on' : ''}` },
+        el('img', { src: v.data_url, alt: v.archetype_name || v.template }),
+        el('div', { class: 'th-var-title' }, v.title || ''),
+        el('div', { class: 'th-var-meta' },
+          el('span', {}, v.archetype_name || v.template),
+          el('span', { style: `color:${v.highlight_color || '#FFE100'};font-weight:700` }, v.badge || '●')));
+      card.onclick = () => {
+        grid.querySelectorAll('.th-var-card').forEach((c) => c.classList.remove('on'));
+        card.classList.add('on');
+        if ($('th-tpl')) $('th-tpl').value = v.template;
+        if ($('th-title')) $('th-title').value = v.title || '';
+        if ($('th-badge')) $('th-badge').value = v.badge || '';
+        if ($('th-color') && v.highlight_color) $('th-color').value = v.highlight_color;
+        if ($('th-img')) { $('th-img').src = v.data_url; $('th-img').style.display = 'inline-block'; }
+        if ($('th-placeholder')) $('th-placeholder').classList.add('hidden');
+        if (stEl) stEl.textContent = `Konsep aktif: ${v.archetype_name || v.template}`;
+      };
+      grid.append(card);
+      if (idx === 0) card.click();
+    });
+    if (stEl) stEl.textContent = `${list.length} variasi siap — klik kartu untuk memilih`;
+  } catch (e) {
+    if (stEl) stEl.textContent = '';
+    toast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '✨ AI Director: Buat 3 Variasi Berbeda'; }
+  }
+}
+if ($('th-variants-btn')) $('th-variants-btn').onclick = _runThumbnailVariants;
 
 function renderWords() {
   const box = $('ed-words');
@@ -2200,7 +2321,9 @@ function edPayload() {
   return {
     hook_title: $('ed-title').value, title_overlay: $('ed-title-ov').checked, subtitle_on: $('ed-subs').checked,
     caption_style_id: ED.styleId, caption_overrides: ED.overrides,
-    word_styles: ED.wordStyles || {}, subtitle_engine: ED.subEngine || 'gloss_v2', subtitle_theme: ED.subTheme || 'kacaunk',
+    word_styles: ED.wordStyles || {}, subtitle_engine: ED.subEngine || 'gloss_v2',
+    subtitle_theme: ED.subTheme || 'kacaunk', subtitle_motion: ED.subMotion || 'kacaunk_spring',
+    vfx_peak_flash: Boolean(ED.vfxFlash), vfx_sfx_hits: Boolean(ED.vfxSfx),
     format: ED.format, face_tracking: $('ed-face').checked, gaming_split: gcSplit(), gaming_crop: ED.gamingCrop,
     hook_clip_on: $('ed-hook-clip').checked, peak_s: ED.peak, format_options: ED.formatOptions,
     start_s: ED.start_s, end_s: ED.end_s,

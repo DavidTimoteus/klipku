@@ -46,34 +46,38 @@ def init():
     c.commit()
 
 
+_SESSION_MIGRATIONS = (
+    ("opts", "ALTER TABLE sessions ADD COLUMN opts TEXT NOT NULL DEFAULT '{}'"),
+    ("heatmap", "ALTER TABLE sessions ADD COLUMN heatmap TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(heatmap))"),
+)
+
+_CLIP_MIGRATIONS = (
+    ("format_options", "ALTER TABLE clips ADD COLUMN format_options TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(format_options))"),
+    ("title_overlay", "ALTER TABLE clips ADD COLUMN title_overlay INTEGER NOT NULL DEFAULT 0 CHECK (title_overlay IN (0,1))"),
+    ("gaming_crop", "ALTER TABLE clips ADD COLUMN gaming_crop TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(gaming_crop))"),
+    ("hook_clip_on", "ALTER TABLE clips ADD COLUMN hook_clip_on INTEGER NOT NULL DEFAULT 0 CHECK (hook_clip_on IN (0,1))"),
+    ("peak_s", "ALTER TABLE clips ADD COLUMN peak_s REAL"),
+    ("heat_score", "ALTER TABLE clips ADD COLUMN heat_score INTEGER NOT NULL DEFAULT 0 CHECK (heat_score BETWEEN 0 AND 100)"),
+    ("segments", "ALTER TABLE clips ADD COLUMN segments TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(segments))"),
+    ("word_styles", "ALTER TABLE clips ADD COLUMN word_styles TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_styles))"),
+    ("subtitle_engine", "ALTER TABLE clips ADD COLUMN subtitle_engine TEXT"),
+    ("subtitle_theme", "ALTER TABLE clips ADD COLUMN subtitle_theme TEXT"),
+    ("subtitle_motion", "ALTER TABLE clips ADD COLUMN subtitle_motion TEXT"),
+    ("vfx_peak_flash", "ALTER TABLE clips ADD COLUMN vfx_peak_flash INTEGER"),
+    ("vfx_sfx_hits", "ALTER TABLE clips ADD COLUMN vfx_sfx_hits INTEGER"),
+)
+
+
 def _migrate(c):
     """Tambah kolom baru ke DB versi lama (ALTER TABLE ADD COLUMN aman dijalankan ulang)."""
     scols = {r[1] for r in c.execute("PRAGMA table_info(sessions)")}
-    if "opts" not in scols:
-        c.execute("ALTER TABLE sessions ADD COLUMN opts TEXT NOT NULL DEFAULT '{}'")
-    if "heatmap" not in scols:
-        c.execute("ALTER TABLE sessions ADD COLUMN heatmap TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(heatmap))")
+    for col, ddl in _SESSION_MIGRATIONS:
+        if col not in scols:
+            c.execute(ddl)
     cols = {r[1] for r in c.execute("PRAGMA table_info(clips)")}
-    if "format_options" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN format_options TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(format_options))")
-    if "title_overlay" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN title_overlay INTEGER NOT NULL DEFAULT 0 CHECK (title_overlay IN (0,1))")
-    if "gaming_crop" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN gaming_crop TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(gaming_crop))")
-    if "hook_clip_on" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN hook_clip_on INTEGER NOT NULL DEFAULT 0 CHECK (hook_clip_on IN (0,1))")
-    if "peak_s" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN peak_s REAL")
-    if "heat_score" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN heat_score INTEGER NOT NULL DEFAULT 0 CHECK (heat_score BETWEEN 0 AND 100)")
-    if "segments" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN segments TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(segments))")
-    if "word_styles" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN word_styles TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_styles))")
-    if "subtitle_engine" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN subtitle_engine TEXT")
-    if "subtitle_theme" not in cols:
-        c.execute("ALTER TABLE clips ADD COLUMN subtitle_theme TEXT")
+    for col, ddl in _CLIP_MIGRATIONS:
+        if col not in cols:
+            c.execute(ddl)
     c.commit()
     _migrate_sessions_duration_check(c)
 
@@ -182,6 +186,9 @@ DEFAULT_SETTINGS = {
     "provider_bases": {},
     "subtitle_engine": "gloss_v2",
     "subtitle_theme": "kacaunk",
+    "subtitle_motion": "kacaunk_spring",
+    "vfx_peak_flash": False,
+    "vfx_sfx_hits": False,
     "gpu_encode": True,
     "audio_loudnorm": True,
     "censor_beep": True,

@@ -262,7 +262,7 @@ def _build_glow_or_shadow(fill_mask: Image.Image, stroke_img: Image.Image, vis: 
     return Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
 
 
-def _render_gloss_word_rgba(text: str, vis: dict, theme: dict, scale_f: float) -> Image.Image:
+def _render_gloss_word_rgba(text: str, vis: dict, theme: dict, scale_f: float, apply_static_pop: bool = False) -> Image.Image:
     """Render 1 kata GlossWord (3-stop vertical gradient + outer stroke + bloom/shadow) ke RGBA Image."""
     shown = text.upper() if vis["uppercase"] else text
     px = max(16, round(theme["font"]["sizeNormal"] * vis["scale"] * scale_f))
@@ -285,7 +285,7 @@ def _render_gloss_word_rgba(text: str, vis: dict, theme: dict, scale_f: float) -
     bg_layer = _build_glow_or_shadow(fill_mask, stroke_img, vis, scale_f)
     out = Image.alpha_composite(Image.alpha_composite(bg_layer, stroke_img), fill_img)
 
-    if vis["is_active"]:
+    if apply_static_pop and vis["is_active"]:
         mot = theme.get("motion") or {}
         pop = float(mot.get("popScale", 1.07))
         rot = float(mot.get("popRotateDeg", 3.0)) * 0.55
@@ -296,51 +296,41 @@ def _render_gloss_word_rgba(text: str, vis: dict, theme: dict, scale_f: float) -
     return out
 
 
-def render_chunk_frame(group: list[dict], active_wi: int, width: int, height: int, y_px: int,
-                       theme: dict, word_styles: dict) -> Image.Image:
-    """Komposit satu baris/grup kata GlossWord ke kanvas transparan (W x H)."""
+def _crop_tight(img: Image.Image, margin: int = 8) -> Image.Image:
+    bb = img.getbbox()
+    if not bb:
+        return img
+    return img.crop((max(0, bb[0] - margin), max(0, bb[1] - margin), min(img.width, bb[2] + margin), min(img.height, bb[3] + margin)))
+
+
+def _prepare_chunk_sprites(group: list[dict], width: int, height: int, y_px: int, theme: dict, word_styles: dict):
+    """Render & cache sprite settled+active sekali per chunk + hitung zero-jitter anchors."""
+    import motion_v3
     scale_f = (height / 1920.0) if width <= height else (height / 1080.0 * 0.72)
     word_gap = max(8, round(theme["layout"].get("wordGap", 26) * scale_f))
     pad_x = round(theme["layout"].get("paddingX", 40) * scale_f)
-    max_line_w = max(200, width - pad_x * 2)
 
-    rendered = []
-    for k, w in enumerate(group):
-        vis = resolve_word_visual(w, k == active_wi, theme, word_styles)
-        img = _render_gloss_word_rgba(w["t"], vis, theme, scale_f)
-        # crop alpha padding tipis agar jarak antar kata presisi
-        bbox = img.getbbox()
-        if bbox:
-            img = img.crop((max(0, bbox[0] - 8), max(0, bbox[1] - 8), min(img.width, bbox[2] + 8), min(img.height, bbox[3] + 8)))
-        rendered.append(img)
+    settled_sprites, active_sprites, hero_flags = [], [], []
+    for w in group:
+        v_set = resolve_word_visual(w, False, theme, word_styles)
+        v_act = resolve_word_visual(w, True, theme, word_styles)
+        settled_sprites.append(_crop_tight(_render_gloss_word_rgba(w["t"], v_set, theme, scale_f, apply_static_pop=False)))
+        active_sprites.append(_crop_tight(_render_gloss_word_rgba(w["t"], v_act, theme, scale_f, apply_static_pop=False)))
+        hero_flags.append(bool(v_act["is_hero"]))
+    anchors = motion_v3.compute_chunk_anchors(settled_sprites, width, height, y_px, word_gap, pad_x)
+    accent_hex = (theme["gloss"].get("active") or {}).get("stops", ["#FFE100", "#FFE100", "#FFE100"])[1]
+    return anchors, settled_sprites, active_sprites, hero_flags, scale_f, _hex_rgb(accent_hex)
 
-    # Bungkus ke 1-2 baris jika melebihi lebar layar
-    rows, cur_row, cur_w = [], [], 0
-    for img in rendered:
-        add_w = img.width + (word_gap if cur_row else 0)
-        if cur_row and cur_w + add_w > max_line_w:
-            rows.append(cur_row)
-            cur_row, cur_w = [img], img.width
-        else:
-            cur_row.append(img)
-            cur_w += add_w
-    if cur_row:
-        rows.append(cur_row)
 
-    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    row_hs = [max(im.height for im in r) for r in rows]
-    total_h = sum(row_hs)
-    cur_y = max(20, min(height - total_h - 20, y_px - total_h // 2))
-
-    for row, rh in zip(rows, row_hs):
-        rw = sum(im.width for im in row) + word_gap * (len(row) - 1)
-        cx = max(pad_x, (width - rw) // 2)
-        for im in row:
-            cy = cur_y + (rh - im.height) // 2
-            canvas.alpha_composite(im, (cx, cy))
-            cx += im.width + word_gap
-        cur_y += rh
-    return canvas
+def render_chunk_frame(group: list[dict], active_wi: int, width: int, height: int, y_px: int,
+                       theme: dict, word_styles: dict, *, preset: str = "kacaunk_spring",
+                       word_progress: float = 0.42) -> Image.Image:
+    """Komposit 1 frame chunk GlossWord v3 pada progress tertentu (untuk preview & test)."""
+    import motion_v3
+    anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(group, width, height, y_px, theme, word_styles)
+    return motion_v3.compose_animated_frame(
+        width, height, anchors, settled, active, heroes, active_wi, word_progress, preset, theme, scale_f, acc_rgb
+    )
 
 
 def _y_at_positions(t: float, positions, height: int, default_y: float) -> int:
@@ -351,44 +341,64 @@ def _y_at_positions(t: float, positions, height: int, default_y: float) -> int:
     return round(height * default_y)
 
 
-def _build_timeline_events(chunks) -> list[tuple]:
-    events = []
+def _chunk_events(group: list[dict], hold: float) -> list[tuple]:
+    evs = []
+    for wi, w in enumerate(group):
+        e = group[wi + 1]["s"] if wi + 1 < len(group) else hold
+        if e > w["s"] + 0.01:
+            evs.append((w["s"], e, group, wi))
+    return evs
+
+
+def _render_chunk_animated_entries(group: list[dict], hold: float, ov_dir: Path, blank_name: str,
+                                   width: int, height: int, positions, style_pos_y: float,
+                                   theme: dict, word_styles: dict, preset: str,
+                                   cur_t: float, f_idx: int) -> tuple[list[tuple[str, float]], float, int]:
+    import motion_v3
+    evs = _chunk_events(group, hold)
+    if not evs:
+        return [], cur_t, f_idx
+    y_px = _y_at_positions(evs[0][0], positions, height, style_pos_y)
+    anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(group, width, height, y_px, theme, word_styles)
+    slices = motion_v3.build_animated_slices(evs, theme)
+    entries: list[tuple[str, float]] = []
+    for sl in slices:
+        if sl["s"] > cur_t + 0.008:
+            entries.append((blank_name, sl["s"] - cur_t))
+        fn = f"f_{f_idx:05d}.png"
+        f_idx += 1
+        img = motion_v3.compose_animated_frame(
+            width, height, anchors, settled, active, heroes,
+            sl["wi"], sl["prog"], preset, theme, scale_f, acc_rgb,
+            chunk_alpha=sl["chunk_alpha"], chunk_dy=sl["chunk_dy"] * scale_f, chunk_scale=sl["chunk_scale"],
+        )
+        img.save(ov_dir / fn, format="PNG", compress_level=1)
+        entries.append((fn, max(0.01, sl["e"] - sl["s"])))
+        cur_t = sl["e"]
+    return entries, cur_t, f_idx
+
+
+def _find_preview_frame(chunks, preview_t: float, width: int, height: int, positions, style_pos_y: float,
+                        theme: dict, word_styles: dict, preset: str) -> Image.Image:
     for g, hold in chunks:
-        for wi, w in enumerate(g):
-            e = g[wi + 1]["s"] if wi + 1 < len(g) else hold
-            if e > w["s"] + 0.01:
-                events.append((w["s"], e, g, wi))
-    return events
-
-
-def _write_concat_frames(events, ov_dir: Path, blank_png: Path, width: int, height: int,
-                         positions, style_pos_y: float, theme: dict, word_styles: dict, total_dur: float) -> Path:
-    lines = ["ffconcat version 1.0"]
-    cur_t = 0.0
-    for idx, (s, e, g, wi) in enumerate(events):
-        if s > cur_t + 0.01:
-            lines.extend([f"file '{blank_png.name}'", f"duration {s - cur_t:.4f}"])
-        fn = f"f_{idx:04d}.png"
-        y_px = _y_at_positions(s, positions, height, style_pos_y)
-        render_chunk_frame(g, wi, width, height, y_px, theme, word_styles).save(ov_dir / fn, format="PNG", compress_level=1)
-        lines.extend([f"file '{fn}'", f"duration {e - s:.4f}"])
-        cur_t = e
-    if cur_t < total_dur + 0.05:
-        lines.extend([f"file '{blank_png.name}'", f"duration {max(0.05, total_dur - cur_t + 0.05):.4f}"])
-    lines.append(f"file '{blank_png.name}'")
-    concat_path = ov_dir / "sub_concat.txt"
-    concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return concat_path
+        for s, e, grp, wi in _chunk_events(g, hold):
+            if s <= preview_t < e:
+                prog = min(1.0, max(0.05, (preview_t - s) / max(0.08, 7.0 / 30.0)))
+                return render_chunk_frame(grp, wi, width, height, _y_at_positions(s, positions, height, style_pos_y),
+                                          theme, word_styles, preset=preset, word_progress=prog)
+    return Image.new("RGBA", (width, height), (0, 0, 0, 0))
 
 
 def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id: str,
                                overrides=None, word_styles=None, positions=None,
-                               style_pos_y=0.70, censor_enabled=True, preview_t: float | None = None):
-    """Bangun PNG transparan + file concat FFmpeg untuk mode gloss_v2 (identik GlossWord)."""
+                               style_pos_y=0.70, censor_enabled=True, preview_t: float | None = None,
+                               motion_preset: str = "kacaunk_spring"):
+    """Bangun overlay 30fps animated GlossWord v3 + file concat FFmpeg."""
+    import motion_v3
     theme = load_theme(theme_id)
+    preset = motion_preset if motion_preset in motion_v3.MOTION_PRESETS else "kacaunk_spring"
     max_w = max(1, int(theme["timing"].get("maxWordsPerChunk", 4)))
     chunks, beeps, total_dur = collect_words(words, segs, overrides, max_w, theme, censor_enabled=censor_enabled)
-    events = _build_timeline_events(chunks)
 
     ov_dir = work / ("sub_v2_prev" if preview_t is not None else "sub_v2")
     ov_dir.mkdir(parents=True, exist_ok=True)
@@ -398,12 +408,20 @@ def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id:
 
     if preview_t is not None:
         out_png = ov_dir / "preview_sub.png"
-        hit = next(((s, e, g, wi) for (s, e, g, wi) in events if s <= preview_t < e), None)
-        img = render_chunk_frame(hit[2], hit[3], width, height, _y_at_positions(hit[0], positions, height, style_pos_y), theme, word_styles or {}) if hit else Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        img.save(out_png, format="PNG", compress_level=1)
+        _find_preview_frame(chunks, preview_t, width, height, positions, style_pos_y, theme, word_styles or {}, preset).save(
+            out_png, format="PNG", compress_level=1
+        )
         return out_png, beeps
 
-    concat_path = _write_concat_frames(events, ov_dir, blank_png, width, height, positions, style_pos_y, theme, word_styles or {}, total_dur)
+    entries: list[tuple[str, float]] = []
+    cur_t, f_idx = 0.0, 0
+    for g, hold in chunks:
+        c_entries, cur_t, f_idx = _render_chunk_animated_entries(
+            g, hold, ov_dir, blank_png.name, width, height, positions, style_pos_y,
+            theme, word_styles or {}, preset, cur_t, f_idx,
+        )
+        entries.extend(c_entries)
+    concat_path = motion_v3.write_concat_file(entries, blank_png.name, total_dur, ov_dir / "sub_concat.txt")
     return concat_path, beeps
 
 
