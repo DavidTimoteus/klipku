@@ -461,9 +461,14 @@ tanpa hashtag, tanpa emoji. Variasikan gayanya: pertanyaan, pernyataan berani, d
 Balas HANYA JSON: {"titles": ["...", "...", "..."]}"""
 
 
+def ensure_ai_route(provider: str, key: str | None, settings: dict | None = None) -> None:
+    if not ai_router.has_any_route(provider, key, settings):
+        label = PROVIDERS.get(provider, {}).get("label", provider)
+        raise RuntimeError(f"API key {label} belum diisi dan tidak ada jalur fallback aktif. Buka Pengaturan.")
+
+
 def regenerate_titles(text, current, provider, model, key, job, hint=None):
-    if not ai_router.has_any_route(provider, key):
-        raise RuntimeError(f"API key {PROVIDERS[provider]['label']} belum diisi dan tidak ada jalur fallback aktif. Buka Pengaturan.")
+    ensure_ai_route(provider, key)
     user = f"Judul sekarang: {current}\n"
     if hint:
         user += f"Arahan tambahan: {hint}\n"

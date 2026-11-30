@@ -395,6 +395,164 @@ def test_t16_t19_frontend_ui_ux_and_dom_integrity():
     print(f"[PASS] T16 & T19: 5-Tab Editor, Sticky Preview, Bulk Delete, 3-Slot WM, Outro Preview, 0 duplikat ID ({len(ids)} IDs)")
 
 
+def test_t20_live_fastapi_e2e_smoke():
+    """Live FastAPI TestClient E2E: verifikasi nyata semua endpoint baru tanpa NameError/TypeError/500."""
+    import base64
+    from fastapi.testclient import TestClient
+    import ai_router
+    import outro_engine
+    import server
+    import styles
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        tdp = Path(td)
+        tmp_db = tdp / "e2e.db"
+        tmp_data = tdp / "data"
+        tmp_data.mkdir()
+        src_mp4 = tdp / "stream.mp4"
+        proc.Job().run([
+            str(config.FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=navy:s=640x360:r=25:d=8.0",
+            "-f", "lavfi", "-i", "sine=f=260:r=16000:d=8.0,volume=0.45,pan=stereo|c0=c0|c1=c0",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", str(src_mp4),
+        ], cwd=tdp)
+
+        orig_db, orig_data_p, orig_data_o = db.DB_PATH, pipeline.DATA, outro_engine.DATA
+        orig_cfg_data, orig_wm_img = config.DATA, pipeline.WATERMARK_IMG
+        orig_srv_data = server.DATA if hasattr(server, "DATA") else None
+        try:
+            db.DB_PATH = tmp_db
+            if getattr(db._local, "conn", None) is not None:
+                db._local.conn.close()
+                db._local.conn = None
+            db.init()
+            styles.seed()
+            pipeline.DATA = tmp_data
+            pipeline.WATERMARK_IMG = tmp_data / "watermark.png"
+            outro_engine.DATA = tmp_data
+            config.DATA = tmp_data
+            if orig_srv_data is not None:
+                server.DATA = tmp_data
+
+            now = db.now()
+            db.exec_(
+                "INSERT INTO sessions (id,source_type,source_url,source_path,title,duration_s,width,height,fps,"
+                "provider,model,transcribe_mode,clip_count,clip_duration,stage,output_dir,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("e2e_s1", "file", "https://youtu.be/dQw4w9WgXcQ", str(src_mp4), "E2E Stream", 8.0, 640, 360, 25.0,
+                 "gemini", "gemini-2.5-flash", "offline", 2, "30-60", "done", str(tdp), now, now),
+            )
+            words = [{"t": f"kata{i}", "s": round(i * 0.4, 2), "e": round(i * 0.4 + 0.35, 2)} for i in range(18)]
+            db.exec_(
+                "INSERT INTO transcripts (session_id,engine,words,segments,created_at,rev) VALUES (?,?,?,?,?,?)",
+                ("e2e_s1", "whisper", json.dumps(words),
+                 json.dumps([{"s": 0.0, "e": 7.2, "text": " ".join(w["t"] for w in words)}]), now, 1),
+            )
+            style_id = (db.one("SELECT id FROM caption_styles LIMIT 1") or {}).get("id")
+            db.exec_(
+                "INSERT INTO clips (id,session_id,rank,start_s,end_s,peak_s,hook_clip_on,score_total,score_hook,"
+                "score_flow,score_value,reason,hook_title,format,face_tracking,subtitle_on,caption_style_id,"
+                "caption_overrides,gaming_split,resolution,status,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("e2e_c1", "e2e_s1", 1, 0.0, 6.0, 4.0, 0, 88, 85, 88, 90, "momen seru", "TES E2E", "gaming916",
+                 1, 1, style_id, "{}", 0.40, "720p", "done", now, now),
+            )
+            db.exec_(
+                "INSERT INTO crop_tracks (clip_id,mode,path,created_at) VALUES (?,?,?,?)",
+                ("e2e_c1", "auto", json.dumps({"facecam": {"cx": 0.85, "cy": 0.80, "w": 0.14, "h": 0.18}}), now),
+            )
+
+            client = TestClient(server.app, headers={"X-Klipku-Token": server.TOKEN or ""})
+
+            # 1. GET & PUT /settings (3-slot WM 135% + speaker_sub_mode)
+            r = client.get("/settings")
+            assert r.status_code == 200, f"GET /settings -> {r.status_code}: {r.text}"
+            r = client.put("/settings", json={
+                "speaker_sub_mode": "dual_style",
+                "watermark": {
+                    "mode": "image", "position": "custom", "x": 0.5, "y": 0.5, "size": 1.35, "opacity": 0.85,
+                    "slots": [
+                        {"id": 1, "enabled": True, "x": 0.5, "y": 0.5, "size": 1.35, "opacity": 0.85},
+                        {"id": 2, "enabled": True, "x": 0.1, "y": 0.1, "size": 0.25, "opacity": 0.9},
+                    ],
+                },
+            })
+            assert r.status_code == 200 and r.json()["settings"]["watermark"]["size"] == 1.35, r.text
+
+            # 2. Upload 3 Watermark Slots (JSON data_url seperti UI) + GET + DELETE
+            png_buf = io.BytesIO()
+            Image.new("RGBA", (120, 60), (255, 225, 0, 220)).save(png_buf, format="PNG")
+            png_durl = "data:image/png;base64," + base64.b64encode(png_buf.getvalue()).decode("ascii")
+            for slot in (1, 2, 3):
+                ru = client.post("/settings/watermark-upload", json={"data_url": png_durl, "slot": slot})
+                assert ru.status_code == 200, ru.text
+            assert client.get("/settings/watermark-image?slot=2").status_code == 200
+            assert client.delete("/settings/watermark-image?slot=3").status_code == 200
+
+            # 3. Outro upload (.webp via JSON data_url seperti UI) + live preview + Auto-Card preview + DELETE
+            webp_buf = io.BytesIO()
+            Image.new("RGB", (360, 640), (15, 25, 50)).save(webp_buf, format="WEBP")
+            webp_durl = "data:image/webp;base64," + base64.b64encode(webp_buf.getvalue()).decode("ascii")
+            ro = client.post("/settings/outro-upload", json={"filename": "end.webp", "data_url": webp_durl})
+            assert ro.status_code == 200, ro.text
+            assert client.get("/settings/outro-media/file").status_code == 200
+            assert client.get("/settings/outro-card/preview").status_code == 200
+            assert client.delete("/settings/outro-media").status_code == 200
+
+            # 4. GET /sessions/{sid} & POST /sessions/{sid}/redetect (NO NameError on ai_router/PROVIDERS!)
+            rs = client.get("/sessions/e2e_s1")
+            assert rs.status_code == 200 and rs.json()["can_redetect"] is True, rs.text
+            with mock.patch.object(ai_router, "has_any_route", return_value=False):
+                r_nokey = client.post("/sessions/e2e_s1/redetect", json={"clip_count": 2, "render_now": False})
+                assert r_nokey.status_code == 400 and "API key" in r_nokey.text, f"{r_nokey.status_code}: {r_nokey.text}"
+            with mock.patch.object(ai_router, "has_any_route", return_value=True), \
+                 mock.patch.object(pipeline._q, "put"):
+                r_ok = client.post("/sessions/e2e_s1/redetect", json={"clip_count": 2, "render_now": False})
+                assert r_ok.status_code == 200 and r_ok.json()["queued"] is True, r_ok.text
+                pipeline._jobs.pop("e2e_s1", None)
+                db.update("sessions", "e2e_s1", {"stage": "done"})
+
+            # 5. GET /clips/{cid}/words + PATCH + GET layout (hook_clip_on) + POST preview (dicts!) + classify-speakers
+            rw = client.get("/clips/e2e_c1/words")
+            assert rw.status_code == 200 and all("sp" in w for w in rw.json()["words"]), rw.text
+            rp = client.patch("/clips/e2e_c1", json={
+                "caption_overrides": {"0": "", "1": ""},
+                "word_speakers": {"2": "streamer", "3": "game"},
+                "speaker_sub_mode": "dual_style",
+                "hook_clip_on": True,
+            })
+            assert rp.status_code == 200, rp.text
+            rl = client.post("/clips/e2e_c1/layout", json={
+                "format": "gaming916", "face_tracking": True, "start_s": 0.0, "end_s": 6.0,
+                "hook_clip_on": True, "peak_s": 4.0,
+            })
+            assert rl.status_code == 200 and any(sg.get("kind") == "gaming" for sg in (rl.json().get("shots") or rl.json().get("segments") or [])), rl.text
+            rprev = client.post("/clips/e2e_c1/preview", json={
+                "timestamp": 1.0,
+                "hook_clip_on": True,
+                "word_timings": {"2": {"s": 0.5, "e": 1.1}},
+                "word_speakers": {"2": "streamer", "3": "game"},
+                "sub_pos": {"x": 0.5, "y": 0.72, "scale": 1.0},
+            })
+            assert rprev.status_code == 200 and rprev.headers["content-type"].startswith("image/jpeg") and len(rprev.content) > 2000, f"{rprev.status_code}: {rprev.text[:200]}"
+            rc = client.post("/clips/e2e_c1/classify-speakers", json={"use_llm": False})
+            assert rc.status_code == 200 and "word_speakers" in rc.json() and "summary" in rc.json(), rc.text
+            client.close()
+        finally:
+            if getattr(db._local, "conn", None) is not None:
+                db._local.conn.close()
+                db._local.conn = None
+            db.DB_PATH = orig_db
+            pipeline.DATA = orig_data_p
+            pipeline.WATERMARK_IMG = orig_wm_img
+            outro_engine.DATA = orig_data_o
+            config.DATA = orig_cfg_data
+            if orig_srv_data is not None:
+                server.DATA = orig_srv_data
+    print("[PASS] T20: Live FastAPI TestClient E2E (settings/3-WM/outro/redetect/words/layout/preview/classify-speakers)")
+
+
 if __name__ == "__main__":
     for fn in (
         test_t1_t2_t3_four_layer_hard_exclusion,
@@ -405,6 +563,7 @@ if __name__ == "__main__":
         test_t14_t15_multi_watermark_and_outro_formats,
         test_t18_hook_facecam_bugfix,
         test_t16_t19_frontend_ui_ux_and_dom_integrity,
+        test_t20_live_fastapi_e2e_smoke,
     ):
         fn()
-    print("\nALL MASTER BLUEPRINT v5 TESTS (T1-T19) PASSED!")
+    print("\nALL MASTER BLUEPRINT v5 TESTS (T1-T20) PASSED!")

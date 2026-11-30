@@ -362,6 +362,184 @@ def test_r12_frontend_hygiene_and_syntax():
     print(f"[PASS] R12: Frontend syntax (5 JS files), zero innerHTML in editor_v5.js, 0 duplicate IDs ({len(ids)} IDs), prefers-reduced-motion")
 
 
+def test_r13_ast_undefined_names_attrs_and_api_contracts():
+    """Gerbang anti-NameError/AttributeError/SignatureError & kontrak API Frontend->FastAPI."""
+    import ast
+    import builtins
+    import importlib
+    import inspect
+    import server
+
+    BUILTINS = set(dir(builtins)) | {"__file__", "__name__", "__package__", "__doc__", "__spec__"}
+
+    def _assigned(stmts):
+        names = set()
+        for node in stmts:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    names.add(a.asname or a.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    names.add(a.asname or a.name)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                names.update(node.names)
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    for n in ast.walk(t):
+                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                            names.add(n.id)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                names.add(node.target.id)
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                for n in ast.walk(node.target):
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                        names.add(n.id)
+                names |= _assigned(node.body) | _assigned(node.orelse)
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for it in node.items:
+                    if it.optional_vars:
+                        for n in ast.walk(it.optional_vars):
+                            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                                names.add(n.id)
+                names |= _assigned(node.body)
+            elif isinstance(node, (ast.If, ast.While)):
+                names |= _assigned(node.body) | _assigned(node.orelse)
+            elif isinstance(node, ast.Try):
+                names |= _assigned(node.body) | _assigned(node.orelse) | _assigned(node.finalbody)
+                for h in node.handlers:
+                    if h.name:
+                        names.add(h.name)
+                    names |= _assigned(h.body)
+        return names
+
+    def _arg_names(args):
+        out = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
+        if args.vararg:
+            out.add(args.vararg.arg)
+        if args.kwarg:
+            out.add(args.kwarg.arg)
+        return out
+
+    undefs = []
+
+    def _visit(node, scope, fname, ctx):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in node.decorator_list:
+                _visit(d, scope, fname, ctx)
+            for d in node.args.defaults + [x for x in node.args.kw_defaults if x]:
+                _visit(d, scope, fname, ctx)
+            inner = scope | _arg_names(node.args) | _assigned(node.body)
+            for st in node.body:
+                _visit(st, inner, fname, node.name)
+        elif isinstance(node, ast.ClassDef):
+            for b in node.bases:
+                _visit(b, scope, fname, ctx)
+            inner = scope | _assigned(node.body)
+            for st in node.body:
+                _visit(st, inner, fname, node.name)
+        elif isinstance(node, ast.Lambda):
+            _visit(node.body, scope | _arg_names(node.args), fname, ctx)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            inner = set(scope)
+            for g in node.generators:
+                _visit(g.iter, inner, fname, ctx)
+                for n in ast.walk(g.target):
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                        inner.add(n.id)
+                for cond in g.ifs:
+                    _visit(cond, inner, fname, ctx)
+            if isinstance(node, ast.DictComp):
+                _visit(node.key, inner, fname, ctx)
+                _visit(node.value, inner, fname, ctx)
+            else:
+                _visit(node.elt, inner, fname, ctx)
+        elif isinstance(node, ast.NamedExpr):
+            _visit(node.value, scope, fname, ctx)
+            scope.add(node.target.id)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id not in scope:
+                undefs.append(f"{fname}:{ctx} L{node.lineno} -> {node.id}")
+        else:
+            for ch in ast.iter_child_nodes(node):
+                _visit(ch, scope, fname, ctx)
+
+    local_mods = {p.stem for p in BACKEND.glob("*.py") if not p.stem.startswith("test_")}
+    loaded = {m: importlib.import_module(m) for m in sorted(local_mods)}
+    attr_bugs, sig_bugs = [], []
+    for p in sorted(BACKEND.glob("*.py")):
+        if p.stem.startswith("test_"):
+            continue
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        mod_scope = BUILTINS | _assigned(tree.body)
+        for st in tree.body:
+            _visit(st, mod_scope, p.name, "<module>")
+        aliases, from_funcs = {}, {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    base = a.name.split(".")[0]
+                    if base in loaded:
+                        aliases[a.asname or base] = loaded[base]
+            elif isinstance(n, ast.ImportFrom) and n.module in loaded:
+                for a in n.names:
+                    if a.name != "*":
+                        if not hasattr(loaded[n.module], a.name):
+                            attr_bugs.append(f"{p.name} L{n.lineno}: from {n.module} import {a.name}")
+                        else:
+                            from_funcs[a.asname or a.name] = (n.module, getattr(loaded[n.module], a.name))
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in aliases:
+                mod = aliases[n.value.id]
+                if not hasattr(mod, n.attr):
+                    attr_bugs.append(f"{p.name} L{n.lineno}: {mod.__name__}.{n.attr}")
+            if isinstance(n, ast.Call) and not any(isinstance(a, ast.Starred) for a in n.args) and not any(kw.arg is None for kw in n.keywords):
+                fn_obj, lbl = None, ""
+                if isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.func.value.id in aliases:
+                    mod = aliases[n.func.value.id]
+                    fn_obj, lbl = getattr(mod, n.func.attr, None), f"{mod.__name__}.{n.func.attr}"
+                elif isinstance(n.func, ast.Name) and n.func.id in from_funcs:
+                    mname, fn_obj = from_funcs[n.func.id]
+                    lbl = f"{mname}.{n.func.id}"
+                if fn_obj and callable(fn_obj) and not inspect.isclass(fn_obj):
+                    try:
+                        inspect.signature(fn_obj).bind(*([None] * len(n.args)), **{kw.arg: None for kw in n.keywords})
+                    except TypeError as e:
+                        sig_bugs.append(f"{p.name} L{n.lineno}: {lbl} -> {e}")
+                    except ValueError:
+                        pass
+
+    assert not undefs, f"Undefined names detected: {undefs}"
+    assert not attr_bugs, f"Missing cross-module attributes: {attr_bugs}"
+    assert not sig_bugs, f"Call signature mismatches: {sig_bugs}"
+
+    # Cek semua file JS di ui/ + kontrak API method/route
+    route_map = [
+        (re.compile("^" + re.sub(r"\{[^}]+\}", "[^/]+", r.path) + "$"), set(r.methods))
+        for r in server.app.routes if getattr(r, "path", None) and getattr(r, "methods", None)
+    ]
+    api_bugs = []
+    for jf in sorted((ROOT / "ui").glob("*.js")):
+        res = subprocess.run(["node", "--check", str(jf)], capture_output=True, text=True, timeout=15, creationflags=config.NO_WINDOW)
+        assert res.returncode == 0, f"JS syntax error in {jf}: {res.stderr}"
+        txt = jf.read_text(encoding="utf-8")
+        for m in re.finditer(r"api\(\s*([`'\"])(/[a-zA-Z0-9_${}.?=&/-]+)\1(?:\s*,\s*\{([^}]*)\})?", txt):
+            raw, opts = m.group(2), m.group(3) or ""
+            mm = re.search(r"method\s*:\s*['\"]([A-Z]+)['\"]", opts)
+            meth = mm.group(1) if mm else "GET"
+            norm = re.sub(r"\$\{[^}]+\}", "X", raw).split("?")[0]
+            if norm == "/web-info":
+                continue
+            if raw == "/exports/${job.id}/${action}":
+                assert all(any(rx.match(f"/exports/X/{act}") and meth in ms for rx, ms in route_map) for act in ("retry", "cancel"))
+                continue
+            if not any(rx.match(norm) and meth in ms for rx, ms in route_map):
+                api_bugs.append(f"{jf.name}: {meth} {raw}")
+    assert not api_bugs, f"Unmatched frontend API routes: {api_bugs}"
+    print(f"[PASS] R13: AST 0 undefined names, 0 missing attrs, 0 sig mismatches ({len(loaded)} modules), 0 API contract mismatches")
+
+
 if __name__ == "__main__":
     tests = [
         test_r1_version_ssot,
@@ -376,6 +554,7 @@ if __name__ == "__main__":
         test_r10_subtitle_roi_optimization,
         test_r11_ai_router_privacy_and_http_classification,
         test_r12_frontend_hygiene_and_syntax,
+        test_r13_ast_undefined_names_attrs_and_api_contracts,
     ]
     for fn in tests:
         fn()

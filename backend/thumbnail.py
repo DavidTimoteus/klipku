@@ -192,13 +192,10 @@ def ai_direct_concepts(clip: dict, transcript_excerpt: str = "", use_ai: bool = 
         return fallback
     try:
         import ai_router
-        import db
-        st = dict(db.get_settings())
-        # Batasi hanya 2 provider teratas agar AI Director selalu responsif (<10 detik)
-        st["fallback_order"] = (st.get("fallback_order") or ["gemini", "openrouter"])[:2]
+        system = "Kamu adalah YouTube/TikTok High-CTR Thumbnail Visual Director. Balas hanya JSON valid."
         prompt = (
-            "Kamu adalah YouTube/TikTok High-CTR Thumbnail Visual Director. Buat TEPAT 3 konsep thumbnail BERBEDA TOTAL "
-            "berbasis Information Gap. Pilih 3 template BERBEDA dari: depth_behind, stat_giant, split_editorial, "
+            "Buat TEPAT 3 konsep thumbnail BERBEDA TOTAL berbasis Information Gap. "
+            "Pilih 3 template BERBEDA dari: depth_behind, stat_giant, split_editorial, "
             "breaking_news, callout_arrow, social_quote, reaction_zoom, magazine_spotlight, comic_card, dual_versus.\n"
             "Pilih text_style dari: beast_white, fire_grad, neon_lime, marker_box, clean_glass, kacaunk_gloss.\n"
             "Aturan: title WAJIB sangat singkat (2-4 kata), punchy, bungkus 1 kata paling penting dengan *bintang* "
@@ -208,8 +205,8 @@ def ai_direct_concepts(clip: dict, transcript_excerpt: str = "", use_ai: bool = 
             f"Alasan: {clip.get('reason') or ''}\n"
             f"Kutipan transkrip: {(transcript_excerpt or '')[:450]}"
         )
-        raw, _meta = ai_router.chat(st, [{"role": "user", "content": prompt}], task="fast", json_mode=True, max_tokens=420, timeout=10)
-        return _parse_director_concepts(raw, fallback)
+        raw = ai_router.quick_json_chat(system, prompt, task_type="title")
+        return _parse_director_concepts(raw, fallback) if raw else fallback
     except Exception:  # noqa: BLE001
         return fallback
 

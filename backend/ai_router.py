@@ -450,3 +450,20 @@ def test_provider(provider: str, settings: dict | None = None) -> dict:
     else:
         msg = f"Semua {len(klist)} key ditolak / gagal terhubung"
     return {"ok": valid > 0, "message": msg, "valid": valid, "total": len(klist), "results": results}
+
+
+class _OneShotJob:
+    def check(self) -> None:
+        return None
+
+
+def quick_json_chat(system: str, prompt: str, task_type: str = "title") -> str | None:
+    """Helper singkat untuk panggilan JSON satu-shot (mis. AI Thumbnail Director)."""
+    st = db.get_settings()
+    prov = st.get("provider") or "gemini"
+    if not has_any_route(prov, keys.get(prov), st):
+        return None
+    return chat_routed(
+        prov, st.get("model") or "", keys.get(prov), system, prompt, _OneShotJob(),
+        task_type=task_type, json_mode=True,
+    )

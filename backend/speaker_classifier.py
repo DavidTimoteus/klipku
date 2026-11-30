@@ -201,6 +201,25 @@ def _refine_with_llm(scored: list[dict], provider: str, model: str, key: str | N
     return labels, "hybrid_llm"
 
 
+def _build_speaker_result(scored: list[dict], llm_map: dict[int, str], method: str) -> dict:
+    word_speakers: dict[str, str] = {}
+    st_w, gm_w = 0, 0
+    for item in scored:
+        role = llm_map.get(item["u"], item["role"])
+        item["role"] = role
+        for widx in item["word_idxs"]:
+            word_speakers[str(widx)] = role
+            if role == "streamer":
+                st_w += 1
+            elif role == "game":
+                gm_w += 1
+    return {
+        "word_speakers": word_speakers,
+        "units": [{"u": x["u"], "s": x["s"], "e": x["e"], "text": x["text"], "role": x["role"], "mono_ratio": x["mono_ratio"], "rms_db": x["rms_db"]} for x in scored],
+        "summary": {"streamer_words": st_w, "game_words": gm_w, "total_units": len(scored), "method": method},
+    }
+
+
 def classify_clip_speakers(
     src: Path,
     segs: list[tuple[float, float]],
@@ -219,11 +238,8 @@ def classify_clip_speakers(
     if not units:
         return {"word_speakers": {}, "units": [], "summary": {"streamer_words": 0, "game_words": 0, "method": "empty"}}
     pcm = extract_stereo_pcm(src, segs) if src and src.is_file() else np.zeros((0, 2), dtype=np.float32)
-    acoustics = compute_unit_acoustics(pcm, units)
-    scored = score_streamer_likelihood(units, acoustics)
-
-    method = "acoustic_offline"
-    llm_map: dict[int, str] = {}
+    scored = score_streamer_likelihood(units, compute_unit_acoustics(pcm, units))
+    method, llm_map = "acoustic_offline", {}
     if use_llm and provider:
         try:
             import ai_router
@@ -231,20 +247,4 @@ def classify_clip_speakers(
                 llm_map, method = _refine_with_llm(scored, provider, model or "", key, streamer_name, job or Job())
         except Exception:  # noqa: BLE001
             method = "acoustic_offline"
-
-    word_speakers: dict[str, str] = {}
-    st_w, gm_w = 0, 0
-    for item in scored:
-        role = llm_map.get(item["u"], item["role"])
-        item["role"] = role
-        for widx in item["word_idxs"]:
-            word_speakers[str(widx)] = role
-            if role == "streamer":
-                st_w += 1
-            elif role == "game":
-                gm_w += 1
-    return {
-        "word_speakers": word_speakers,
-        "units": [{"u": x["u"], "s": x["s"], "e": x["e"], "text": x["text"], "role": x["role"], "mono_ratio": x["mono_ratio"], "rms_db": x["rms_db"]} for x in scored],
-        "summary": {"streamer_words": st_w, "game_words": gm_w, "total_units": len(scored), "method": method},
-    }
+    return _build_speaker_result(scored, llm_map, method)

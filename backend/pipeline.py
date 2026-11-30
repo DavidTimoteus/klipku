@@ -15,7 +15,7 @@ from pathlib import Path
 import db
 import keys
 from config import COOKIES_FILE, DATA, DEFAULT_OUTPUT
-from detect import detect
+from detect import detect, ensure_ai_route
 from fetch import download, safe_name
 from proc import Cancelled, Job, probe
 from render import clip_segments, render_clip
@@ -334,8 +334,7 @@ def redetect_moments(session_id: str, params: dict) -> dict:
         raise ValueError(rd["redetect_reason"] or "Sesi tidak siap untuk analisis ulang.")
     st = db.get_settings()
     prov = st.get("provider") or "gemini"
-    if not ai_router.has_any_route(prov, keys.get(prov), st):
-        raise RuntimeError(f"API key {PROVIDERS[prov]['label']} belum diisi dan tidak ada jalur fallback aktif.")
+    ensure_ai_route(prov, keys.get(prov), st)
     with _jobs_lock:
         if session_id in _jobs:
             raise SessionBusy("Sesi ini masih dalam proses, tunggu hingga selesai.")

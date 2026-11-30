@@ -277,14 +277,9 @@ def _clean_watermark_setting(wm_body: WatermarkIn) -> dict:
     return w
 
 
-def _validate_settings_fields(data: dict) -> None:
-    import fetch
-    if "resolution" in data and data["resolution"] is None:
-        raise HTTPException(400, "Pilih resolusi video")
+def _validate_provider_fields(data: dict) -> None:
     if "provider" in data and data["provider"] not in PROVIDERS:
         raise HTTPException(400, "provider tidak dikenal")
-    if "subtitle_engine" in data and data["subtitle_engine"] not in ("gloss_v2", "ass_v2", "classic"):
-        raise HTTPException(400, "engine subtitle tidak dikenal")
     if "proxy_url" in data and data["proxy_url"] is not None:
         data["proxy_url"] = data["proxy_url"].strip()
     if "fallback_order" in data and data["fallback_order"] is not None:
@@ -303,6 +298,15 @@ def _validate_settings_fields(data: dict) -> None:
             else:
                 cur_bases.pop(pid, None)
         data["provider_bases"] = cur_bases
+
+
+def _validate_settings_fields(data: dict) -> None:
+    import fetch
+    if "resolution" in data and data["resolution"] is None:
+        raise HTTPException(400, "Pilih resolusi video")
+    if "subtitle_engine" in data and data["subtitle_engine"] not in ("gloss_v2", "ass_v2", "classic"):
+        raise HTTPException(400, "engine subtitle tidak dikenal")
+    _validate_provider_fields(data)
     if "transcribe_mode" in data and data["transcribe_mode"] not in ("online", "offline"):
         raise HTTPException(400, "mode transkrip tidak dikenal")
     if "cookies_mode" in data and data["cookies_mode"] not in fetch.COOKIES_MODES:
@@ -788,11 +792,12 @@ def get_session(sid: str):
         t = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (c["id"],))
         c["tracking"] = None
         if t:
-            a = json.loads(t["path"])
+            a = json.loads(t["path"] or "{}")
+            shots_list = a.get("shots") or []
             c["tracking"] = {
-                "shots": len(a["shots"]),
-                "dual_shots": sum(1 for sh in a["shots"] if len(sh["tracks"]) >= 2),
-                "face_shots": sum(1 for sh in a["shots"] if sh["tracks"]),
+                "shots": len(shots_list),
+                "dual_shots": sum(1 for sh in shots_list if len(sh.get("tracks") or []) >= 2),
+                "face_shots": sum(1 for sh in shots_list if sh.get("tracks")),
                 "facecam": bool(a.get("facecam")),
             }
     s["result_dir"] = str(pipeline.result_dir(s))
