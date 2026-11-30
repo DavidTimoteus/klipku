@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 import subtitle_v2
 import thumbnail_cutout as cutout
+import thumbnail_typography as typo
 from config import FONTS
 
 ARCHETYPES = {
@@ -23,15 +24,35 @@ ARCHETYPES = {
         "name": "Text-Behind-Person",
         "desc": "Teks raksasa di belakang subjek cutout + rim-light neon (gaya MrBeast / Ali Abdaal).",
     },
+    "stat_giant": {
+        "id": "stat_giant",
+        "name": "Giant Stat / Year Behind",
+        "desc": "Angka/tahun raksasa menyala di belakang kepala + subjek studio grade + headline tegas.",
+    },
     "split_editorial": {
         "id": "split_editorial",
         "name": "Split Editorial",
         "desc": "Komposisi asimetris: panel tipografi kontras + subjek sticker outline.",
     },
+    "breaking_news": {
+        "id": "breaking_news",
+        "name": "Breaking News Chyron",
+        "desc": "Gaya berita viral: lower-third merah/kuning tebal + subjek sharp full-color.",
+    },
+    "callout_arrow": {
+        "id": "callout_arrow",
+        "name": "Callout Arrow & Focus",
+        "desc": "Panah melengkung neon menunjuk objek/ekspresi + teks punchy di area kosong.",
+    },
+    "social_quote": {
+        "id": "social_quote",
+        "name": "Social Quote Card",
+        "desc": "Kartu kutipan/bubble viral modern di samping wajah cutout (ideal podcast/opini).",
+    },
     "reaction_zoom": {
         "id": "reaction_zoom",
         "name": "Reaction Speedlines",
-        "desc": "Zoom ekspresi wajah + garis kecepatan radial + lingkaran fokus & teks miring.",
+        "desc": "Zoom ekspresi wajah + garis kecepatan radial di belakang subjek & teks miring.",
     },
     "magazine_spotlight": {
         "id": "magazine_spotlight",
@@ -76,7 +97,13 @@ def parse_tokens(title: str) -> list[tuple[str, bool]]:
 
 
 def _render_word_imgs(tokens: list[tuple[str, bool]], theme: dict, scale_f: float,
-                      highlight_color: str | None, max_words: int = 8) -> list[Image.Image]:
+                      highlight_color: str | None, max_words: int = 8,
+                      text_style: str = "beast_white") -> list[Image.Image]:
+    if text_style != "kacaunk_gloss" and text_style in typo.TEXT_STYLES:
+        px = max(36, round(92 * scale_f))
+        accent = highlight_color or theme["gloss"]["hero"]["stops"][1]
+        return [typo.render_ctr_word(txt, is_hi, text_style, px, accent) for txt, is_hi in tokens[:max_words]]
+
     hero_stops = subtitle_v2._solid_to_stops(highlight_color) if highlight_color else theme["gloss"]["hero"]["stops"]
     hero_bloom = {"color": highlight_color or theme["gloss"]["hero"]["bloom"]["color"], "blur": 26, "opacity": 0.72}
     settled_stops = theme["gloss"]["settled"]["stops"]
@@ -131,7 +158,7 @@ def _compose_rows_block(rows: list[list[Image.Image]], bw: int, gap: int, align:
 
 def _draw_text_block(canvas: Image.Image, title: str, theme: dict, highlight_color: str | None, *,
                      box: tuple[int, int, int, int], align: str = "center", scale_mult: float = 1.25,
-                     rotate_deg: float = 0.0, max_rows: int = 3):
+                     rotate_deg: float = 0.0, max_rows: int = 3, text_style: str | None = None):
     tokens = parse_tokens(title)
     if not tokens:
         return
@@ -140,7 +167,8 @@ def _draw_text_block(canvas: Image.Image, title: str, theme: dict, highlight_col
     bw, bh = max(120, bx1 - bx0), max(80, by1 - by0)
     scale_f = (H / 1080.0 if W > H else H / 1920.0) * scale_mult
     gap = max(12, round(24 * scale_f))
-    rows = _wrap_rows(_render_word_imgs(tokens, theme, scale_f, highlight_color), bw, gap, max_rows=max_rows)
+    eff_style = text_style or theme.get("_text_style") or "beast_white"
+    rows = _wrap_rows(_render_word_imgs(tokens, theme, scale_f, highlight_color, text_style=eff_style), bw, gap, max_rows=max_rows)
     if not rows:
         return
     block = _compose_rows_block(rows, bw, gap, align)
@@ -418,4 +446,143 @@ def render_dual_versus(frame_a: Image.Image, frame_b: Image.Image, title: str, b
                      box=(int(W * 0.06), int(H * 0.58), int(W * 0.94), int(H * 0.94)),
                      align="center", scale_mult=1.34, max_rows=3)
     _draw_badge_styled(canvas, badge or "VS", accent, pos="tl", tilt=-3.0)
+    return canvas
+
+
+def _extract_giant_stat(title: str) -> str:
+    clean = re.sub(r"[*]", "", title or "")
+    nums = re.findall(r"\b\d+[A-Za-z%+]?\b", clean)
+    if nums:
+        return nums[0].upper()[:6]
+    words = [w for w in clean.split() if len(w) >= 3]
+    return (max(words, key=len) if words else "2026").upper()[:6]
+
+
+def render_stat_giant(base_rgb: Image.Image, title: str, badge: str, theme: dict, accent: str) -> Image.Image:
+    """Archetype 7: Angka/Kata Raksasa Menyala di Belakang Kepala + Subjek Studio Grade."""
+    W, H = base_rgb.size
+    mask = cutout.extract_subject_mask(base_rgb)
+    bg = ImageEnhance.Brightness(ImageEnhance.Color(base_rgb).enhance(0.35)).enhance(0.45).filter(
+        ImageFilter.GaussianBlur(radius=max(8, W // 90))
+    ).convert("RGBA")
+    canvas = Image.alpha_composite(bg, _radial_glow(W, H, 0.5, 0.34, accent, 0.62))
+
+    stat_txt = _extract_giant_stat(title)
+    big_px = round(min(W, H) * (0.46 if W > H else 0.36))
+    big_im = typo.render_ctr_word(stat_txt, True, "fire_grad" if accent.upper() in ("#FF3B3B", "#F97316") else "beast_white", big_px, accent)
+    _safe_composite(canvas, big_im, (W - big_im.width) // 2, int(H * 0.06))
+
+    if mask:
+        fg = typo.studio_grade_subject(base_rgb)
+        subj = cutout.build_subject_layer(fg, mask, rim_color=accent, rim_blur=22, drop_shadow=True)
+        canvas = Image.alpha_composite(canvas, subj)
+    canvas = Image.alpha_composite(canvas, _bottom_scrim(W, H, 0.56, 230))
+    _draw_text_block(canvas, title, theme, accent,
+                     box=(int(W * 0.06), int(H * 0.64), int(W * 0.94), int(H * 0.94)),
+                     align="center", scale_mult=1.28, max_rows=2)
+    _draw_badge_styled(canvas, badge, accent, pos="tl")
+    return canvas
+
+
+def render_breaking_news(base_rgb: Image.Image, title: str, badge: str, theme: dict, accent: str) -> Image.Image:
+    """Archetype 8: News Clip Lower-Third Chyron Generik + Subjek Studio Pop."""
+    W, H = base_rgb.size
+    mask = cutout.extract_subject_mask(base_rgb)
+    bg = ImageEnhance.Contrast(ImageEnhance.Brightness(base_rgb).enhance(0.75)).enhance(1.18).convert("RGBA")
+    canvas = bg
+    if mask:
+        fg = typo.studio_grade_subject(base_rgb)
+        subj = cutout.build_subject_layer(fg, mask, rim_color="#FFFFFF", rim_blur=14, drop_shadow=True)
+        canvas = Image.alpha_composite(canvas, subj)
+
+    chy = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(chy)
+    y0, y1 = int(H * 0.68), int(H * 0.93)
+    d.rectangle((0, y0, W, y1), fill=(12, 16, 26, 236))
+    r, g, b = subtitle_v2._hex_rgb("#EF4444")
+    d.rectangle((0, y0 - max(8, H // 120), W, y0), fill=(r, g, b, 255))
+    # Tag "BREAKING" di kiri atas chyron
+    tag = (badge or "BREAKING").strip().upper()[:16]
+    tpx = max(22, round(min(W, H) * 0.036))
+    tf = typo.load_font("Anton-Regular.ttf", tpx)
+    tb = d.textbbox((0, 0), tag, font=tf)
+    tw = tb[2] - tb[0] + round(tpx * 1.1)
+    th = tb[3] - tb[1] + round(tpx * 0.45)
+    d.rectangle((int(W * 0.04), y0 - th - 6, int(W * 0.04) + tw, y0 - 4), fill=(r, g, b, 255))
+    d.text((int(W * 0.04) + round(tpx * 0.55) - tb[0], y0 - th + round(tpx * 0.16) - tb[1]), tag, font=tf, fill=(255, 255, 255, 255))
+    canvas = Image.alpha_composite(canvas, chy)
+
+    _draw_text_block(canvas, title, theme, accent,
+                     box=(int(W * 0.05), y0 + 8, int(W * 0.95), y1 - 6),
+                     align="left", scale_mult=1.18, max_rows=2)
+    return canvas
+
+
+def _draw_curved_arrow(W: int, H: int, start: tuple[int, int], end: tuple[int, int], color_hex: str) -> Image.Image:
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    r, g, b = subtitle_v2._hex_rgb(color_hex)
+    sx, sy = start
+    ex, ey = end
+    cx, cy = (sx + ex) // 2 + int(W * 0.08), min(sy, ey) - int(H * 0.08)
+    pts = []
+    for i in range(25):
+        t = i / 24.0
+        px = (1 - t) ** 2 * sx + 2 * (1 - t) * t * cx + t ** 2 * ex
+        py = (1 - t) ** 2 * sy + 2 * (1 - t) * t * cy + t ** 2 * ey
+        pts.append((px, py))
+    lw = max(10, min(W, H) // 68)
+    d.line(pts, fill=(0, 0, 0, 220), width=lw + 8, joint="curve")
+    d.line(pts, fill=(r, g, b, 255), width=lw, joint="curve")
+    # Kepala panah di ujung
+    ang = math.atan2(pts[-1][1] - pts[-3][1], pts[-1][0] - pts[-3][0])
+    ah = lw * 3.1
+    p1 = (ex - ah * math.cos(ang - 0.52), ey - ah * math.sin(ang - 0.52))
+    p2 = (ex - ah * math.cos(ang + 0.52), ey - ah * math.sin(ang + 0.52))
+    d.polygon([(ex, ey), p1, p2], fill=(r, g, b, 255), outline=(0, 0, 0, 255))
+    return layer
+
+
+def render_callout_arrow(base_rgb: Image.Image, title: str, badge: str, theme: dict, accent: str,
+                         face_center: tuple[float, float] | None = None) -> Image.Image:
+    """Archetype 9: Callout Panah Melengkung Neon + Fokus Objek + Teks Punchy."""
+    W, H = base_rgb.size
+    canvas = ImageEnhance.Color(ImageEnhance.Contrast(base_rgb).enhance(1.22)).enhance(1.25).convert("RGBA")
+    canvas = Image.alpha_composite(canvas, _bottom_scrim(W, H, 0.52, 220))
+    tx = int((face_center[0] if face_center else 0.55) * W)
+    ty = int((face_center[1] if face_center else 0.42) * H)
+    sx = int(W * (0.18 if tx > W * 0.48 else 0.82))
+    sy = int(H * 0.22)
+    arrow = _draw_curved_arrow(W, H, (sx, sy), (tx, ty), accent)
+    canvas = Image.alpha_composite(canvas, arrow)
+    _draw_text_block(canvas, title, theme, accent,
+                     box=(int(W * 0.05), int(H * 0.60), int(W * 0.95), int(H * 0.94)),
+                     align="center", scale_mult=1.35, rotate_deg=-2.0, max_rows=2)
+    _draw_badge_styled(canvas, badge or "LIHAT INI", accent, pos="tl")
+    return canvas
+
+
+def render_social_quote(base_rgb: Image.Image, title: str, badge: str, theme: dict, accent: str) -> Image.Image:
+    """Archetype 10: Kartu Kutipan / Bubble Sosial Modern di Samping Subjek Cutout."""
+    W, H = base_rgb.size
+    mask = cutout.extract_subject_mask(base_rgb)
+    bg = ImageEnhance.Brightness(base_rgb.filter(ImageFilter.GaussianBlur(radius=max(10, W // 70)))).enhance(0.55).convert("RGBA")
+    canvas = Image.alpha_composite(bg, _radial_glow(W, H, 0.65 if W > H else 0.5, 0.38, accent, 0.45))
+
+    if mask:
+        fg = typo.studio_grade_subject(base_rgb)
+        subj = cutout.build_subject_layer(fg, mask, outline_px=max(5, min(W, H) // 140),
+                                          outline_color="#FFFFFF", rim_color=accent, drop_shadow=True)
+        _safe_composite(canvas, subj, int(W * 0.16) if W > H else 0, 0 if W > H else -int(H * 0.08))
+
+    card = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(card)
+    r, g, b = subtitle_v2._hex_rgb(accent)
+    box = (int(W * 0.04), int(H * 0.20), int(W * 0.52), int(H * 0.80)) if W > H else (int(W * 0.06), int(H * 0.57), int(W * 0.94), int(H * 0.92))
+    d.rounded_rectangle(box, radius=24, fill=(15, 20, 32, 232), outline=(r, g, b, 240), width=5)
+    canvas = Image.alpha_composite(canvas, card)
+    _draw_text_block(canvas, title, theme, accent,
+                     box=(box[0] + 18, box[1] + 18, box[2] - 18, box[3] - 18),
+                     align="left" if W > H else "center", scale_mult=1.18, max_rows=3)
+    _draw_badge_styled(canvas, badge or "KUTIPAN", accent, pos="tl")
     return canvas

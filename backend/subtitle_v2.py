@@ -323,13 +323,14 @@ def _prepare_chunk_sprites(group: list[dict], width: int, height: int, y_px: int
 
 
 def render_chunk_frame(group: list[dict], active_wi: int, width: int, height: int, y_px: int,
-                       theme: dict, word_styles: dict, *, preset: str = "kacaunk_spring",
-                       word_progress: float = 0.42) -> Image.Image:
-    """Komposit 1 frame chunk GlossWord v3 pada progress tertentu (untuk preview & test)."""
+                       theme: dict, word_styles: dict, *, preset: str = "kacaunk_duo_alt",
+                       word_progress: float = 0.42, chunk_idx: int = 0) -> Image.Image:
+    """Komposit 1 frame chunk GlossWord v4 sub-pixel pada progress tertentu (untuk preview & test)."""
     import motion_v3
     anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(group, width, height, y_px, theme, word_styles)
     return motion_v3.compose_animated_frame(
-        width, height, anchors, settled, active, heroes, active_wi, word_progress, preset, theme, scale_f, acc_rgb
+        width, height, anchors, settled, active, heroes, active_wi, word_progress, preset, theme, scale_f, acc_rgb,
+        chunk_idx=chunk_idx,
     )
 
 
@@ -350,61 +351,53 @@ def _chunk_events(group: list[dict], hold: float) -> list[tuple]:
     return evs
 
 
-def _render_chunk_animated_entries(group: list[dict], hold: float, ov_dir: Path, blank_name: str,
-                                   width: int, height: int, positions, style_pos_y: float,
-                                   theme: dict, word_styles: dict, preset: str,
-                                   cur_t: float, f_idx: int) -> tuple[list[tuple[str, float]], float, int]:
-    import motion_v3
-    evs = _chunk_events(group, hold)
-    if not evs:
-        return [], cur_t, f_idx
-    y_px = _y_at_positions(evs[0][0], positions, height, style_pos_y)
-    anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(group, width, height, y_px, theme, word_styles)
-    slices = motion_v3.build_animated_slices(evs, theme)
-    entries: list[tuple[str, float]] = []
-    for sl in slices:
-        if sl["s"] > cur_t + 0.008:
-            entries.append((blank_name, sl["s"] - cur_t))
-        fn = f"f_{f_idx:05d}.png"
-        f_idx += 1
-        img = motion_v3.compose_animated_frame(
-            width, height, anchors, settled, active, heroes,
-            sl["wi"], sl["prog"], preset, theme, scale_f, acc_rgb,
-            chunk_alpha=sl["chunk_alpha"], chunk_dy=sl["chunk_dy"] * scale_f, chunk_scale=sl["chunk_scale"],
-        )
-        img.save(ov_dir / fn, format="PNG", compress_level=1)
-        entries.append((fn, max(0.01, sl["e"] - sl["s"])))
-        cur_t = sl["e"]
-    return entries, cur_t, f_idx
+def _build_chunk_bundles(chunks, width: int, height: int, positions, style_pos_y: float,
+                         theme: dict, word_styles: dict) -> list[dict]:
+    bundles: list[dict] = []
+    for g, hold in chunks:
+        evs = _chunk_events(g, hold)
+        if not evs:
+            continue
+        y_px = _y_at_positions(evs[0][0], positions, height, style_pos_y)
+        anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(g, width, height, y_px, theme, word_styles)
+        bundles.append({
+            "start": evs[0][0],
+            "end": evs[-1][1],
+            "evs": evs,
+            "anchors": anchors,
+            "settled_np": [np.array(im, dtype=np.uint8) for im in settled],
+            "active_np": [np.array(im, dtype=np.uint8) for im in active],
+            "heroes": heroes,
+            "scale_f": scale_f,
+            "acc_rgb": acc_rgb,
+        })
+    return bundles
 
 
 def _find_preview_frame(chunks, preview_t: float, width: int, height: int, positions, style_pos_y: float,
                         theme: dict, word_styles: dict, preset: str) -> Image.Image:
-    for g, hold in chunks:
+    for ci, (g, hold) in enumerate(chunks):
         for s, e, grp, wi in _chunk_events(g, hold):
             if s <= preview_t < e:
                 prog = min(1.0, max(0.05, (preview_t - s) / max(0.08, 7.0 / 30.0)))
                 return render_chunk_frame(grp, wi, width, height, _y_at_positions(s, positions, height, style_pos_y),
-                                          theme, word_styles, preset=preset, word_progress=prog)
+                                          theme, word_styles, preset=preset, word_progress=prog, chunk_idx=ci)
     return Image.new("RGBA", (width, height), (0, 0, 0, 0))
 
 
 def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id: str,
                                overrides=None, word_styles=None, positions=None,
                                style_pos_y=0.70, censor_enabled=True, preview_t: float | None = None,
-                               motion_preset: str = "kacaunk_spring"):
-    """Bangun overlay 30fps animated GlossWord v3 + file concat FFmpeg."""
+                               motion_preset: str = "kacaunk_duo_alt"):
+    """Bangun overlay 30fps sub-pixel lossless MOV (qtrle) atau 1 PNG preview untuk mode gloss_v2."""
     import motion_v3
     theme = load_theme(theme_id)
-    preset = motion_preset if motion_preset in motion_v3.MOTION_PRESETS else "kacaunk_spring"
-    max_w = max(1, int(theme["timing"].get("maxWordsPerChunk", 4)))
+    preset = motion_preset if motion_preset in motion_v3.MOTION_PRESETS else "kacaunk_duo_alt"
+    max_w = motion_v3.preset_max_words(preset, int(theme["timing"].get("maxWordsPerChunk", 4)))
     chunks, beeps, total_dur = collect_words(words, segs, overrides, max_w, theme, censor_enabled=censor_enabled)
 
     ov_dir = work / ("sub_v2_prev" if preview_t is not None else "sub_v2")
     ov_dir.mkdir(parents=True, exist_ok=True)
-    blank_png = ov_dir / "blank.png"
-    if not blank_png.exists():
-        Image.new("RGBA", (width, height), (0, 0, 0, 0)).save(blank_png, format="PNG", compress_level=1)
 
     if preview_t is not None:
         out_png = ov_dir / "preview_sub.png"
@@ -413,16 +406,10 @@ def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id:
         )
         return out_png, beeps
 
-    entries: list[tuple[str, float]] = []
-    cur_t, f_idx = 0.0, 0
-    for g, hold in chunks:
-        c_entries, cur_t, f_idx = _render_chunk_animated_entries(
-            g, hold, ov_dir, blank_png.name, width, height, positions, style_pos_y,
-            theme, word_styles or {}, preset, cur_t, f_idx,
-        )
-        entries.extend(c_entries)
-    concat_path = motion_v3.write_concat_file(entries, blank_png.name, total_dur, ov_dir / "sub_concat.txt")
-    return concat_path, beeps
+    bundles = _build_chunk_bundles(chunks, width, height, positions, style_pos_y, theme, word_styles or {})
+    out_mov = ov_dir / "sub_overlay_30fps.mov"
+    motion_v3.render_overlay_mov_30fps(bundles, width, height, total_dur, preset, theme, out_mov)
+    return out_mov, beeps
 
 
 def build_beep_audio_filter(audio_in: str, beep_windows: list[tuple[float, float]], dur: float) -> tuple[str, str]:

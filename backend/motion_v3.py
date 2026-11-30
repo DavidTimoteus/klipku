@@ -1,47 +1,83 @@
-"""True 30 FPS Physics Motion Engine untuk Subtitle Kacaunk v3.
+"""True 30 FPS Sub-Pixel Physics Motion Engine untuk Subtitle Kacaunk v4.
 
-Menghilangkan kesan patah-patah / statis 1-PNG-per-kata dengan:
-- Zero-jitter anchor layout (kata lain tidak bergeser saat kata aktif pop/tilt)
-- Kurva fisika terukur (Penner back.out, damped spring, smootherstep)
-- 5 preset kinetic: kacaunk_spring, bounce_karaoke, word_pop, glow_pill, hero_punch
-- Hybrid 30fps concat (animasi multi-frame saat onset/transisi + 1 hold frame saat diam)
+Perbaikan fundamental agar animasi 100% silky smooth (setara CapCut / Remotion):
+- Sub-pixel float affine transform via cv2.warpAffine (INTER_CUBIC) -> 0% integer-pixel jitter!
+- Color crossfade 4-frame saat kata aktif berubah menjadi putih settled (tidak jepret kasar).
+- Direct 30fps raw RGBA pipe -> pre-baked lossless alpha MOV (qtrle) -> 0% FFmpeg concat PTS snap!
+- Pola 2-kata bergantian (kacaunk_duo_alt, kacaunk_duo_progressive, kacaunk_duo_swap) + 5 preset klasik.
 """
 import math
+import subprocess
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+
+from config import FFMPEG, NO_WINDOW
 
 FPS = 30.0
 DT = 1.0 / FPS
 
+DUO_PRESETS = {"kacaunk_duo_alt", "kacaunk_duo_progressive", "kacaunk_duo_swap"}
+
 MOTION_PRESETS = {
+    "kacaunk_duo_alt": {
+        "id": "kacaunk_duo_alt",
+        "name": "Kacaunk Duo 2-Kata (Kuning ↔ Putih)",
+        "desc": "Default v4: 2 kata per blok, aktif Kuning-Emas <-> non-aktif Putih crossfade halus 30fps sub-pixel.",
+        "max_words": 2,
+    },
+    "kacaunk_duo_progressive": {
+        "id": "kacaunk_duo_progressive",
+        "name": "Kacaunk Duo Slide (1 → 2 Kata)",
+        "desc": "Kata #1 muncul Kuning di tengah, lalu meluncur halus ke kiri jadi Putih saat kata #2 pop-in Kuning.",
+        "max_words": 2,
+    },
+    "kacaunk_duo_swap": {
+        "id": "kacaunk_duo_swap",
+        "name": "Kacaunk Duo Kontras (Kuning | Putih)",
+        "desc": "2 kata berpasangan kontras Kuning & Putih bergantian tiap blok dengan spring pop aktif.",
+        "max_words": 2,
+    },
     "kacaunk_spring": {
         "id": "kacaunk_spring",
-        "name": "Kacaunk Spring (30fps)",
-        "desc": "Overshoot elastis, naik halus, miring bergantian kiri-kanan, & chunk fade.",
+        "name": "Kacaunk Spring (3–4 Kata)",
+        "desc": "3–4 kata per blok dengan overshoot elastis sub-pixel, naik halus, & miring bergantian.",
+        "max_words": 4,
     },
     "bounce_karaoke": {
         "id": "bounce_karaoke",
         "name": "Bounce Karaoke",
         "desc": "Pantulan vertikal energik per kata aktif ala CapCut / Hormozi.",
+        "max_words": 3,
     },
     "word_pop": {
         "id": "word_pop",
         "name": "Word-by-Word Pop",
         "desc": "Kata muncul satu per satu dengan pop-in elastis dan slide naik.",
+        "max_words": 3,
     },
     "glow_pill": {
         "id": "glow_pill",
         "name": "Glow Pill Slide",
-        "desc": "Kapsul neon meluncur mulus (interpolasi posisi) mengikuti kata aktif.",
+        "desc": "Kapsul neon meluncur sub-pixel mulus mengikuti kata aktif.",
+        "max_words": 3,
     },
     "hero_punch": {
         "id": "hero_punch",
         "name": "Hero Impact Punch",
-        "desc": "Spring 30fps + micro-shake deterministik & scale burst pada kata Hero.",
+        "desc": "Spring sub-pixel + micro-shake deterministik & scale burst pada kata Hero.",
+        "max_words": 3,
     },
 }
+
+
+def preset_max_words(preset: str, theme_default: int = 4) -> int:
+    meta = MOTION_PRESETS.get(preset)
+    if meta and "max_words" in meta:
+        return int(meta["max_words"])
+    return max(1, int(theme_default))
 
 
 def clamp01(t: float) -> float:
@@ -59,49 +95,22 @@ def ease_out_cubic(t: float) -> float:
 
 
 def back_out(t: float, c1: float = 1.70158) -> float:
-    """Kurva Penner back.out terukur (max overshoot ~1.0877 saat c1=1.70158)."""
     u = clamp01(t) - 1.0
-    c3 = c1 + 1.0
-    return 1.0 + c3 * (u ** 3) + c1 * (u ** 2)
+    return 1.0 + (c1 + 1.0) * (u ** 3) + c1 * (u ** 2)
 
 
 def spring_ease(t: float, omega: float = 14.5, zeta: float = 0.56) -> float:
-    """Damped harmonic spring: mulai 0 -> overshoot halus ~1.12 -> settle 1.0."""
     u = clamp01(t)
     if u >= 1.0:
         return 1.0
     wd = omega * math.sqrt(max(0.05, 1.0 - zeta * zeta))
     env = math.exp(-zeta * omega * u)
-    val = 1.0 - env * (math.cos(wd * u) + (zeta * omega / wd) * math.sin(wd * u))
-    return val
-
-
-def _apply_alpha(img: Image.Image, alpha_mul: float) -> Image.Image:
-    if alpha_mul >= 0.995:
-        return img
-    if alpha_mul <= 0.01:
-        return Image.new("RGBA", img.size, (0, 0, 0, 0))
-    arr = np.array(img, dtype=np.uint8)
-    arr[:, :, 3] = np.clip(arr[:, :, 3].astype(np.float32) * alpha_mul, 0, 255).astype(np.uint8)
-    return Image.fromarray(arr, mode="RGBA")
-
-
-def _transform_sprite(sprite: Image.Image, scale: float, rot_deg: float, alpha_mul: float = 1.0) -> Image.Image:
-    out = sprite
-    if abs(scale - 1.0) > 0.008:
-        nw = max(4, round(out.width * scale))
-        nh = max(4, round(out.height * scale))
-        out = out.resize((nw, nh), Image.Resampling.BILINEAR)
-    if abs(rot_deg) > 0.15:
-        out = out.rotate(rot_deg, resample=Image.Resampling.BICUBIC, expand=True)
-    if alpha_mul < 0.995:
-        out = _apply_alpha(out, alpha_mul)
-    return out
+    return 1.0 - env * (math.cos(wd * u) + (zeta * omega / wd) * math.sin(wd * u))
 
 
 def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: int, y_px: int,
                           word_gap: int, pad_x: int) -> list[dict]:
-    """Hitung pusat (cx, cy) tetap untuk tiap kata dalam chunk (zero-jitter layout)."""
+    """Hitung pusat (cx, cy) float tetap untuk tiap kata dalam chunk (zero-jitter layout)."""
     max_line_w = max(200, width - pad_x * 2)
     rows: list[list[tuple[int, Image.Image]]] = []
     cur_row: list[tuple[int, Image.Image]] = []
@@ -128,8 +137,8 @@ def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: i
         for idx, im in row:
             cy_top = cur_y + (rh - im.height) // 2
             anchors[idx] = {
-                "cx": cx_left + im.width // 2,
-                "cy": cy_top + im.height // 2,
+                "cx": float(cx_left + im.width / 2.0),
+                "cy": float(cy_top + im.height / 2.0),
                 "w": im.width,
                 "h": im.height,
             }
@@ -138,17 +147,27 @@ def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: i
     return anchors
 
 
-def _motion_bounce(p: float, pop_scale: float, rise_px: float, rot_max: float, sign: float, _hero: bool, _wi: int, _sf: float):
+def _motion_duo(p: float, pop_scale: float, rise_px: float, rot_max: float, sign: float, _h: bool, _wi: int, _sf: float):
+    """Kurva khusus Kacaunk Duo: pop-in elastis mulus tanpa overshoot berlebih."""
+    bo = back_out(p, c1=1.55)
+    decay = 1.0 - smootherstep(p)
+    sc = 0.84 + (pop_scale - 0.84 + 0.05) * bo
+    dy = -rise_px * 1.15 * decay
+    rot = sign * (rot_max * 0.82) * decay
+    return sc, dy, rot, 0.0
+
+
+def _motion_bounce(p: float, pop_scale: float, rise_px: float, rot_max: float, sign: float, _h: bool, _wi: int, _sf: float):
     arc = math.sin(math.pi * min(1.0, p * 1.15))
     return 1.0 + (pop_scale - 1.0 + 0.09) * arc + 0.04 * ease_out_cubic(p), -rise_px * 2.1 * arc, sign * rot_max * 0.75 * arc, 0.0
 
 
-def _motion_word_pop(p: float, _pop: float, rise_px: float, rot_max: float, sign: float, _hero: bool, _wi: int, _sf: float):
+def _motion_word_pop(p: float, _pop: float, rise_px: float, rot_max: float, sign: float, _h: bool, _wi: int, _sf: float):
     decay = 1.0 - smootherstep(p)
-    return 0.62 + 0.44 * back_out(p, c1=2.1), (1.0 - ease_out_cubic(p)) * rise_px * 1.6, sign * rot_max * 0.6 * decay, 0.0
+    return 0.68 + 0.36 * back_out(p, c1=1.9), (1.0 - ease_out_cubic(p)) * rise_px * 1.5, sign * rot_max * 0.55 * decay, 0.0
 
 
-def _motion_glow_pill(p: float, _pop: float, rise_px: float, _rot: float, _sign: float, _hero: bool, _wi: int, _sf: float):
+def _motion_glow_pill(p: float, _pop: float, rise_px: float, _rot: float, _sign: float, _h: bool, _wi: int, _sf: float):
     s = math.sin(math.pi * p)
     return 1.0 + 0.06 * s + 0.03 * ease_out_cubic(p), -rise_px * 0.55 * s, 0.0, 0.0
 
@@ -167,13 +186,16 @@ def _motion_hero_punch(p: float, pop_scale: float, rise_px: float, rot_max: floa
     return sc, dy, rot, dx
 
 
-def _motion_spring(p: float, pop_scale: float, rise_px: float, rot_max: float, sign: float, _hero: bool, _wi: int, _sf: float):
+def _motion_spring(p: float, pop_scale: float, rise_px: float, rot_max: float, sign: float, _h: bool, _wi: int, _sf: float):
     decay = 1.0 - smootherstep(p)
     sc = 0.90 + (pop_scale - 0.90 + 0.04) * spring_ease(p, omega=14.0, zeta=0.55)
     return sc, -rise_px * 1.25 * decay, sign * rot_max * decay, 0.0
 
 
 _MOTION_FN = {
+    "kacaunk_duo_alt": _motion_duo,
+    "kacaunk_duo_progressive": _motion_duo,
+    "kacaunk_duo_swap": _motion_duo,
     "bounce_karaoke": _motion_bounce,
     "word_pop": _motion_word_pop,
     "glow_pill": _motion_glow_pill,
@@ -184,19 +206,55 @@ _MOTION_FN = {
 
 def _word_motion_params(preset: str, progress: float, word_idx: int, is_hero: bool,
                         theme: dict, scale_f: float) -> tuple[float, float, float, float]:
-    """Kembalikan (scale, dy_px, rot_deg, dx_px) pada progress 0..1 untuk kata aktif."""
     mot = theme.get("motion") or {}
     pop_scale = float(mot.get("popScale", 1.07))
     rise_px = float(mot.get("popRisePx", 10.0)) * scale_f
-    rot_max = float(mot.get("popRotateDeg", 3.8))
+    rot_max = float(mot.get("popRotateDeg", 3.6))
     sign = (1.0 if word_idx % 2 == 0 else -1.0) if mot.get("alternateRotation", True) else 1.0
-    fn = _MOTION_FN.get(preset, _motion_spring)
-    return fn(clamp01(progress), pop_scale, rise_px, rot_max, sign, is_hero, word_idx, scale_f)
+    return _MOTION_FN.get(preset, _motion_duo)(clamp01(progress), pop_scale, rise_px, rot_max, sign, is_hero, word_idx, scale_f)
 
 
-def _draw_glow_pill(canvas: Image.Image, anchors: list[dict], active_wi: int, progress: float,
-                    accent_rgb: tuple[int, int, int], scale_f: float, chunk_alpha: float):
-    """Gambar kapsul neon yang meluncur halus dari kata sebelumnya ke kata aktif."""
+def _blend_sprite_rgba(dst: np.ndarray, src_rgba: np.ndarray, cx: float, cy: float,
+                       scale: float, rot_deg: float, alpha_mul: float):
+    """Tempel sprite dengan transformasi affine sub-pixel (float cx/cy, scale, rotasi) ke kanvas RGBA."""
+    if alpha_mul <= 0.015:
+        return
+    H, W = dst.shape[:2]
+    sh, sw = src_rgba.shape[:2]
+    # Bounding ROI lokal agar warpAffine hanya memproses area di sekitar kata (sangat cepat!)
+    diag = math.hypot(sw, sh) * max(1.0, scale) * 0.62 + 8.0
+    x0 = max(0, int(math.floor(cx - diag)))
+    y0 = max(0, int(math.floor(cy - diag)))
+    x1 = min(W, int(math.ceil(cx + diag)))
+    y1 = min(H, int(math.ceil(cy + diag)))
+    rw, rh = x1 - x0, y1 - y0
+    if rw <= 1 or rh <= 1:
+        return
+
+    M = cv2.getRotationMatrix2D((sw / 2.0, sh / 2.0), rot_deg, scale)
+    M[0, 2] += (cx - x0) - sw / 2.0
+    M[1, 2] += (cy - y0) - sh / 2.0
+    warped = cv2.warpAffine(
+        src_rgba, M, (rw, rh),
+        flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0),
+    )
+    sa = (warped[:, :, 3].astype(np.float32) / 255.0) * alpha_mul
+    if sa.max() <= 0.002:
+        return
+    roi = dst[y0:y1, x0:x1]
+    da = roi[:, :, 3].astype(np.float32) / 255.0
+    out_a = sa + da * (1.0 - sa)
+    safe_a = np.where(out_a > 1e-5, out_a, 1.0)
+    for c in range(3):
+        sc_f = warped[:, :, c].astype(np.float32)
+        dc_f = roi[:, :, c].astype(np.float32)
+        roi[:, :, c] = np.clip((sc_f * sa + dc_f * da * (1.0 - sa)) / safe_a, 0, 255).astype(np.uint8)
+    roi[:, :, 3] = np.clip(out_a * 255.0, 0, 255).astype(np.uint8)
+
+
+def _draw_glow_pill_np(canvas: np.ndarray, anchors: list[dict], active_wi: int, progress: float,
+                       accent_rgb: tuple[int, int, int], scale_f: float, chunk_alpha: float):
+    H, W = canvas.shape[:2]
     cur = anchors[active_wi]
     prev = anchors[active_wi - 1] if active_wi > 0 else cur
     eased = smootherstep(min(1.0, progress * 1.35))
@@ -204,42 +262,49 @@ def _draw_glow_pill(canvas: Image.Image, anchors: list[dict], active_wi: int, pr
     cy = prev["cy"] + (cur["cy"] - prev["cy"]) * eased
     pw = prev["w"] + (cur["w"] - prev["w"]) * eased + round(26 * scale_f)
     ph = prev["h"] + (cur["h"] - prev["h"]) * eased + round(10 * scale_f)
-
-    x0, y0 = round(cx - pw / 2), round(cy - ph / 2)
-    x1, y1 = round(cx + pw / 2), round(cy + ph / 2)
-    rad = max(10, round(ph * 0.28))
-
-    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-    a_fill = round(215 * chunk_alpha)
-    draw.rounded_rectangle((x0, y0, x1, y1), radius=rad, fill=(*accent_rgb, a_fill))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    d.rounded_rectangle((round(cx - pw / 2), round(cy - ph / 2), round(cx + pw / 2), round(cy + ph / 2)),
+                        radius=max(10, round(ph * 0.28)), fill=(*accent_rgb, round(215 * chunk_alpha)))
     glow = layer.filter(ImageFilter.GaussianBlur(radius=max(4, round(10 * scale_f))))
-    canvas.alpha_composite(glow)
-    canvas.alpha_composite(layer)
+    pil_c = Image.alpha_composite(Image.alpha_composite(Image.fromarray(canvas, mode="RGBA"), glow), layer)
+    canvas[:] = np.array(pil_c, dtype=np.uint8)
 
 
-def _paste_centered(canvas: Image.Image, img: Image.Image, cx: int, cy: int):
-    W, H = canvas.size
-    x = cx - img.width // 2
-    y = cy - img.height // 2
-    if x >= W or y >= H or x + img.width <= 0 or y + img.height <= 0:
-        return
-    sx0, sy0 = max(0, -x), max(0, -y)
-    dx0, dy0 = max(0, x), max(0, y)
-    cw = min(img.width - sx0, W - dx0)
-    ch = min(img.height - sy0, H - dy0)
-    if cw <= 0 or ch <= 0:
-        return
-    crop = img.crop((sx0, sy0, sx0 + cw, sy0 + ch)) if (sx0 or sy0 or cw < img.width or ch < img.height) else img
-    canvas.alpha_composite(crop, (dx0, dy0))
+def _duo_progressive_cx(anc_k: dict, width: int, k: int, active_wi: int, word_progress: float, n: int) -> float:
+    """Pada mode 1->2 kata: kata #1 mulai di tengah lalu meluncur halus ke anchor kiri saat kata #2 masuk."""
+    if n < 2 or k != 0:
+        return anc_k["cx"]
+    center_x = width / 2.0
+    if active_wi == 0:
+        return center_x
+    if active_wi == 1:
+        eased = smootherstep(min(1.0, word_progress * 1.35))
+        return center_x + (anc_k["cx"] - center_x) * eased
+    return anc_k["cx"]
 
 
-def compose_animated_frame(
+def _choose_sprite_pair(k: int, active_wi: int, preset: str, chunk_idx: int,
+                        word_progress: float, settled_np: list[np.ndarray], active_np: list[np.ndarray]):
+    """Kembalikan (primary_np, blend_np, blend_w) untuk mendukung color crossfade halus."""
+    if preset == "kacaunk_duo_swap":
+        is_yellow = ((k + chunk_idx) % 2 == 0)
+        return (active_np[k] if is_yellow else settled_np[k]), None, 0.0
+    if k == active_wi:
+        return active_np[k], None, 0.0
+    # Crossfade halus 4 frame ketika kata sebelumnya (k == active_wi - 1) turun dari kuning ke putih!
+    if k == active_wi - 1 and word_progress < 0.55:
+        fade_k = 1.0 - smootherstep(word_progress / 0.55)
+        return settled_np[k], active_np[k], fade_k
+    return settled_np[k], None, 0.0
+
+
+def compose_animated_frame_np(
     width: int,
     height: int,
     anchors: list[dict],
-    settled_sprites: list[Image.Image],
-    active_sprites: list[Image.Image],
+    settled_np: list[np.ndarray],
+    active_np: list[np.ndarray],
     hero_flags: list[bool],
     active_wi: int,
     word_progress: float,
@@ -248,94 +313,136 @@ def compose_animated_frame(
     scale_f: float,
     accent_rgb: tuple[int, int, int],
     *,
+    chunk_idx: int = 0,
     chunk_alpha: float = 1.0,
     chunk_dy: float = 0.0,
     chunk_scale: float = 1.0,
-) -> Image.Image:
-    """Komposit 1 frame 30fps dengan zero-jitter anchors & transformasi fisika."""
-    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+) -> np.ndarray:
+    """Komposit 1 frame 30fps sub-pixel (NumPy RGBA) dengan zero jitter & smooth crossfade."""
+    canvas = np.zeros((height, width, 4), dtype=np.uint8)
     if chunk_alpha <= 0.02:
         return canvas
 
     if preset == "glow_pill" and 0 <= active_wi < len(anchors):
-        _draw_glow_pill(canvas, anchors, active_wi, word_progress, accent_rgb, scale_f, chunk_alpha)
+        _draw_glow_pill_np(canvas, anchors, active_wi, word_progress, accent_rgb, scale_f, chunk_alpha)
 
     n = len(anchors)
     for k in range(n):
-        if preset == "word_pop" and k > active_wi:
+        if preset in ("word_pop", "kacaunk_duo_progressive") and k > active_wi:
             continue
         anc = anchors[k]
+        cx = _duo_progressive_cx(anc, width, k, active_wi, word_progress, n) if preset == "kacaunk_duo_progressive" else anc["cx"]
         if k == active_wi:
             sc, dy, rot, dx = _word_motion_params(preset, word_progress, k, hero_flags[k], theme, scale_f)
-            a_mul = chunk_alpha * (ease_out_cubic(min(1.0, word_progress * 2.2)) if preset == "word_pop" else 1.0)
-            sprite = _transform_sprite(active_sprites[k], sc * chunk_scale, rot, a_mul)
-            _paste_centered(canvas, sprite, round(anc["cx"] + dx), round(anc["cy"] + dy + chunk_dy))
+            a_mul = chunk_alpha * (ease_out_cubic(min(1.0, word_progress * 2.4)) if preset in ("word_pop", "kacaunk_duo_progressive") else 1.0)
+            prim, _, _ = _choose_sprite_pair(k, active_wi, preset, chunk_idx, word_progress, settled_np, active_np)
+            _blend_sprite_rgba(canvas, prim, cx + dx, anc["cy"] + dy + chunk_dy, sc * chunk_scale, rot, a_mul)
         else:
-            sprite = _transform_sprite(settled_sprites[k], chunk_scale, 0.0, chunk_alpha)
-            _paste_centered(canvas, sprite, anc["cx"], round(anc["cy"] + chunk_dy))
+            prim, cross, cw = _choose_sprite_pair(k, active_wi, preset, chunk_idx, word_progress, settled_np, active_np)
+            _blend_sprite_rgba(canvas, prim, cx, anc["cy"] + chunk_dy, chunk_scale, 0.0, chunk_alpha)
+            if cross is not None and cw > 0.03:
+                _blend_sprite_rgba(canvas, cross, cx, anc["cy"] + chunk_dy, chunk_scale * (1.0 + 0.03 * cw), 0.0, chunk_alpha * cw)
     return canvas
 
 
-def _fade_out_slices(body_end: float, out_dur: float, wi: int) -> list[dict]:
-    steps, out = 3, []
-    step_dt = out_dur / steps
-    for oi in range(steps):
-        a = max(0.05, 1.0 - smootherstep((oi + 1) / (steps + 0.3)))
-        out.append({
-            "s": body_end + oi * step_dt, "e": body_end + (oi + 1) * step_dt,
-            "wi": wi, "prog": 1.0,
-            "chunk_alpha": a, "chunk_dy": (oi + 1) * 3.0, "chunk_scale": 1.0 - 0.015 * (oi + 1),
-        })
-    return out
+def compose_animated_frame(
+    width: int, height: int, anchors: list[dict], settled_sprites: list[Image.Image],
+    active_sprites: list[Image.Image], hero_flags: list[bool], active_wi: int, word_progress: float,
+    preset: str, theme: dict, scale_f: float, accent_rgb: tuple[int, int, int],
+    *, chunk_idx: int = 0, chunk_alpha: float = 1.0, chunk_dy: float = 0.0, chunk_scale: float = 1.0,
+) -> Image.Image:
+    settled_np = [np.array(im, dtype=np.uint8) for im in settled_sprites]
+    active_np = [np.array(im, dtype=np.uint8) for im in active_sprites]
+    arr = compose_animated_frame_np(
+        width, height, anchors, settled_np, active_np, hero_flags, active_wi, word_progress,
+        preset, theme, scale_f, accent_rgb, chunk_idx=chunk_idx, chunk_alpha=chunk_alpha,
+        chunk_dy=chunk_dy, chunk_scale=chunk_scale,
+    )
+    return Image.fromarray(arr, mode="RGBA")
 
 
-def _word_onset_slices(s: float, body_end: float, wi: int, anim_frames: int, is_first: bool) -> tuple[list[dict], float]:
-    out: list[dict] = []
-    t_cur = s
-    for fi in range(anim_frames):
-        if t_cur >= body_end - 0.004:
-            break
-        t_next = min(body_end, s + (fi + 1) * DT)
-        c_in = min(1.0, (fi + 1) / 4.0) if is_first else 1.0
-        out.append({
-            "s": t_cur, "e": t_next, "wi": wi, "prog": (fi + 1) / anim_frames,
-            "chunk_alpha": smootherstep(c_in),
-            "chunk_dy": (1.0 - ease_out_cubic(c_in)) * 18.0,
-            "chunk_scale": 0.94 + 0.06 * ease_out_cubic(c_in),
-        })
-        t_cur = t_next
-    return out, t_cur
+def _chunk_state_at(t: float, evs: list[tuple], anim_dur: float) -> tuple[int, float, float, float, float] | None:
+    """Hitung state animasi (wi, word_prog, chunk_alpha, chunk_dy, chunk_scale) tepat pada waktu t."""
+    if not evs or t < evs[0][0] or t >= evs[-1][1]:
+        return None
+    s0, e_end = evs[0][0], evs[-1][1]
+    c_in = min(1.0, (t - s0) / 0.13)
+    c_out = min(1.0, (e_end - t) / 0.10) if (e_end - s0) > 0.25 else 1.0
+    c_alpha = smootherstep(c_in) * smootherstep(c_out)
+    c_dy = (1.0 - ease_out_cubic(c_in)) * 16.0 + (1.0 - smootherstep(c_out)) * 8.0
+    c_scale = (0.94 + 0.06 * ease_out_cubic(c_in)) * (0.96 + 0.04 * smootherstep(c_out))
+
+    for s, e, _g, wi in evs:
+        if s <= t < e:
+            prog = min(1.0, max(0.0, (t - s) / anim_dur))
+            return wi, prog, c_alpha, c_dy, c_scale
+    return None
 
 
-def build_animated_slices(chunk_events: list[tuple], theme: dict) -> list[dict]:
-    """Bangun daftar irisan waktu hybrid 30fps (multi-frame saat gerak + 1 hold frame saat diam)."""
-    anim_frames = max(5, min(9, round(float((theme.get("motion") or {}).get("decayFrames", 6.0)) + 1.5)))
-    slices: list[dict] = []
-    n_ev = len(chunk_events)
-    for ei, (s, e, _g, wi) in enumerate(chunk_events):
-        dur = max(0.015, e - s)
-        out_dur = min(3 * DT, dur * 0.25) if (ei == n_ev - 1 and dur > 0.14) else 0.0
-        body_end = e - out_dur
-        onset, t_cur = _word_onset_slices(s, body_end, wi, anim_frames, ei == 0)
-        slices.extend(onset)
-        if body_end - t_cur > 0.005:
-            slices.append({"s": t_cur, "e": body_end, "wi": wi, "prog": 1.0,
-                           "chunk_alpha": 1.0, "chunk_dy": 0.0, "chunk_scale": 1.0})
-        if out_dur > 0.01:
-            slices.extend(_fade_out_slices(body_end, out_dur, wi))
-    return slices
+def _frame_bytes_at(
+    t: float, ci: int, b: dict, width: int, height: int, anim_dur: float,
+    preset: str, theme: dict, blank_bytes: bytes, cache: dict,
+) -> bytes:
+    st = _chunk_state_at(t, b["evs"], anim_dur)
+    if st is None:
+        cache["key"] = None
+        return blank_bytes
+    wi, prog, ca, cdy, csc = st
+    is_hold = (prog >= 0.999 and ca >= 0.995 and abs(cdy) < 0.05)
+    if is_hold and cache.get("key") == (ci, wi, "hold"):
+        return cache["bytes"]
+    arr = compose_animated_frame_np(
+        width, height, b["anchors"], b["settled_np"], b["active_np"], b["heroes"],
+        wi, 1.0 if is_hold else prog, preset, theme, b["scale_f"], b["acc_rgb"],
+        chunk_idx=ci, chunk_alpha=1.0 if is_hold else ca,
+        chunk_dy=0.0 if is_hold else cdy * b["scale_f"], chunk_scale=1.0 if is_hold else csc,
+    )
+    raw = arr.tobytes()
+    if is_hold:
+        cache["key"], cache["bytes"] = (ci, wi, "hold"), raw
+    else:
+        cache["key"] = None
+    return raw
 
 
-def write_concat_file(entries: list[tuple[str, float]], blank_name: str, total_dur: float, out_path: Path) -> Path:
-    lines = ["ffconcat version 1.0"]
-    cur_t = 0.0
-    for fn, dur in entries:
-        if dur <= 0.001:
-            continue
-        lines.extend([f"file '{fn}'", f"duration {dur:.4f}"])
-        cur_t += dur
-    if cur_t < total_dur + 0.05:
-        lines.extend([f"file '{blank_name}'", f"duration {max(0.05, total_dur - cur_t + 0.05):.4f}"])
-    lines.append(f"file '{blank_name}'")
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return out_path
+def render_overlay_mov_30fps(
+    chunk_bundles: list[dict],
+    width: int,
+    height: int,
+    total_dur: float,
+    preset: str,
+    theme: dict,
+    out_mov: Path,
+) -> Path:
+    """Pipe frame RGBA 30fps murni langsung ke FFmpeg qtrle lossless alpha MOV (zero PTS snap)."""
+    anim_dur = max(0.18, min(0.32, float((theme.get("motion") or {}).get("decayFrames", 6.5)) / FPS + 0.05))
+    total_frames = max(1, int(math.ceil((total_dur + 0.05) * FPS)))
+    blank_bytes = bytes(width * height * 4)
+    cmd = [
+        str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{width}x{height}", "-r", str(int(FPS)), "-i", "pipe:0",
+        "-c:v", "qtrle", "-pix_fmt", "argb", str(out_mov),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+    cache: dict = {"key": None, "bytes": blank_bytes}
+    ci = 0
+    try:
+        assert proc.stdin is not None
+        for fi in range(total_frames):
+            t = fi / FPS
+            while ci < len(chunk_bundles) and t >= chunk_bundles[ci]["end"]:
+                ci += 1
+            if ci >= len(chunk_bundles) or t < chunk_bundles[ci]["start"]:
+                proc.stdin.write(blank_bytes)
+                cache["key"] = None
+                continue
+            proc.stdin.write(_frame_bytes_at(t, ci, chunk_bundles[ci], width, height, anim_dur, preset, theme, blank_bytes, cache))
+        proc.stdin.close()
+        err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+        if proc.wait(timeout=120) != 0:
+            raise RuntimeError(f"FFmpeg qtrle subtitle overlay gagal: {err[:300]}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    return out_mov

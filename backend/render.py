@@ -394,7 +394,7 @@ def _ass_overlay(graph: str, base_label: str, out_lbl: str, clip: dict, words, W
 
 def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: int, H: int, work: Path,
                    sub_theme: str, overrides: dict, word_styles: dict, cap_pos, style, censor_on: bool,
-                   preview: bool, preview_t, motion_preset: str = "kacaunk_spring"):
+                   preview: bool, preview_t, motion_preset: str = "kacaunk_duo_alt"):
     import subtitle_v2
     ov_path, beep_windows = subtitle_v2.build_gloss_overlay_concat(
         words, segs, W, H, work, sub_theme, overrides=overrides, word_styles=word_styles,
@@ -402,7 +402,8 @@ def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: i
         censor_enabled=censor_on, preview_t=(preview_t if preview else None),
         motion_preset=motion_preset,
     )
-    extra = ["-i", str(ov_path)] if preview else ["-f", "concat", "-safe", "0", "-i", str(ov_path)]
+    is_concat = ov_path.suffix.lower() == ".txt"
+    extra = ["-f", "concat", "-safe", "0", "-i", str(ov_path)] if (not preview and is_concat) else ["-i", str(ov_path)]
     graph += f";[{base_label}][{next_idx}:v]overlay=0:0:format=auto{'' if preview else ':eof_action=pass'}[v]"
     return graph, extra, beep_windows
 
@@ -423,7 +424,7 @@ def _overlay_config(clip: dict, wm: dict, st_global: dict) -> dict:
         "subs": subs,
         "sub_engine": sub_engine,
         "sub_theme": clip.get("subtitle_theme") or st_global.get("subtitle_theme") or "kacaunk",
-        "sub_motion": clip.get("subtitle_motion") or st_global.get("subtitle_motion") or "kacaunk_spring",
+        "sub_motion": clip.get("subtitle_motion") or st_global.get("subtitle_motion") or "kacaunk_duo_alt",
         "vfx_flash": _clip_flag(clip, st_global, "vfx_peak_flash", False),
         "vfx_sfx": _clip_flag(clip, st_global, "vfx_sfx_hits", False),
         "censor_on": bool(st_global.get("censor_beep", True)),
@@ -470,6 +471,42 @@ def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_
     return graph, extra_inputs, beep_windows
 
 
+def _pip_boxes(src_w: int, src_h: int, W: int, H: int, gc: dict, analysis) -> tuple[tuple | None, tuple]:
+    """Kembalikan (gameplay_box_or_None, facecam_box) untuk mode Gaming Floating PiP."""
+    manual = gc.get("mode") == "manual"
+    fc = (analysis or {}).get("facecam")
+    shape = gc.get("pip_shape") or "rect"
+    fc_ratio = 1.0 if shape in ("square", "circle") else (16.0 / 9.0)
+    if manual and gc.get("facecam"):
+        fc_box = _manual_crop_box(gc["facecam"], fc_ratio, src_w, src_h)
+    elif fc:
+        fc_box = tracking.facecam_box(fc, fc_ratio, src_w, src_h)
+    else:
+        w, h, _, _ = center_crop(src_w, src_h, fc_ratio)
+        w, h = max(2, even(w * 0.45)), max(2, even(h * 0.45))
+        fc_box = (w, h, even(src_w - w), 0)
+
+    if gc.get("gameplay_fit"):
+        gp_box = None
+    elif manual and gc.get("gameplay"):
+        gp_box = _manual_crop_box(gc["gameplay"], W / H, src_w, src_h)
+    else:
+        w, h, x, y = center_crop(src_w, src_h, W / H)
+        gp_box = (w, h, gameplay_avoid_facecam(x, w, fc, src_w), y)
+    return gp_box, fc_box
+
+
+def _build_pip_video_graph(src_w: int, src_h: int, W: int, H: int, gc: dict, analysis,
+                           base_in: str, next_idx: int, work: Path) -> tuple[str, list, int]:
+    import facecam_pip
+    gp_box, fc_box = _pip_boxes(src_w, src_h, W, H, gc, analysis)
+    bg_filt = _crop(gp_box, W, H) if gp_box else _fit_filter(W, H)
+    g = f"[{base_in}]split=2[pipbgsrc][pipfcsrc];[pipbgsrc]{bg_filt}[pipbg]"
+    g, out_lbl, extra, next_idx = facecam_pip.build_pip_filter(g, "pipbg", "pipfcsrc", next_idx, fc_box, W, H, gc, work)
+    g += f";[{out_lbl}]null[base]"
+    return g, extra, next_idx
+
+
 def _apply_audio_post(graph: str, audio_map: str, beep_windows: list[tuple[float, float]], dur: float,
                       st_global: dict, sfx_idx: int | None = None) -> tuple[str, str]:
     import subtitle_v2
@@ -495,6 +532,7 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
     """watermark: {"mode": "off|text|image", "text", "image" (path), "position", "opacity", "size"}"""
     import json
 
+    import facecam_pip
     st_global = _render_settings()
     fmt = clip["format"]
     W, H = out_size(fmt, clip["resolution"])
@@ -502,8 +540,7 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
     segs = clip_segments(clip, source_dur)
     multi = len(segs) >= 2
     framing = json.loads(clip.get("format_options") or "{}").get(fmt)
-    graph, cap_pos = video_graph(fmt, src_w, src_h, W, H, clip.get("gaming_split", 0.40), analysis, gc, framing)
-    graph = graph.replace("[0:v]", f"[0:v]scale={src_w}:{src_h},setsar=1,", 1)
+    use_pip = facecam_pip.is_pip_mode(fmt, gc)
     dur = sum(max(0.0, e - s) for s, e in segs)
 
     if multi:
@@ -522,16 +559,28 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
             pre.append(f"[{k}:a:0]{','.join(af)}[sa{k}]")
             concat_in.append(f"[sv{k}][sa{k}]")
         prefix = ";".join(pre) + ";" + "".join(concat_in) + f"concat=n={n}:v=1:a=1[rawv][aout];"
-        graph = prefix + graph.replace("[0:v]", "[rawv]", 1)
         audio_map = "[aout]"
         wm_idx = n
+        base_in = "rawv"
     else:
         ss, se = segs[0]
         input_args = ["-ss", f"{ss:.3f}", "-t", f"{max(0.2, se - ss):.3f}", "-i", src]
+        prefix = ""
         audio_map = "0:a:0"
         wm_idx = 1
+        base_in = "0:v"
+
+    pip_extra: list = []
+    if use_pip:
+        graph, pip_extra, wm_idx = _build_pip_video_graph(src_w, src_h, W, H, gc, analysis, base_in, wm_idx, work)
+        graph = prefix + graph.replace(f"[{base_in}]", f"[{base_in}]scale={src_w}:{src_h},setsar=1,", 1)
+        cap_pos = None
+    else:
+        graph, cap_pos = video_graph(fmt, src_w, src_h, W, H, clip.get("gaming_split", 0.40), analysis, gc, framing)
+        graph = prefix + graph.replace("[0:v]", f"[{base_in}]scale={src_w}:{src_h},setsar=1,", 1)
 
     graph, extra_inputs, beep_windows = overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs)
+    extra_inputs = [*pip_extra, *extra_inputs]
     sfx_idx = None
     sfx_on = bool(clip["vfx_sfx_hits"]) if clip.get("vfx_sfx_hits") is not None else bool(st_global.get("vfx_sfx_hits", False))
     if sfx_on:
@@ -584,15 +633,24 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
             break
         remaining -= se - ss
 
+    import facecam_pip
     framing = json.loads(clip.get("format_options") or "{}").get(fmt)
-    graph, cap_pos = video_graph(fmt, src_w, src_h, W, H, split, analysis, gc, framing)
-    shots = format_layout(fmt, src_w, src_h, W, H, split, analysis, gc, framing)
-    if len(shots) > 1:
-        shot = next((s for s in shots if timestamp < s["e"]), shots[-1])
-        graph = segments_graph([shot], W, H)
     source = f"scale={src_w}:{src_h},setsar=1,setpts=PTS-STARTPTS+{timestamp:.6f}/TB"
-    graph = graph.replace("[0:v]", f"[0:v]{source},", 1)
-    graph, extra, _ = overlay_graph(graph, 1, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=True, preview_t=timestamp)
+    pip_extra: list = []
+    wm_idx = 1
+    if facecam_pip.is_pip_mode(fmt, gc):
+        graph, pip_extra, wm_idx = _build_pip_video_graph(src_w, src_h, W, H, gc, analysis, "0:v", 1, work)
+        graph = graph.replace("[0:v]", f"[0:v]{source},", 1)
+        cap_pos = None
+    else:
+        graph, cap_pos = video_graph(fmt, src_w, src_h, W, H, split, analysis, gc, framing)
+        shots = format_layout(fmt, src_w, src_h, W, H, split, analysis, gc, framing)
+        if len(shots) > 1:
+            shot = next((s for s in shots if timestamp < s["e"]), shots[-1])
+            graph = segments_graph([shot], W, H)
+        graph = graph.replace("[0:v]", f"[0:v]{source},", 1)
+    graph, extra, _ = overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=True, preview_t=timestamp)
+    extra = [*pip_extra, *extra]
     out = work / "preview.jpg"
     job.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-ss", f"{source_time:.6f}", "-i", src, *extra,
              "-filter_complex", graph, "-map", "[v]", "-frames:v", "1", "-q:v", "2", out],

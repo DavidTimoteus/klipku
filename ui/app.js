@@ -337,10 +337,27 @@ $('run').onclick = async () => {
   $('run').disabled = true;
   try {
     const compile = $('compile-mode').checked;
+    const isManualMode = createClipMode === 'manual';
+    const manualClips = isManualMode ? collectManualClips() : [];
+    if (isManualMode && !manualClips.length) {
+      submitting = false;
+      updateRunButton();
+      return toast('Isi minimal 1 rentang timestamp Mulai & Akhir yang valid (mis. 01:15 – 02:00).', true);
+    }
+    const createGc = (fmtChoice.get() === 'gaming916' && $('create-fc-place') && $('create-fc-place').value === 'pip')
+      ? {
+          mode: 'auto',
+          placement: 'pip',
+          pip_pos: ($('create-pip-pos') && $('create-pip-pos').value) || 'tr',
+          pip_shape: ($('create-pip-shape') && $('create-pip-shape').value) || 'rect',
+          pip_size: 0.32,
+          pip_border: '#FFE100',
+        }
+      : {};
     const options = {
       url: url || null,
       file_path: url || isWeb ? null : filePath,
-      clip_count: compile ? 1 : Math.max(1, Math.min(10, parseInt($('count').value, 10) || 5)),
+      clip_count: isManualMode ? manualClips.length : (compile ? 1 : Math.max(1, Math.min(10, parseInt($('count').value, 10) || 5))),
       clip_duration: durChoice.get(),
       format: fmtChoice.get(),
       resolution: $('res').value,
@@ -350,10 +367,13 @@ $('run').onclick = async () => {
       caption_style_id: createStyleId,
       subtitle_engine: createSubEngine,
       subtitle_theme: createSubTheme,
+      subtitle_motion: ($('create-sub-motion') && $('create-sub-motion').value) || 'kacaunk_duo_alt',
       title_overlay: $('title-ov').checked,
       hook_clip_on: $('hook-clip').checked,
-      prompt: $('prompt').value.trim() || null,
-      compile_mode: compile,
+      prompt: isManualMode ? null : ($('prompt').value.trim() || null),
+      compile_mode: isManualMode ? false : compile,
+      manual_clips: isManualMode ? manualClips : null,
+      gaming_crop: createGc,
     };
     if (isWeb && !url) toast('Mengunggah video…');
     const s = isWeb && !url
@@ -711,12 +731,15 @@ async function loadSettings() {
     };
   }
   if ($('set-sub-motion')) {
-    $('set-sub-motion').value = st.settings.subtitle_motion || 'kacaunk_spring';
+    $('set-sub-motion').value = st.settings.subtitle_motion || 'kacaunk_duo_alt';
+    if ($('create-sub-motion')) $('create-sub-motion').value = st.settings.subtitle_motion || 'kacaunk_duo_alt';
     $('set-sub-motion').onchange = async () => {
       await api('/settings', { method: 'PUT', body: { subtitle_motion: $('set-sub-motion').value } });
+      if ($('create-sub-motion')) $('create-sub-motion').value = $('set-sub-motion').value;
       toast('Gaya animasi subtitle 30fps disimpan.');
     };
   }
+  syncQuickWatermarkUi(st.settings);
   if ($('set-vfx-flash')) {
     $('set-vfx-flash').checked = Boolean(st.settings.vfx_peak_flash);
     $('set-vfx-flash').onchange = async () => {
@@ -1473,6 +1496,8 @@ function edRenderDurUi() {
     $('ed-dur-badge').textContent = `${tot.toFixed(1)} dtk · sumber ${fmtDur(srcD)}`;
     $('ed-start-val').textContent = fmtDurDec(ED.start_s);
     $('ed-end-val').textContent = fmtDurDec(ED.end_s);
+    if ($('ed-ts-start') && document.activeElement !== $('ed-ts-start')) $('ed-ts-start').value = fmtDur(ED.start_s);
+    if ($('ed-ts-end') && document.activeElement !== $('ed-ts-end')) $('ed-ts-end').value = fmtDur(ED.end_s);
   } else {
     $('ed-dur-badge').textContent = `${ED.segments.length} potongan · total ${tot.toFixed(1)} dtk`;
     const box = $('ed-segs-list');
@@ -1595,7 +1620,7 @@ async function openEditor(cid) {
   ED.wordStyles = JSON.parse(r.clip.word_styles || '{}');
   ED.subEngine = r.clip.subtitle_engine || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_engine) || 'gloss_v2';
   ED.subTheme = r.clip.subtitle_theme || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_theme) || 'kacaunk';
-  ED.subMotion = r.clip.subtitle_motion || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_motion) || 'kacaunk_spring';
+  ED.subMotion = r.clip.subtitle_motion || (settingsCache && settingsCache.settings && settingsCache.settings.subtitle_motion) || 'kacaunk_duo_alt';
   ED.vfxFlash = r.clip.vfx_peak_flash != null ? Boolean(r.clip.vfx_peak_flash) : Boolean(settingsCache && settingsCache.settings && settingsCache.settings.vfx_peak_flash);
   ED.vfxSfx = r.clip.vfx_sfx_hits != null ? Boolean(r.clip.vfx_sfx_hits) : Boolean(settingsCache && settingsCache.settings && settingsCache.settings.vfx_sfx_hits);
   ED.selectedWordIdx = null;
@@ -1605,6 +1630,7 @@ async function openEditor(cid) {
   if ($('ed-vfx-flash')) $('ed-vfx-flash').checked = ED.vfxFlash;
   if ($('ed-vfx-sfx')) $('ed-vfx-sfx').checked = ED.vfxSfx;
   _syncEdEngineUi();
+  if (settingsCache && settingsCache.settings) syncQuickWatermarkUi(settingsCache.settings);
   if ($('th-title')) $('th-title').value = r.clip.hook_title || '';
   if ($('th-img')) { $('th-img').style.display = 'none'; $('th-img').src = ''; }
   if ($('th-placeholder')) $('th-placeholder').classList.remove('hidden');
@@ -1751,9 +1777,17 @@ function edFormatUi() {
   const f = ED.format;
   const isGaming = f === 'gaming916';
   const manual = gcIsManual();
-  $('ed-split-box').classList.toggle('hidden', !isGaming);
+  const isPip = isGaming && ED.gamingCrop.placement === 'pip';
+  $('ed-split-box').classList.toggle('hidden', !isGaming || isPip);
+  if ($('ed-fc-place-box')) $('ed-fc-place-box').classList.toggle('hidden', !isGaming);
+  if ($('ed-pip-controls')) $('ed-pip-controls').classList.toggle('hidden', !isPip);
+  if (typeof edFcPlace !== 'undefined') edFcPlace.set(isPip ? 'pip' : 'split');
+  if ($('ed-pip-x')) $('ed-pip-x').value = ED.gamingCrop.pip_x ?? 0.92;
+  if ($('ed-pip-y')) $('ed-pip-y').value = ED.gamingCrop.pip_y ?? 0.06;
+  if ($('ed-pip-size')) $('ed-pip-size').value = ED.gamingCrop.pip_size ?? 0.32;
+  if ($('ed-pip-shape')) $('ed-pip-shape').value = ED.gamingCrop.pip_shape || 'rect';
   $('ed-gmode-box').classList.toggle('hidden', !isGaming);
-  $('ed-gaming-layout').classList.toggle('hidden', !isGaming);
+  $('ed-gaming-layout').classList.toggle('hidden', !isGaming || isPip);
   $('ed-gameplay-fit').checked = !!ED.gamingCrop.gameplay_fit;
   $('ed-gaming-swap').checked = !!ED.gamingCrop.swap;
   $('ed-no-facecam').checked = ED.gamingCrop.no_facecam === 'fit';
@@ -1802,14 +1836,19 @@ function drawOverlay() {
   cap.innerHTML = '';
   let y = st.position_y;
   if (currentShot()?.kind === 'dual') y = 0.5;
-  if (ED.format === 'gaming916') {
+  if (ED.format === 'gaming916' && ED.gamingCrop.placement !== 'pip') {
     const shot = currentShot();
     if (gcIsManual()) y = ED.gamingCrop.swap ? 1 - gcSplit() : gcSplit();
     else if (shot?.kind === 'gaming') y = shot.top / currentLayout.height;
   }
   cap.style.top = `${y * 100}%`;
+  drawPipAndWatermarkPreview(stage);
   if ($('ed-subs').checked) {
-    const groups = groupWords(edActiveWords().filter(w => w.seg === ED.curSeg), Math.max(1, st.words_per_line || 3));
+    const useV2 = (ED.subEngine || 'gloss_v2') !== 'classic';
+    const motion = ED.subMotion || 'kacaunk_duo_alt';
+    const isDuo = useV2 && ['kacaunk_duo_alt', 'kacaunk_duo_progressive', 'kacaunk_duo_swap'].includes(motion);
+    const maxW = isDuo ? 2 : Math.max(1, st.words_per_line || 3);
+    const groups = groupWords(edActiveWords().filter(w => w.seg === ED.curSeg), maxW);
     for (let gi = 0; gi < groups.length; gi++) {
       const g = groups[gi];
       const nxt = gi + 1 < groups.length ? groups[gi + 1][0].s : (ED.timeline[ED.curSeg + 1]?.offset ?? dur);
@@ -1817,12 +1856,10 @@ function drawOverlay() {
       if (t < g[0].s || t >= hold) continue;
       let active = 0;
       for (let k = 0; k < g.length; k++) if (t >= g[k].s) active = k;
-      const useV2 = (ED.subEngine || 'gloss_v2') !== 'classic';
       const line = el('span');
       if (useV2) {
         ensureKanitFont();
         const th = V2_THEMES[ED.subTheme || 'kacaunk'] || V2_THEMES.kacaunk;
-        const motion = ED.subMotion || 'kacaunk_spring';
         const basePx = 72 * (land ? 0.72 * H / 1080 : H / 1920);
         const chunkP = Math.min(1, Math.max(0, (t - g[0].s) / 0.14));
         const chunkEase = 1 - Math.pow(1 - chunkP, 3);
@@ -1833,12 +1870,13 @@ function drawOverlay() {
         line.style.opacity = String(Math.min(1, chunkP * 1.4));
         line.style.transform = `translateY(${((1 - chunkEase) * 10).toFixed(1)}px) scale(${(0.94 + 0.06 * chunkEase).toFixed(3)})`;
         g.forEach((w, k) => {
-          if (motion === 'word_pop' && k > active) return;
+          if ((motion === 'word_pop' || motion === 'kacaunk_duo_progressive') && k > active) return;
           const ws = (ED.wordStyles || {})[String(w.i)] || {};
           const role = ws.role || '';
           const isAct = k === active;
           const isHero = role === 'hero';
-          let stops = th[role] || (isAct ? th.active : th.settled);
+          const isSwapYellow = motion === 'kacaunk_duo_swap' ? ((k + gi) % 2 === 0) : isAct;
+          let stops = th[role] || (isSwapYellow ? th.active : th.settled);
           if (ws.color) stops = [ws.color, ws.color, ws.color];
           const upper = ws.uppercase !== undefined ? Boolean(ws.uppercase) : (isHero || role === 'danger');
           const txt = upper ? w.t.toUpperCase() : w.t;
@@ -1861,23 +1899,24 @@ function drawOverlay() {
               const u = wp - 1;
               const bo = 1 + 3.1 * u * u * u + 2.1 * u * u;
               sc = 0.65 + 0.42 * bo;
-              dy = (1 - Math.pow(1 - wp, 3)) * 0 + (1 - wp) * 10;
+              dy = (1 - wp) * 10;
               rot = sign * 2.2 * decay;
             } else if (motion === 'glow_pill') {
               sc = 1.0 + 0.05 * Math.sin(Math.PI * wp);
               extraCls += ' pill-active';
               pillBg = `background:${glowCol}dd;box-shadow:0 0 16px ${glowCol}aa;`;
             } else {
-              const sp = 1 - Math.exp(-7.5 * wp) * Math.cos(11.5 * wp);
-              sc = 0.90 + (isHero && motion === 'hero_punch' ? 0.28 : 0.19) * sp;
+              const u = wp - 1;
+              const bo = 1 + 2.55 * u * u * u + 1.55 * u * u;
+              sc = 0.84 + (isHero && motion === 'hero_punch' ? 0.30 : 0.21) * bo;
               dy = -9 * decay;
-              rot = sign * 3.8 * decay;
+              rot = sign * 3.1 * decay;
             }
             tf = `transform:translateY(${dy.toFixed(1)}px) scale(${sc.toFixed(3)}) rotate(${rot.toFixed(2)}deg);`;
           }
           const wWrap = el('span', { class: extraCls, style: `${isHero ? 'font-size:1.12em;' : ''}${pillBg}${tf}` },
             el('span', { class: 'gw-stroke', 'aria-hidden': 'true', style: `-webkit-text-stroke:${sw * 2}px ${th.stroke}` }, txt),
-            el('span', { class: 'gw-fill', style: `background-image:linear-gradient(180deg,${stops.join(',')});filter:${(isAct || isHero || ws.color) ? `drop-shadow(0 0 8px ${glowCol}99)` : 'drop-shadow(0 2px 4px rgba(0,0,0,0.75))'}` }, txt));
+            el('span', { class: 'gw-fill', style: `background-image:linear-gradient(180deg,${stops.join(',')});filter:${(isSwapYellow || isHero || ws.color) ? `drop-shadow(0 0 8px ${glowCol}99)` : 'drop-shadow(0 2px 4px rgba(0,0,0,0.75))'}` }, txt));
           line.append(wWrap, k < g.length - 1 ? ' ' : '');
         });
       } else {
@@ -2017,6 +2056,7 @@ if ($('ed-ws-upper')) $('ed-ws-upper').onchange = () => _applyWordStyle({ upperc
 if ($('ed-ws-clear')) $('ed-ws-clear').onclick = () => _applyWordStyle(null);
 
 let _thBlobUrl = null;
+let _thFaceB64 = null;
 async function _runThumbnailStudio(autoFrame, save) {
   if (!ED.clip) return;
   const stEl = $('th-status');
@@ -2027,6 +2067,7 @@ async function _runThumbnailStudio(autoFrame, save) {
       headers: { 'X-Klipku-Token': B.token, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         template: ($('th-tpl') && $('th-tpl').value) || 'depth_behind',
+        text_style: ($('th-text-style') && $('th-text-style').value) || 'beast_white',
         ratio: ($('th-ratio') && $('th-ratio').value) || '916',
         theme_id: ED.subTheme || 'kacaunk',
         title: ($('th-title') && $('th-title').value) || ED.clip.hook_title || '',
@@ -2034,6 +2075,7 @@ async function _runThumbnailStudio(autoFrame, save) {
         highlight_color: ($('th-color') && $('th-color').value) || '#FFE100',
         timestamp: autoFrame ? null : ($('ed-video') ? $('ed-video').currentTime : null),
         auto_frame: autoFrame,
+        face_image_b64: _thFaceB64,
         save,
       }),
     });
@@ -2073,6 +2115,7 @@ async function _runThumbnailVariants() {
         ratio: ($('th-ratio') && $('th-ratio').value) || '916',
         theme_id: ED.subTheme || 'kacaunk',
         use_ai: true,
+        face_image_b64: _thFaceB64,
       },
     });
     const list = r.variants || [];
@@ -2090,6 +2133,7 @@ async function _runThumbnailVariants() {
         grid.querySelectorAll('.th-var-card').forEach((c) => c.classList.remove('on'));
         card.classList.add('on');
         if ($('th-tpl')) $('th-tpl').value = v.template;
+        if ($('th-text-style') && v.text_style) $('th-text-style').value = v.text_style;
         if ($('th-title')) $('th-title').value = v.title || '';
         if ($('th-badge')) $('th-badge').value = v.badge || '';
         if ($('th-color') && v.highlight_color) $('th-color').value = v.highlight_color;
@@ -2880,4 +2924,274 @@ async function init() {
   }
   toast('Mesin app tidak merespons. Buka Pengaturan > Tes mesin.', true);
 }
+// ---------- v4: Klip Manual Timestamp, Watermark Upload Cepat, Facecam PiP & Custom Face Thumbnail ----------
+
+function parseTsInput(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return NaN;
+  if (!s.includes(':')) return Number(s.replace(',', '.'));
+  const parts = s.split(':').map((p) => Number(p.trim()));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return NaN;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return NaN;
+}
+
+let createClipMode = 'ai';
+if ($('create-clip-mode')) {
+  choice('create-clip-mode', (v) => {
+    createClipMode = v;
+    if ($('create-ai-box')) $('create-ai-box').classList.toggle('hidden', v === 'manual');
+    if ($('create-manual-box')) $('create-manual-box').classList.toggle('hidden', v !== 'manual');
+    if (v === 'manual' && $('manual-rows') && !$('manual-rows').children.length) addManualRow();
+  });
+}
+
+function addManualRow(sVal = '', eVal = '', tVal = '') {
+  const box = $('manual-rows');
+  if (!box) return;
+  const row = el('div', { class: 'manual-row' },
+    el('input', { class: 'm-start', placeholder: 'Mulai (01:15)', value: sVal, style: 'max-width:120px' }),
+    el('span', { class: 'hint' }, '→'),
+    el('input', { class: 'm-end', placeholder: 'Akhir (02:05)', value: eVal, style: 'max-width:120px' }),
+    el('input', { class: 'm-title grow', placeholder: 'Judul klip (opsional)', value: tVal }),
+    el('button', { type: 'button', class: 'ghost xs', onclick: () => { if (box.children.length > 1) row.remove(); } }, '✕'));
+  box.append(row);
+}
+if ($('manual-add-row')) $('manual-add-row').onclick = () => addManualRow();
+
+function collectManualClips() {
+  const out = [];
+  document.querySelectorAll('#manual-rows .manual-row').forEach((r) => {
+    const s = parseTsInput(r.querySelector('.m-start')?.value);
+    const e = parseTsInput(r.querySelector('.m-end')?.value);
+    const title = (r.querySelector('.m-title')?.value || '').trim();
+    if (Number.isFinite(s) && Number.isFinite(e) && e - s >= 1.5) out.push({ start_s: s, end_s: e, title });
+  });
+  return out;
+}
+
+if ($('create-fc-place')) {
+  $('create-fc-place').onchange = () => {
+    const isPip = $('create-fc-place').value === 'pip';
+    if ($('create-split-row')) $('create-split-row').classList.toggle('hidden', isPip);
+    if ($('create-pip-row')) $('create-pip-row').classList.toggle('hidden', !isPip);
+  };
+}
+
+// Tambah Klip Manual dari halaman Sesi
+if ($('s-add-manual')) $('s-add-manual').onclick = () => { if ($('s-manual-panel')) $('s-manual-panel').classList.toggle('hidden'); };
+if ($('sm-close')) $('sm-close').onclick = () => { if ($('s-manual-panel')) $('s-manual-panel').classList.add('hidden'); };
+if ($('sm-submit')) {
+  $('sm-submit').onclick = async () => {
+    if (!current) return;
+    const s0 = parseTsInput($('sm-start')?.value);
+    const e0 = parseTsInput($('sm-end')?.value);
+    if (!Number.isFinite(s0) || !Number.isFinite(e0) || e0 - s0 < 1.5) {
+      return toast('Isi waktu Mulai & Akhir yang valid (minimal 1.5 detik, mis. 01:15 dan 02:00).', true);
+    }
+    const b = $('sm-submit');
+    b.disabled = true; b.textContent = 'Membuat klip…';
+    try {
+      await api(`/sessions/${current}/clips/manual`, {
+        method: 'POST',
+        body: { start_s: s0, end_s: e0, title: ($('sm-title')?.value || '').trim(), render_now: true },
+      });
+      if ($('sm-start')) $('sm-start').value = '';
+      if ($('sm-end')) $('sm-end').value = '';
+      if ($('sm-title')) $('sm-title').value = '';
+      if ($('s-manual-panel')) $('s-manual-panel').classList.add('hidden');
+      toast('Klip manual ditambahkan & masuk antrian render!');
+      renderSession();
+      pollActive();
+    } catch (e) { toast(e.message, true); }
+    b.disabled = false; b.textContent = 'Potong & Render Klip';
+  };
+}
+
+// Input Timestamp Langsung di Editor
+if ($('ed-ts-apply')) {
+  $('ed-ts-apply').onclick = () => {
+    if (!ED.clip) return;
+    const s0 = parseTsInput($('ed-ts-start')?.value);
+    const e0 = parseTsInput($('ed-ts-end')?.value);
+    const lim = edSourceDur();
+    if (!Number.isFinite(s0) || !Number.isFinite(e0) || e0 - s0 < 3.0) {
+      return toast('Durasi klip minimal 3 detik (format MM:SS, mis. 01:15 – 02:00).', true);
+    }
+    ED.start_s = Math.max(0, Math.min(lim - 3, s0));
+    ED.end_s = Math.max(ED.start_s + 3, Math.min(lim, e0));
+    edRefreshWords();
+    toast(`Timestamp klip diubah ke ${fmtDur(ED.start_s)} – ${fmtDur(ED.end_s)}`);
+  };
+}
+
+// Editor Facecam Placement (Split vs Floating PiP)
+const PIP_PRESET_XY = { tl: [0.04, 0.04], tc: [0.50, 0.04], tr: [0.96, 0.04], bl: [0.04, 0.84], bc: [0.50, 0.84], br: [0.96, 0.84] };
+const edFcPlace = $('ed-fc-place') ? choice('ed-fc-place', (v) => {
+  ED.gamingCrop.placement = v === 'pip' ? 'pip' : 'split';
+  if (v === 'pip') {
+    ED.gamingCrop.pip_pos = ED.gamingCrop.pip_pos || 'tr';
+    ED.gamingCrop.pip_size = ED.gamingCrop.pip_size || 0.32;
+    ED.gamingCrop.pip_shape = ED.gamingCrop.pip_shape || 'rect';
+    if (ED.gamingCrop.pip_border === undefined) ED.gamingCrop.pip_border = '#FFE100';
+  }
+  edFormatUi();
+}) : { set() {} };
+
+document.querySelectorAll('[data-pip-pos]').forEach((btn) => {
+  btn.onclick = () => {
+    const p = btn.dataset.pipPos;
+    const xy = PIP_PRESET_XY[p] || [0.96, 0.04];
+    ED.gamingCrop.placement = 'pip';
+    ED.gamingCrop.pip_pos = p;
+    ED.gamingCrop.pip_x = xy[0];
+    ED.gamingCrop.pip_y = xy[1];
+    edFormatUi();
+  };
+});
+if ($('ed-pip-x')) $('ed-pip-x').oninput = () => { ED.gamingCrop.pip_pos = 'custom'; ED.gamingCrop.pip_x = Number($('ed-pip-x').value); drawOverlay(); };
+if ($('ed-pip-y')) $('ed-pip-y').oninput = () => { ED.gamingCrop.pip_pos = 'custom'; ED.gamingCrop.pip_y = Number($('ed-pip-y').value); drawOverlay(); };
+if ($('ed-pip-size')) $('ed-pip-size').oninput = () => { ED.gamingCrop.pip_size = Number($('ed-pip-size').value); drawOverlay(); };
+if ($('ed-pip-shape')) $('ed-pip-shape').onchange = () => { ED.gamingCrop.pip_shape = $('ed-pip-shape').value; drawOverlay(); };
+document.querySelectorAll('[data-pip-border]').forEach((b) => {
+  b.onclick = () => { ED.gamingCrop.pip_border = b.dataset.pipBorder; drawOverlay(); };
+});
+
+// Quick Watermark Upload & Live Sync (Create + Editor)
+let _wmRev = 0;
+function _readFileAsDataUrl(file) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result);
+    fr.onerror = () => rej(new Error('Gagal membaca file gambar'));
+    fr.readAsDataURL(file);
+  });
+}
+
+function syncQuickWatermarkUi(st) {
+  const wm = (st && st.watermark) || { mode: 'off', text: '', position: 'tr', opacity: 0.85, size: 0.16 };
+  const hasImg = Boolean(st && st.watermark_image);
+  const imgUrl = hasImg ? `${media('/settings/watermark-image')}&r=${_wmRev}` : '';
+  if ($('cwm-badge')) $('cwm-badge').textContent = wm.mode === 'image' ? '(Logo Aktif)' : wm.mode === 'text' ? `(Teks: ${wm.text || ''})` : '(Mati)';
+  for (const pfx of ['cwm', 'ewm']) {
+    if ($(`${pfx}-mode`)) $(`${pfx}-mode`).value = wm.mode || 'off';
+    if ($(`${pfx}-pos`)) $(`${pfx}-pos`).value = wm.position || 'tr';
+    if ($(`${pfx}-text`)) $(`${pfx}-text`).value = wm.text || '';
+    if ($(`${pfx}-size`)) $(`${pfx}-size`).value = Math.round((wm.size || 0.16) * 100);
+    if ($(`${pfx}-op`)) $(`${pfx}-op`).value = Math.round((wm.opacity || 0.85) * 100);
+    const prev = $(`${pfx}-prev`);
+    if (prev) {
+      prev.classList.toggle('hidden', !hasImg);
+      if (hasImg) prev.src = imgUrl;
+    }
+  }
+  drawOverlay();
+}
+
+async function _handleWatermarkUpload(fileInput) {
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) return;
+  try {
+    const dataUrl = await _readFileAsDataUrl(file);
+    const r = await api('/settings/watermark-upload', { method: 'POST', body: { data_url: dataUrl } });
+    _wmRev++;
+    if (settingsCache && settingsCache.settings) {
+      settingsCache.settings.watermark = r.watermark;
+      settingsCache.settings.watermark_image = true;
+      syncQuickWatermarkUi(settingsCache.settings);
+    }
+    toast('Logo watermark berhasil diunggah & diaktifkan!');
+  } catch (e) { toast(e.message, true); }
+  fileInput.value = '';
+}
+
+async function _saveQuickWatermark(pfx) {
+  const wm = {
+    mode: $(`${pfx}-mode`)?.value || 'off',
+    position: $(`${pfx}-pos`)?.value || 'tr',
+    text: ($(`${pfx}-text`)?.value || '').trim(),
+    size: Number($(`${pfx}-size`)?.value || 16) / 100,
+    opacity: Number($(`${pfx}-op`)?.value || 85) / 100,
+  };
+  try {
+    const r = await api('/settings', { method: 'PUT', body: { watermark: wm } });
+    settingsCache = r;
+    syncQuickWatermarkUi(r.settings);
+    toast('Watermark tersimpan & siap dipakai saat render.');
+  } catch (e) { toast(e.message, true); }
+}
+
+for (const pfx of ['cwm', 'ewm']) {
+  if ($(`${pfx}-file`)) $(`${pfx}-file`).onchange = () => _handleWatermarkUpload($(`${pfx}-file`));
+  if ($(`${pfx}-save`)) $(`${pfx}-save`).onclick = () => _saveQuickWatermark(pfx);
+}
+
+// Live Stage Preview untuk Floating PiP & Watermark
+function drawPipAndWatermarkPreview(stage) {
+  const pipEl = $('ed-ov-pip');
+  if (pipEl) {
+    const showPip = ED.format === 'gaming916' && ED.gamingCrop.placement === 'pip';
+    pipEl.classList.toggle('hidden', !showPip);
+    if (showPip) {
+      const sw = stage.clientWidth || 260;
+      const sh = stage.clientHeight || 460;
+      const sf = Math.max(0.16, Math.min(0.55, Number(ED.gamingCrop.pip_size || 0.32)));
+      const shape = ED.gamingCrop.pip_shape || 'rect';
+      const pw = sw * sf;
+      const ph = shape === 'rect' ? pw * 9 / 16 : pw;
+      const pos = ED.gamingCrop.pip_pos || 'tr';
+      const xy = pos === 'custom' ? [Number(ED.gamingCrop.pip_x ?? 0.92), Number(ED.gamingCrop.pip_y ?? 0.06)] : (PIP_PRESET_XY[pos] || [0.96, 0.04]);
+      const ox = Math.max(0, Math.min(sw - pw, (sw - pw) * xy[0]));
+      const oy = Math.max(0, Math.min(sh - ph, (sh - ph) * xy[1]));
+      const bcol = ED.gamingCrop.pip_border || '#FFE100';
+      Object.assign(pipEl.style, {
+        left: `${ox}px`, top: `${oy}px`, width: `${pw}px`, height: `${ph}px`,
+        borderRadius: shape === 'circle' ? '50%' : '10px',
+        borderColor: bcol, borderStyle: ED.gamingCrop.pip_border ? 'solid' : 'dashed',
+      });
+    }
+  }
+  const wmEl = $('ed-ov-wm');
+  if (wmEl) {
+    const st = settingsCache && settingsCache.settings;
+    const wm = (st && st.watermark) || { mode: 'off' };
+    const showWm = wm.mode === 'image' && st.watermark_image || (wm.mode === 'text' && (wm.text || '').trim());
+    wmEl.classList.toggle('hidden', !showWm);
+    if (showWm) {
+      const pos = wm.position || 'tr';
+      Object.assign(wmEl.style, {
+        left: pos.includes('l') ? '4%' : 'auto', right: pos.includes('r') ? '4%' : 'auto',
+        top: pos.includes('t') ? '4%' : 'auto', bottom: pos.includes('b') ? '4%' : 'auto',
+        width: wm.mode === 'image' ? `${Math.round((wm.size || 0.16) * 100)}%` : 'auto',
+        opacity: String(wm.opacity || 0.85),
+      });
+      wmEl.innerHTML = '';
+      if (wm.mode === 'image') wmEl.append(el('img', { src: `${media('/settings/watermark-image')}&r=${_wmRev}`, alt: 'Watermark' }));
+      else wmEl.append(el('span', { style: `font-size:${Math.max(10, Math.round((stage.clientHeight || 400) * 0.032))}px` }, wm.text));
+    }
+  }
+}
+
+// Custom Face Upload di Thumbnail Studio v3
+if ($('th-face-file')) {
+  $('th-face-file').onchange = async () => {
+    const f = $('th-face-file').files && $('th-face-file').files[0];
+    if (!f) return;
+    try {
+      _thFaceB64 = await _readFileAsDataUrl(f);
+      if ($('th-face-clear')) $('th-face-clear').classList.remove('hidden');
+      toast('Foto wajah siap di-cutout & ditempel ke thumbnail!');
+    } catch (e) { toast(e.message, true); }
+    $('th-face-file').value = '';
+  };
+}
+if ($('th-face-clear')) {
+  $('th-face-clear').onclick = () => {
+    _thFaceB64 = null;
+    $('th-face-clear').classList.add('hidden');
+    toast('Foto wajah custom dihapus (kembali pakai frame video).');
+  };
+}
+
 init();

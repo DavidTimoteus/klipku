@@ -186,7 +186,7 @@ DEFAULT_SETTINGS = {
     "provider_bases": {},
     "subtitle_engine": "gloss_v2",
     "subtitle_theme": "kacaunk",
-    "subtitle_motion": "kacaunk_spring",
+    "subtitle_motion": "kacaunk_duo_alt",
     "vfx_peak_flash": False,
     "vfx_sfx_hits": False,
     "gpu_encode": True,

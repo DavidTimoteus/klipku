@@ -91,20 +91,56 @@
           <b>Landscape</b><small>Tetap 16:9.</small>
         </button>
       </div>
-      <div id="split-box" class="inline-opt hidden">
-        <label for="split">Tinggi bagian facecam</label>
-        <input id="split" type="range" min="25" max="60" step="5" value="40">
-        <b id="split-val">40%</b>
+      <div id="split-box" class="inline-opt col hidden">
+        <div class="row wrap" style="width:100%;justify-content:space-between">
+          <label for="create-fc-place">Penempatan Facecam</label>
+          <select id="create-fc-place" class="sm-sel">
+            <option value="split">Split Atas / Bawah</option>
+            <option value="pip">Floating PiP (Mengambang di Sudut)</option>
+          </select>
+        </div>
+        <div class="row wrap" id="create-split-row" style="width:100%">
+          <label for="split">Tinggi bagian facecam</label>
+          <input id="split" type="range" min="25" max="60" step="5" value="40">
+          <b id="split-val">40%</b>
+        </div>
+        <div class="row wrap hidden" id="create-pip-row" style="width:100%">
+          <select id="create-pip-pos" class="sm-sel" title="Posisi Facecam PiP">
+            <option value="tr">Posisi: Kanan Atas</option>
+            <option value="tl">Posisi: Kiri Atas</option>
+            <option value="tc">Posisi: Tengah Atas</option>
+            <option value="br">Posisi: Kanan Bawah</option>
+            <option value="bl">Posisi: Kiri Bawah</option>
+            <option value="bc">Posisi: Tengah Bawah</option>
+          </select>
+          <select id="create-pip-shape" class="sm-sel" title="Bentuk Facecam PiP">
+            <option value="rect">Bentuk: 16:9 Rounded</option>
+            <option value="square">Bentuk: 1:1 Kotak</option>
+            <option value="circle">Bentuk: Lingkaran</option>
+          </select>
+        </div>
       </div>
     </div>
 
     <div class="block">
       <div class="row between wrap" style="margin-bottom:10px">
         <h2 style="margin:0"><span class="num">3</span>Subtitle &amp; Gaya</h2>
-        <div class="seg" id="create-sub-engine" role="radiogroup" aria-label="Engine Subtitle">
-          <button type="button" data-v="gloss_v2" class="on">GlossWord v2</button>
-          <button type="button" data-v="ass_v2">ASS v2 Cepat</button>
-          <button type="button" data-v="classic">Klasik</button>
+        <div class="row wrap">
+          <div class="seg" id="create-sub-engine" role="radiogroup" aria-label="Engine Subtitle">
+            <button type="button" data-v="gloss_v2" class="on">GlossWord v4</button>
+            <button type="button" data-v="ass_v2">ASS v2 Cepat</button>
+            <button type="button" data-v="classic">Klasik</button>
+          </div>
+          <select id="create-sub-motion" class="sm-sel" title="Gaya Animasi 30fps">
+            <option value="kacaunk_duo_alt" selected>Animasi: Kacaunk Duo 2-Kata (Kuning ↔ Putih)</option>
+            <option value="kacaunk_duo_progressive">Animasi: Kacaunk Duo Slide (1 → 2 Kata)</option>
+            <option value="kacaunk_duo_swap">Animasi: Kacaunk Duo Kontras</option>
+            <option value="kacaunk_spring">Animasi: Kacaunk Spring (3–4 Kata)</option>
+            <option value="bounce_karaoke">Animasi: Bounce Karaoke</option>
+            <option value="word_pop">Animasi: Word-by-Word Pop</option>
+            <option value="glow_pill">Animasi: Glow Pill Slide</option>
+            <option value="hero_punch">Animasi: Hero Impact Punch</option>
+          </select>
         </div>
       </div>
       <div class="theme-cards" id="create-v2-themes" role="radiogroup" aria-label="Tema Subtitle v2"></div>
@@ -128,15 +164,56 @@
     </div>
 
     <div class="block">
-      <h2><span class="num">4</span>Fokus momen AI <span class="hint" style="font-weight:400">(opsional)</span></h2>
-      <div class="prompt-box">
-        <input id="prompt" type="text" maxlength="300" placeholder="Contoh: kumpulan dia ngomong bahasa Indonesia, momen marah, atau tips penting" autocomplete="off" aria-label="Fokus momen AI">
+      <div class="row between wrap" style="margin-bottom:10px">
+        <h2 style="margin:0"><span class="num">4</span>Pemilihan Momen (Auto AI atau Timestamp Manual)</h2>
+        <div class="seg" id="create-clip-mode" role="radiogroup" aria-label="Mode Pemotongan Klip">
+          <button type="button" data-v="ai" class="on">Auto AI</button>
+          <button type="button" data-v="manual">Klip Manual (Timestamp)</button>
+        </div>
+      </div>
+      <div class="prompt-box" id="create-ai-box">
+        <input id="prompt" type="text" maxlength="300" placeholder="Opsional: kumpulan momen lucu, tips penting, atau topik spesifik" autocomplete="off" aria-label="Fokus momen AI">
         <div class="row between mt-s wrap">
           <label class="switch" title="AI kumpulkan semua potongan singkat yang cocok sepanjang video lalu gabungkan jadi 1 klip kompilasi utuh"><input id="compile-mode" type="checkbox"><span class="sw"></span>Gabung jadi 1 klip (Kompilasi)</label>
           <span class="hint" id="compile-hint">Kosongkan untuk cari momen viral otomatis seperti biasa.</span>
         </div>
       </div>
+      <div class="prompt-box hidden" id="create-manual-box">
+        <p class="hint" style="margin:0 0 8px">Masukkan waktu <b>Mulai</b> dan <b>Akhir</b> (format <code>MM:SS</code> atau <code>HH:MM:SS</code>). Klip langsung dipotong presisi tanpa menunggu AI deteksi.</p>
+        <div id="manual-rows" class="manual-rows"></div>
+        <div class="row between mt-s wrap">
+          <button type="button" class="ghost sm" id="manual-add-row">+ Tambah rentang timestamp</button>
+          <span class="hint">Contoh: 01:15 sampai 02:05</span>
+        </div>
+      </div>
     </div>
+
+    <details class="block more" id="create-wm-details">
+      <summary><span>Watermark / Logo Channel <span id="cwm-badge" class="hint">(Mati)</span></span><span class="hint">Upload &amp; Atur</span></summary>
+      <div class="wm-quick-grid mt-s">
+        <div class="row wrap">
+          <select id="cwm-mode" class="sm-sel">
+            <option value="off">Watermark: Mati</option>
+            <option value="image">Logo Gambar (Upload Manual)</option>
+            <option value="text">Teks Channel</option>
+          </select>
+          <select id="cwm-pos" class="sm-sel">
+            <option value="tr">Posisi: Kanan Atas</option>
+            <option value="tl">Posisi: Kiri Atas</option>
+            <option value="br">Posisi: Kanan Bawah</option>
+            <option value="bl">Posisi: Kiri Bawah</option>
+          </select>
+          <label class="ghost sm file-btn">Upload Logo PNG/JPG<input type="file" id="cwm-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+          <img id="cwm-prev" class="wm-mini-prev hidden" alt="Preview Logo">
+        </div>
+        <div class="row wrap mt-s">
+          <input id="cwm-text" placeholder="@namaChannel" maxlength="50" style="max-width:210px">
+          <label class="row" style="gap:6px;font-size:12px">Ukuran <input type="range" id="cwm-size" min="6" max="38" value="16" style="width:90px"></label>
+          <label class="row" style="gap:6px;font-size:12px">Opasitas <input type="range" id="cwm-op" min="15" max="100" value="85" style="width:90px"></label>
+          <button type="button" class="primary sm" id="cwm-save">Simpan Watermark</button>
+        </div>
+      </div>
+    </details>
 
     <details class="block more">
       <summary><span id="more-sum">Durasi 30–60 dtk · 5 klip · 1080p</span><span class="hint">Ubah</span></summary>
@@ -189,9 +266,23 @@
         <h1 id="s-title" class="clamp1">Sesi</h1>
         <p class="hint" id="s-meta"></p>
       </div>
-      <div class="row">
+      <div class="row wrap">
+        <button class="ghost sm" id="s-add-manual">+ Tambah Klip Manual</button>
         <button class="ghost desktop-only" id="s-folder">Buka folder hasil</button>
         <button class="ghost" id="s-render">Render ulang semua</button>
+      </div>
+    </div>
+
+    <div class="panel hidden" id="s-manual-panel">
+      <div class="row between wrap">
+        <h2 style="margin:0">Tambah Klip Manual (Timestamp)</h2>
+        <button type="button" class="ghost xs" id="sm-close">Tutup</button>
+      </div>
+      <div class="row wrap mt-s">
+        <input id="sm-start" placeholder="Mulai (mis. 01:15)" style="max-width:140px">
+        <input id="sm-end" placeholder="Akhir (mis. 02:00)" style="max-width:140px">
+        <input id="sm-title" placeholder="Judul klip (opsional)" class="grow">
+        <button type="button" class="primary sm" id="sm-submit">Potong &amp; Render Klip</button>
       </div>
     </div>
 
@@ -239,6 +330,8 @@
           <canvas id="ed-gaming-preview" class="gaming-prev hidden" aria-hidden="true"></canvas>
           <div class="ov-title hidden" id="ed-ov-title"></div>
           <div class="ov-cap" id="ed-ov-cap"></div>
+          <div class="ov-pip hidden" id="ed-ov-pip" aria-hidden="true"><span>Facecam PiP</span></div>
+          <div class="ov-wm hidden" id="ed-ov-wm" aria-hidden="true"></div>
           <div class="safe-area hidden" id="ed-safe-area" aria-hidden="true">
             <span class="safe-badge">Safe-Zone TikTok / Reels</span>
             <div class="safe-tiktok-rail"><span>♥</span><span>💬</span><span>↗</span></div>
@@ -322,6 +415,47 @@
             <input id="ed-split" type="range" min="25" max="60" step="5">
             <b id="ed-split-val"></b>
           </div>
+          <div class="sub-box hidden" id="ed-fc-place-box">
+            <div class="row between wrap">
+              <span class="lbl" style="margin:0">Penempatan Facecam</span>
+              <div class="seg" id="ed-fc-place" role="radiogroup" aria-label="Penempatan Facecam">
+                <button type="button" data-v="split" class="on">Split Atas/Bawah</button>
+                <button type="button" data-v="pip">Floating PiP</button>
+              </div>
+            </div>
+            <div id="ed-pip-controls" class="hidden mt-s">
+              <div class="row wrap">
+                <span class="hint">Posisi cepat:</span>
+                <button type="button" class="ghost xs" data-pip-pos="tl">Kiri Atas</button>
+                <button type="button" class="ghost xs" data-pip-pos="tc">Tengah Atas</button>
+                <button type="button" class="ghost xs" data-pip-pos="tr">Kanan Atas</button>
+                <button type="button" class="ghost xs" data-pip-pos="bl">Kiri Bawah</button>
+                <button type="button" class="ghost xs" data-pip-pos="bc">Tengah Bawah</button>
+                <button type="button" class="ghost xs" data-pip-pos="br">Kanan Bawah</button>
+              </div>
+              <div class="grid2 tight mt-s">
+                <label class="lbl">Geser X <input type="range" id="ed-pip-x" min="0" max="1" step="0.02" value="0.92"></label>
+                <label class="lbl">Geser Y <input type="range" id="ed-pip-y" min="0" max="1" step="0.02" value="0.06"></label>
+                <label class="lbl">Ukuran PiP <input type="range" id="ed-pip-size" min="0.18" max="0.50" step="0.02" value="0.32"></label>
+                <div>
+                  <label class="lbl" for="ed-pip-shape">Bentuk Frame</label>
+                  <select id="ed-pip-shape" class="sm-sel">
+                    <option value="rect">16:9 Rounded</option>
+                    <option value="square">1:1 Kotak</option>
+                    <option value="circle">Lingkaran</option>
+                  </select>
+                </div>
+              </div>
+              <div class="row wrap mt-s">
+                <span class="hint">Border:</span>
+                <button type="button" class="ghost xs" data-pip-border="">Tanpa</button>
+                <button type="button" class="swatch-btn" data-pip-border="#FFE100" style="background:#FFE100" title="Emas"></button>
+                <button type="button" class="swatch-btn" data-pip-border="#FFFFFF" style="background:#FFFFFF" title="Putih"></button>
+                <button type="button" class="swatch-btn" data-pip-border="#22D3EE" style="background:#22D3EE" title="Cyan"></button>
+                <button type="button" class="swatch-btn" data-pip-border="#EF4444" style="background:#EF4444" title="Merah"></button>
+              </div>
+            </div>
+          </div>
           <div class="gmode-row hidden" id="ed-gmode-box">
             <span class="lbl">Mode Gaming</span>
             <div class="seg" id="ed-gmode" role="radiogroup" aria-label="Mode Gaming">
@@ -404,7 +538,12 @@
                 <button type="button" class="ghost xs" id="ed-set-end" title="Gunakan posisi video saat ini sebagai akhir klip">Dari video</button>
               </div>
             </div>
-            <p class="hint" id="ed-trim-hint">Perpanjang atau pangkas klip untuk semua format. Subtitle &amp; preview otomatis ikut menyesuaikan.</p>
+            <div class="row wrap mt-s">
+              <input id="ed-ts-start" placeholder="Mulai MM:SS" style="max-width:125px" title="Ketik waktu awal tepat (mis. 01:20)">
+              <input id="ed-ts-end" placeholder="Akhir MM:SS" style="max-width:125px" title="Ketik waktu akhir tepat (mis. 02:05)">
+              <button type="button" class="ghost sm" id="ed-ts-apply">Terapkan Timestamp</button>
+            </div>
+            <p class="hint" id="ed-trim-hint">Ketik timestamp langsung atau klik ±2s/±5s/±10s. Subtitle &amp; preview otomatis menyesuaikan.</p>
           </div>
           <div id="ed-segs-box" class="hidden">
             <div class="seg-list" id="ed-segs-list"></div>
@@ -433,7 +572,10 @@
                 <option value="mono-putih">Tema: Mono Putih</option>
               </select>
               <select id="ed-sub-motion" title="Animasi Kinetic 30fps" class="sm-sel">
-                <option value="kacaunk_spring">Animasi: Kacaunk Spring (30fps)</option>
+                <option value="kacaunk_duo_alt">Animasi: Kacaunk Duo 2-Kata (Kuning ↔ Putih)</option>
+                <option value="kacaunk_duo_progressive">Animasi: Kacaunk Duo Slide (1 → 2 Kata)</option>
+                <option value="kacaunk_duo_swap">Animasi: Kacaunk Duo Kontras</option>
+                <option value="kacaunk_spring">Animasi: Kacaunk Spring (3–4 Kata)</option>
                 <option value="bounce_karaoke">Animasi: Bounce Karaoke</option>
                 <option value="word_pop">Animasi: Word-by-Word Pop</option>
                 <option value="glow_pill">Animasi: Glow Pill Slide</option>
@@ -536,14 +678,29 @@
               <div><label class="lbl" for="th-badge">Badge pojok (opsional)</label><input id="th-badge" placeholder="VIRAL / PLOT TWIST"></div>
               <div class="grid2 tight">
                 <div>
-                  <label class="lbl" for="th-tpl">Archetype Komposisi</label>
+                  <label class="lbl" for="th-tpl">Archetype Komposisi (10 Gaya)</label>
                   <select id="th-tpl">
                     <option value="depth_behind">Text-Behind-Person (Cutout + Rim)</option>
+                    <option value="stat_giant">Giant Stat / Year Behind</option>
                     <option value="split_editorial">Split Editorial (Sticker + Panel)</option>
+                    <option value="breaking_news">Breaking News Chyron</option>
+                    <option value="callout_arrow">Callout Arrow &amp; Focus</option>
+                    <option value="social_quote">Social Quote Card</option>
                     <option value="reaction_zoom">Reaction Zoom + Speedlines</option>
                     <option value="magazine_spotlight">Dark Spotlight Documentary</option>
                     <option value="comic_card">Comic / GTA Halftone Frame</option>
                     <option value="dual_versus">Dual Split (2 Momen Berbeda)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="lbl" for="th-text-style">Gaya Tipografi CTR</label>
+                  <select id="th-text-style">
+                    <option value="beast_white">Beast Bold (Anton ALL CAPS)</option>
+                    <option value="fire_grad">Fire Gradient (Api)</option>
+                    <option value="neon_lime">Acid Neon Lime</option>
+                    <option value="marker_box">Marker Highlight Box</option>
+                    <option value="clean_glass">Clean Glass Pill</option>
+                    <option value="kacaunk_gloss">Kacaunk Gloss Italic</option>
                   </select>
                 </div>
                 <div>
@@ -555,7 +712,9 @@
                 </div>
               </div>
               <div class="row wrap">
-                <label class="row" style="gap:6px;font-size:12.5px"><span>Warna Highlight / Rim-Light:</span><input type="color" id="th-color" class="color-mini" value="#FFE100"></label>
+                <label class="row" style="gap:6px;font-size:12.5px"><span>Warna Aksen:</span><input type="color" id="th-color" class="color-mini" value="#FFE100"></label>
+                <label class="ghost xs file-btn">Upload Foto Wajah Sendiri<input type="file" id="th-face-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+                <button type="button" class="ghost xs hidden" id="th-face-clear">Hapus Foto Wajah</button>
               </div>
               <div class="row wrap mt-s">
                 <button type="button" class="ghost sm" id="th-auto">Auto Frame Terbaik</button>
@@ -568,6 +727,33 @@
         </div>
 
         <div id="ed-tab-export" class="tab-pane">
+        <div class="panel">
+          <div class="row between wrap">
+            <h2>Watermark &amp; Logo Sebelum Render</h2>
+            <span id="ewm-status" class="hint"></span>
+          </div>
+          <div class="row wrap mt-s">
+            <select id="ewm-mode" class="sm-sel">
+              <option value="off">Watermark: Mati</option>
+              <option value="image">Logo Gambar (Upload Manual)</option>
+              <option value="text">Teks Channel</option>
+            </select>
+            <select id="ewm-pos" class="sm-sel">
+              <option value="tr">Kanan Atas</option>
+              <option value="tl">Kiri Atas</option>
+              <option value="br">Kanan Bawah</option>
+              <option value="bl">Kiri Bawah</option>
+            </select>
+            <label class="ghost sm file-btn">Upload Logo PNG/JPG<input type="file" id="ewm-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+            <img id="ewm-prev" class="wm-mini-prev hidden" alt="Preview Watermark">
+          </div>
+          <div class="row wrap mt-s">
+            <input id="ewm-text" placeholder="@namaChannel" maxlength="50" style="max-width:200px">
+            <label class="row" style="gap:6px;font-size:12px">Ukuran <input type="range" id="ewm-size" min="6" max="38" value="16" style="width:90px"></label>
+            <label class="row" style="gap:6px;font-size:12px">Opasitas <input type="range" id="ewm-op" min="15" max="100" value="85" style="width:90px"></label>
+            <button type="button" class="primary sm" id="ewm-save">Simpan &amp; Terapkan</button>
+          </div>
+        </div>
         <div class="panel">
           <h2>Ekspor beberapa format &amp; resolusi</h2>
           <details class="card" id="ed-exports" open>
@@ -680,7 +866,10 @@
           <div>
             <label class="lbl" for="set-sub-motion">Animasi Subtitle 30fps Default</label>
             <select id="set-sub-motion">
-              <option value="kacaunk_spring">Kacaunk Spring (30fps Elastis)</option>
+              <option value="kacaunk_duo_alt">Kacaunk Duo 2-Kata (Kuning ↔ Putih)</option>
+              <option value="kacaunk_duo_progressive">Kacaunk Duo Slide (1 → 2 Kata)</option>
+              <option value="kacaunk_duo_swap">Kacaunk Duo Kontras (Kuning | Putih)</option>
+              <option value="kacaunk_spring">Kacaunk Spring (3–4 Kata)</option>
               <option value="bounce_karaoke">Bounce Karaoke</option>
               <option value="word_pop">Word-by-Word Pop</option>
               <option value="glow_pill">Glow Pill Slide</option>

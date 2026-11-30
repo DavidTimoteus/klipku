@@ -160,10 +160,13 @@ def create_session(params: dict) -> dict:
         "caption_style_id": params.get("caption_style_id") or st.get("caption_style_id") or styles.DEFAULT_ID,
         "subtitle_engine": params.get("subtitle_engine") or st.get("subtitle_engine") or "gloss_v2",
         "subtitle_theme": params.get("subtitle_theme") or st.get("subtitle_theme") or "kacaunk",
+        "subtitle_motion": params.get("subtitle_motion") or st.get("subtitle_motion") or "kacaunk_duo_alt",
         "title_overlay": 1 if params.get("title_overlay") else 0,
         "hook_clip_on": 1 if params.get("hook_clip_on") else 0,
         "prompt": (params.get("prompt") or "").strip()[:300],
         "compile_mode": 1 if params.get("compile_mode") else 0,
+        "manual_clips": params.get("manual_clips") or [],
+        "gaming_crop": params.get("gaming_crop") or {},
     }
     db.update("sessions", sid, {"opts": json.dumps(opts)})
     _jobs[sid] = Job()
@@ -195,6 +198,89 @@ def retry(session_id):
 
 class SessionBusy(RuntimeError):
     pass
+
+
+def parse_timestamp_s(val) -> float:
+    """Parse detik float/int atau string MM:SS / HH:MM:SS menjadi detik float."""
+    if isinstance(val, (int, float)):
+        return max(0.0, float(val))
+    s = str(val or "").strip()
+    if not s:
+        raise ValueError("Timestamp kosong")
+    if ":" not in s:
+        return max(0.0, float(s.replace(",", ".")))
+    parts = [float(p.strip()) for p in s.split(":")]
+    if len(parts) == 2:
+        return max(0.0, parts[0] * 60.0 + parts[1])
+    if len(parts) == 3:
+        return max(0.0, parts[0] * 3600.0 + parts[1] * 60.0 + parts[2])
+    raise ValueError(f"Format timestamp tidak valid: {val}")
+
+
+def _normalize_manual_clips(raw_list: list, duration_s: float) -> list[dict]:
+    out = []
+    for idx, item in enumerate(raw_list or [], 1):
+        if not isinstance(item, dict):
+            continue
+        s = min(duration_s, parse_timestamp_s(item.get("start_s", 0)))
+        e = min(duration_s, parse_timestamp_s(item.get("end_s", 0)))
+        if e - s < 1.5:
+            continue
+        title = (str(item.get("title") or "").strip() or f"Klip Manual #{idx}")[:100]
+        out.append({
+            "start_s": round(s, 3), "end_s": round(e, 3),
+            "score_total": 100, "score_hook": 100, "score_flow": 100, "score_value": 100,
+            "heat_score": 0, "reason": "Dipilih manual berdasarkan timestamp user.",
+            "hook_title": title, "peak_s": round(s + (e - s) * 0.45, 3), "segments": [],
+        })
+    return out
+
+
+def _build_manual_insert_tuple(cid: str, session_id: str, next_rank: int, s0: float, e0: float,
+                               hook: str, fmt: str | None, opts: dict, st: dict) -> tuple:
+    now_ts = db.now()
+    return (
+        cid, session_id, next_rank, round(s0, 3), round(e0, 3), 100, 100, 100, 100, 0,
+        "Klip manual timestamp user.", hook, fmt or opts.get("format") or "face916",
+        opts.get("subtitle_on", 1), opts.get("gaming_split", 0.40),
+        opts.get("resolution") or st.get("resolution") or "1080p", "pending",
+        opts.get("caption_style_id") or st.get("caption_style_id") or styles.DEFAULT_ID,
+        opts.get("subtitle_engine") or st.get("subtitle_engine") or "gloss_v2",
+        opts.get("subtitle_theme") or st.get("subtitle_theme") or "kacaunk",
+        opts.get("subtitle_motion") or st.get("subtitle_motion") or "kacaunk_duo_alt",
+        json.dumps(opts.get("gaming_crop") or {}), opts.get("title_overlay", 0), 0,
+        round(s0 + (e0 - s0) * 0.45, 3), "[]", now_ts, now_ts,
+    )
+
+
+def add_manual_clip(session_id: str, start_s: float, end_s: float, title: str = "",
+                    fmt: str | None = None, render_now: bool = True) -> dict:
+    """Tambah 1 klip manual berdasarkan timestamp pada sesi yang sudah ada."""
+    s = db.one("SELECT * FROM sessions WHERE id=?", (session_id,))
+    if not s:
+        raise ValueError("Sesi tidak ditemukan")
+    dur = float(s.get("duration_s") or 0.0)
+    s0 = max(0.0, float(start_s))
+    e0 = min(dur, float(end_s)) if dur > 0 else float(end_s)
+    if e0 - s0 < 1.5:
+        raise ValueError("Durasi klip manual minimal 1.5 detik (pastikan Waktu Akhir > Awal).")
+    st, opts = db.get_settings(), json.loads(s.get("opts") or "{}")
+    rank_row = db.one("SELECT COALESCE(MAX(rank), 0) AS mx FROM clips WHERE session_id=?", (session_id,))
+    next_rank = int((rank_row or {}).get("mx") or 0) + 1
+    cid = db.new_id()
+    hook = (title or "").strip()[:100] or f"Klip Manual #{next_rank}"
+    row_tuple = _build_manual_insert_tuple(cid, session_id, next_rank, s0, e0, hook, fmt, opts, st)
+    db.exec_(
+        "INSERT INTO clips(id, session_id, rank, start_s, end_s, score_total, score_hook, score_flow, score_value, "
+        "heat_score, reason, hook_title, format, subtitle_on, gaming_split, resolution, status, caption_style_id, "
+        "subtitle_engine, subtitle_theme, subtitle_motion, gaming_crop, title_overlay, hook_clip_on, peak_s, segments, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        row_tuple,
+    )
+    emit(session_id, "clips")
+    if render_now:
+        render_again(session_id, [cid])
+    return db.one("SELECT * FROM clips WHERE id=?", (cid,))
 
 
 def render_again(session_id, clip_ids=None):
@@ -344,27 +430,35 @@ def _run_pipeline(sid, opts, job: Job):
         db.update("sessions", sid, {"language": tr["language"]})
     log_line(sid, f"Transkrip: {len(tr['words'])} kata ({tr['engine']})")
 
-    # 3. detect
+    # 3. detect (atau bypass AI jika user memberi manual_clips timestamp)
     _stage(sid, "detect")
-    prompt = (opts.get("prompt") or "").strip()
-    compile_mode = bool(opts.get("compile_mode"))
-    if prompt or compile_mode:
-        log_line(sid, ("Mode kompilasi (1 klip)" if compile_mode else "Fokus momen")
-                      + (f": {prompt}" if prompt else ""))
-    found = detect(tr, info["duration"], s["clip_count"], s["clip_duration"],
-                   s["provider"], s["model"], keys.get(s["provider"]), job, ev,
-                   heatmap=heatmap, prompt=prompt, compile_mode=compile_mode)
+    manual_raw = opts.get("manual_clips") or []
+    if manual_raw:
+        found = _normalize_manual_clips(manual_raw, info["duration"])
+        if not found:
+            raise RuntimeError("Rentang timestamp klip manual tidak valid atau di luar durasi video.")
+        log_line(sid, f"Mode Klip Manual: {len(found)} klip dari timestamp user (bypass AI detect)")
+    else:
+        prompt = (opts.get("prompt") or "").strip()
+        compile_mode = bool(opts.get("compile_mode"))
+        if prompt or compile_mode:
+            log_line(sid, ("Mode kompilasi (1 klip)" if compile_mode else "Fokus momen")
+                          + (f": {prompt}" if prompt else ""))
+        found = detect(tr, info["duration"], s["clip_count"], s["clip_duration"],
+                       s["provider"], s["model"], keys.get(s["provider"]), job, ev,
+                       heatmap=heatmap, prompt=prompt, compile_mode=compile_mode)
     db.exec_("DELETE FROM clips WHERE session_id=?", (sid,))
+    gc_json = json.dumps(opts.get("gaming_crop") or {})
     for rank, c in enumerate(found, 1):
         db.exec_(
             "INSERT INTO clips(id, session_id, rank, start_s, end_s, score_total, score_hook, score_flow, score_value, "
             "heat_score, reason, hook_title, format, subtitle_on, gaming_split, resolution, status, caption_style_id, "
-            "subtitle_engine, subtitle_theme, title_overlay, hook_clip_on, peak_s, segments, created_at, updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "subtitle_engine, subtitle_theme, subtitle_motion, gaming_crop, title_overlay, hook_clip_on, peak_s, segments, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (db.new_id(), sid, rank, c["start_s"], c["end_s"], c["score_total"], c["score_hook"], c["score_flow"],
              c["score_value"], c.get("heat_score", 0), c["reason"], c["hook_title"], opts["format"],
              opts["subtitle_on"], opts["gaming_split"], opts["resolution"], "pending", opts["caption_style_id"],
-             opts.get("subtitle_engine"), opts.get("subtitle_theme"),
+             opts.get("subtitle_engine"), opts.get("subtitle_theme"), opts.get("subtitle_motion"), gc_json,
              opts["title_overlay"], opts.get("hook_clip_on", 0), c.get("peak_s"),
              json.dumps(c.get("segments") or [], ensure_ascii=False), db.now(), db.now()),
         )

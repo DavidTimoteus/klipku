@@ -164,6 +164,7 @@ def list_subtitle_themes():
         "themes": out,
         "motion_presets": list(motion_v3.MOTION_PRESETS.values()),
         "thumbnail_archetypes": thumbnail.list_archetypes(),
+        "thumbnail_text_styles": thumbnail.list_text_styles(),
     }
 
 
@@ -312,6 +313,42 @@ def test_cookies():
     import fetch
     st = db.get_settings()
     return fetch.test_cookies_config(st.get("cookies_mode") or "off", st.get("cookies_browser") or "firefox", COOKIES_FILE)
+
+
+class WatermarkUploadIn(BaseModel):
+    data_url: str
+
+
+@app.post("/settings/watermark-upload")
+def upload_watermark_image(body: WatermarkUploadIn):
+    """Upload logo watermark manual via base64/data URL (PNG/JPG/WEBP) langsung dari UI."""
+    import base64
+    import io
+    from PIL import Image
+
+    raw_b64 = (body.data_url or "").split(",", 1)[-1].strip()
+    if not raw_b64 or len(raw_b64) > 12 * 1024 * 1024:
+        raise HTTPException(400, "File logo kosong atau terlalu besar (maks 8 MB).")
+    try:
+        im = Image.open(io.BytesIO(base64.b64decode(raw_b64))).convert("RGBA")
+        if im.width > 1200 or im.height > 1200:
+            im.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+        pipeline.WATERMARK_IMG.parent.mkdir(parents=True, exist_ok=True)
+        im.save(pipeline.WATERMARK_IMG, format="PNG")
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"Gagal membaca gambar logo: {exc}") from exc
+    st = db.get_settings()
+    wm = dict(st.get("watermark") or {})
+    wm["mode"] = "image"
+    db.set_setting("watermark", wm)
+    return {"ok": True, "watermark_image": True, "watermark": wm}
+
+
+@app.get("/settings/watermark-image")
+def get_watermark_image():
+    if not pipeline.WATERMARK_IMG.is_file():
+        raise HTTPException(404, "Logo watermark belum diunggah")
+    return FileResponse(pipeline.WATERMARK_IMG, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 class PathIn(BaseModel):
@@ -534,10 +571,34 @@ class SessionIn(BaseModel):
     caption_style_id: str | None = None
     subtitle_engine: str | None = None
     subtitle_theme: str | None = None
+    subtitle_motion: str | None = None
     title_overlay: bool = False
     hook_clip_on: bool = False
     prompt: str | None = None
     compile_mode: bool = False
+    manual_clips: list[dict] | None = None
+    gaming_crop: dict | None = None
+
+
+class ManualClipIn(BaseModel):
+    start_s: float | str
+    end_s: float | str
+    title: str = ""
+    format: Format | None = None
+    render_now: bool = True
+
+
+@app.post("/sessions/{sid}/clips/manual")
+def create_manual_clip(sid: str, body: ManualClipIn):
+    try:
+        s0 = pipeline.parse_timestamp_s(body.start_s)
+        e0 = pipeline.parse_timestamp_s(body.end_s)
+        clip = pipeline.add_manual_clip(sid, s0, e0, title=body.title, fmt=body.format, render_now=body.render_now)
+        return {"ok": True, "clip": clip}
+    except pipeline.SessionBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 FORMATS = {"face916", "blurbg916", "square", "landscape", "gaming916"}
@@ -693,12 +754,31 @@ def _clean_rect(v):
     return [round(x, 4), round(y, 4), round(w, 4), round(h, 4)]
 
 
+def _clean_pip_fields(raw: dict, out: dict):
+    import re
+    if raw.get("placement") in ("split", "pip"):
+        out["placement"] = raw["placement"]
+    if raw.get("pip_pos") in ("tl", "tc", "tr", "bl", "bc", "br", "custom"):
+        out["pip_pos"] = raw["pip_pos"]
+    if raw.get("pip_shape") in ("rect", "square", "circle"):
+        out["pip_shape"] = raw["pip_shape"]
+    for fk, lo, hi in (("pip_x", 0.0, 1.0), ("pip_y", 0.0, 1.0), ("pip_size", 0.16, 0.55)):
+        if raw.get(fk) is not None:
+            try:
+                v = float(raw[fk])
+                if math.isfinite(v):
+                    out[fk] = round(max(lo, min(hi, v)), 4)
+            except (TypeError, ValueError):
+                pass
+    bcol = str(raw.get("pip_border") or "").strip()
+    if bcol and re.fullmatch(r"#[0-9A-Fa-f]{6}", bcol):
+        out["pip_border"] = bcol.upper()
+
+
 def _clean_gaming_crop(raw) -> str:
     if not isinstance(raw, dict):
         return "{}"
-    mode = raw.get("mode")
-    if mode not in ("auto", "manual"):
-        mode = "auto"
+    mode = raw.get("mode") if raw.get("mode") in ("auto", "manual") else "auto"
     out = {"mode": mode}
     for key in ("swap", "gameplay_fit"):
         if raw.get(key) is True:
@@ -709,6 +789,7 @@ def _clean_gaming_crop(raw) -> str:
         rect = _clean_rect(raw.get(k))
         if rect:
             out[k] = rect
+    _clean_pip_fields(raw, out)
     return json.dumps(out)
 
 
@@ -1265,11 +1346,13 @@ class ThumbnailIn(BaseModel):
     template: str = "depth_behind"
     ratio: str = "916"
     theme_id: str | None = None
+    text_style: str = "beast_white"
     title: str | None = None
     badge: str = ""
     timestamp: float | None = None
     highlight_color: str | None = None
     auto_frame: bool = True
+    face_image_b64: str | None = None
     save: bool = False
 
 
@@ -1277,6 +1360,7 @@ class ThumbnailVariantsIn(BaseModel):
     ratio: str = "916"
     theme_id: str | None = None
     use_ai: bool = True
+    face_image_b64: str | None = None
 
 
 def _clip_transcript_excerpt(session_id: str, start_s: float, end_s: float) -> str:
@@ -1307,6 +1391,7 @@ def clip_thumbnail_variants(cid: str, body: ThumbnailVariantsIn):
         variants = thumbnail.generate_variants(
             src, row, ratio=body.ratio, theme_id=body.theme_id,
             transcript_excerpt=excerpt, use_ai=body.use_ai,
+            face_image_b64=body.face_image_b64,
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(422, f"Variasi thumbnail gagal dibuat: {exc}") from exc
@@ -1336,8 +1421,9 @@ def clip_thumbnail(cid: str, body: ThumbnailIn):
         png_bytes = thumbnail.generate_thumbnail(
             src, row, out_png,
             template=body.template, ratio=body.ratio, theme_id=body.theme_id,
-            title=body.title, badge=body.badge, timestamp=body.timestamp,
-            highlight_color=body.highlight_color, auto_frame=body.auto_frame,
+            text_style=body.text_style, title=body.title, badge=body.badge,
+            timestamp=body.timestamp, highlight_color=body.highlight_color,
+            auto_frame=body.auto_frame, face_image_b64=body.face_image_b64,
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(422, f"Thumbnail gagal dibuat: {exc}") from exc
