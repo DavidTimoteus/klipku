@@ -169,6 +169,7 @@ DEFAULT_SETTINGS = {
     "watermark": {"mode": "off", "text": "", "position": "tr", "opacity": 0.85, "size": 0.18},
     "cookies_mode": "off",
     "cookies_browser": "firefox",
+    "theme": "dark",
     "welcome_seen": False,
 }
 

@@ -38,7 +38,7 @@ from variants import Format, Resolution, router as export_router  # noqa: E402
 from config import COOKIES_FILE, DENO, FFMPEG, GITHUB_REPO, PROVIDERS, SHELL_VERSION, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "1.6.0"
+VERSION = "2.0.0"
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.include_router(export_router)
 app.add_middleware(
@@ -126,6 +126,7 @@ class SettingsIn(BaseModel):
     watermark: WatermarkIn | None = None
     cookies_mode: str | None = None
     cookies_browser: str | None = None
+    theme: str | None = None
     caption_style_id: str | None = None
     provider: str | None = None
     model: str | None = None
@@ -162,6 +163,8 @@ def put_settings(body: SettingsIn):
         raise HTTPException(400, "mode cookies tidak dikenal")
     if "cookies_browser" in data and data["cookies_browser"] not in fetch.COOKIES_BROWSERS:
         raise HTTPException(400, "browser cookies tidak dikenal")
+    if "theme" in data and data["theme"] not in ("dark", "glass", "light"):
+        raise HTTPException(400, "tema tidak dikenal")
     if "whisper_model" in data:
         import whisper_local
         if data["whisper_model"] not in whisper_local.MODELS:
@@ -454,6 +457,7 @@ def test_key(provider: str):
 
 class SessionIn(BaseModel):
     url: str | None = None
+    urls: list[str] | None = None
     file_path: str | None = None
     provider: str | None = None
     model: str | None = None
@@ -477,12 +481,38 @@ CLIP_DURATIONS = {"30", "60", "90", "30-60", "60-90"}
 SUBTITLE_LANGS = {"", "id", "en", "ms", "ja", "ko"}
 
 
+def _parse_session_urls(url: str | None, urls: list[str] | None) -> list[str]:
+    raw: list[str] = []
+    if urls:
+        for u in urls:
+            for line in str(u or "").splitlines():
+                s = line.strip()
+                if s:
+                    raw.append(s)
+    elif url:
+        for line in str(url).splitlines():
+            s = line.strip()
+            if s:
+                raw.append(s)
+    seen: set[str] = set()
+    out: list[str] = []
+    for s in raw:
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
 @app.post("/sessions")
 def create_session(body: SessionIn):
-    if bool(body.url) == bool(body.file_path):
+    clean_urls = _parse_session_urls(body.url, body.urls)
+    if bool(clean_urls) == bool(body.file_path):
         raise HTTPException(400, "Isi salah satu: link video atau file lokal")
-    if body.url and not body.url.strip().lower().startswith(("http://", "https://")):
-        raise HTTPException(400, "Link harus diawali http:// atau https://")
+    if len(clean_urls) > 10:
+        raise HTTPException(400, "Maksimal 10 link video dalam satu sesi multi-link")
+    for u in clean_urls:
+        if not u.lower().startswith(("http://", "https://")):
+            raise HTTPException(400, f"Link harus diawali http:// atau https:// ({u[:60]})")
     if body.file_path:
         try:
             exists = Path(body.file_path).is_file()
@@ -498,8 +528,14 @@ def create_session(body: SessionIn):
         raise HTTPException(400, "bahasa terjemahan subtitle tidak dikenal")
     if body.clip_count is not None and not 1 <= body.clip_count <= 10:
         raise HTTPException(400, "Jumlah klip 1 sampai 10")
+    payload = body.model_dump()
+    if clean_urls:
+        payload["url"] = clean_urls[0]
+        payload["urls"] = clean_urls if len(clean_urls) > 1 else []
+    else:
+        payload["urls"] = []
     try:
-        return pipeline.create_session(body.model_dump())
+        return pipeline.create_session(payload)
     except (ValueError, OSError) as e:
         raise HTTPException(400, str(e)) from None
 

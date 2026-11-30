@@ -146,6 +146,34 @@ document.querySelectorAll('.nav').forEach((n) => n.addEventListener('click', () 
 
 // ---------- 1. sumber ----------
 
+function parseUrlLines() {
+  const seen = new Set();
+  const out = [];
+  for (const raw of ($('url').value || '').split(/\r?\n/)) {
+    const s = raw.trim();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+function updateMultilinkUi() {
+  const links = parseUrlLines();
+  const badge = $('multilink-badge');
+  if (badge) {
+    const multi = links.length > 1 && !filePath;
+    badge.classList.toggle('hidden', !multi);
+    if (multi) {
+      badge.textContent = links.length > 10
+        ? `⚠ ${links.length} link terdeteksi (maksimal 10 link per sesi)`
+        : `🔗 ${links.length} link terdeteksi · momen terbaik tiap video akan digabung otomatis jadi 1 klip`;
+    }
+  }
+  updateMoreSummary();
+}
+
 function setFile(p) {
   filePath = p;
   const name = p ? (isWeb ? p.name : p.split(/[\\/]/).pop()) : '';
@@ -155,11 +183,16 @@ function setFile(p) {
   $('file-name').textContent = name;
   $('file-name').title = isWeb ? name : p || '';
   if (p) $('url').value = '';
+  updateMultilinkUi();
   updateRunButton();
 }
 $('pick').onclick = async () => { const p = await K.pickVideo(); if (p) setFile(p); };
 $('clear-file').onclick = () => { setFile(null); $('url').focus(); };
-$('url').addEventListener('input', () => { if ($('url').value.trim()) setFile(null); updateRunButton(); });
+$('url').addEventListener('input', () => {
+  if ($('url').value.trim()) setFile(null);
+  else updateMultilinkUi();
+  updateRunButton();
+});
 const drop = $('drop');
 ['dragenter', 'dragover'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach((e) => drop.addEventListener(e, () => drop.classList.remove('over')));
@@ -209,15 +242,19 @@ const durChoice = choice('duration', updateMoreSummary);
 function updateMoreSummary() {
   const d = durChoice.get() || '30-60';
   const label = d.includes('-') ? `${d.replace('-', '–')} dtk` : `${d} dtk`;
-  const compile = $('compile-mode').checked;
+  const links = parseUrlLines();
+  const multi = links.length > 1 && !filePath;
+  const compile = $('compile-mode').checked || multi;
   $('count').disabled = compile;
-  $('compile-hint').textContent = compile
-    ? 'Semua potongan yang cocok di seluruh video akan dijahit jadi 1 klip.'
-    : 'Kosongkan untuk cari momen viral otomatis seperti biasa.';
+  $('compile-hint').textContent = multi
+    ? `Multi-Link aktif (${links.length} video): momen terbaik tiap video digabung jadi 1 klip.`
+    : compile
+      ? 'Semua potongan yang cocok di seluruh video akan dijahit jadi 1 klip.'
+      : 'Kosongkan untuk cari momen viral otomatis seperti biasa.';
   const n = Math.max(1, Math.min(10, parseInt($('count').value, 10) || 5));
   const lang = $('lang').value;
   const langTxt = lang === 'id' ? ' · Indonesia' : lang === 'en' ? ' · Inggris' : '';
-  $('more-sum').textContent = `Durasi ${label} · ${compile ? '1 klip kompilasi' : `${n} klip`} · ${$('res').selectedOptions[0].textContent}${langTxt}`;
+  $('more-sum').textContent = `Durasi ${label} · ${multi ? `${links.length} link → 1 klip` : compile ? '1 klip kompilasi' : `${n} klip`} · ${$('res').selectedOptions[0].textContent}${langTxt}`;
 }
 ['count', 'res', 'lang'].forEach((id) => $(id).addEventListener('input', updateMoreSummary));
 $('compile-mode').addEventListener('change', updateMoreSummary);
@@ -255,14 +292,18 @@ async function refreshRunNote() {
 
 $('run').onclick = async () => {
   if (submitting) return;
-  const url = $('url').value.trim();
-  if (!url && !filePath) return toast('Tempel link video atau pilih file dulu.', true);
+  const links = parseUrlLines();
+  const url = links[0] || '';
+  if (!links.length && !filePath) return toast('Tempel link video atau pilih file dulu.', true);
+  if (links.length > 10) return toast('Maksimal 10 link video dalam satu sesi multi-link.', true);
   submitting = true;
   $('run').disabled = true;
   try {
-    const compile = $('compile-mode').checked;
+    const multi = links.length > 1;
+    const compile = $('compile-mode').checked || multi;
     const options = {
       url: url || null,
+      urls: multi ? links : null,
       file_path: url || isWeb ? null : filePath,
       clip_count: compile ? 1 : Math.max(1, Math.min(10, parseInt($('count').value, 10) || 5)),
       clip_duration: durChoice.get(),
@@ -270,6 +311,7 @@ $('run').onclick = async () => {
       resolution: $('res').value,
       language: $('lang').value || null,
       subtitle_on: $('subs').checked,
+      subtitle_lang: $('subs').checked ? ($('sub-lang').value || null) : null,
       gaming_split: Number($('split').value) / 100,
       caption_style_id: createStyleId,
       title_overlay: $('title-ov').checked,
@@ -284,7 +326,7 @@ $('run').onclick = async () => {
     $('url').value = '';
     $('prompt').value = '';
     $('compile-mode').checked = false;
-    updateMoreSummary();
+    updateMultilinkUi();
     setFile(null);
     openSession(s.id);
     pollActive();
@@ -577,6 +619,7 @@ async function loadSettings() {
   fillTranscribe(st.settings);
   fillWatermark(st.settings);
   fillCookies(st.settings);
+  if (st.settings.theme) applyTheme(st.settings.theme, false);
   if (APP_VERSION && !$('app-ver-status').dataset.checked) {
     $('app-ver-status').textContent = `Versi ${APP_VERSION}`;
   }
@@ -2216,8 +2259,72 @@ $('app-install-update').onclick = async () => {
     await K.installUpdate(dl.installer_path);
   } catch (e) { toast(e.message, true); }
 };
+// ---------- v2.0: 3 Tema (Obsidian Dark · Liquid Glass · Studio Light) & Tab Studio ----------
+
+function applyTheme(theme, persist = false) {
+  const valid = ['dark', 'glass', 'light'].includes(theme) ? theme : 'dark';
+  document.documentElement.dataset.theme = valid;
+  try { localStorage.setItem('klipku_theme', valid); } catch { /* abaikan */ }
+  document.querySelectorAll('#theme-switcher button, #theme-cards button').forEach((b) => {
+    const on = b.dataset.theme === valid;
+    b.classList.toggle('on', on);
+    if (b.getAttribute('role') === 'radio') b.setAttribute('aria-checked', String(on));
+  });
+  if (persist && B) {
+    api('/settings', { method: 'PUT', body: { theme: valid } }).catch(() => {});
+  }
+}
+
+(() => {
+  let saved = 'dark';
+  try { saved = localStorage.getItem('klipku_theme') || 'dark'; } catch { saved = 'dark'; }
+  applyTheme(saved, false);
+})();
+
+document.querySelectorAll('#theme-switcher button, #theme-cards button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const t = btn.dataset.theme;
+    applyTheme(t, true);
+    const lbl = { dark: 'Obsidian Dark', glass: 'Liquid Glass', light: 'Studio Light' }[t] || t;
+    toast(`Tema diganti ke ${lbl}.`);
+  });
+});
+
+function setEditorTab(tab) {
+  document.querySelectorAll('#ed-tabs .tab-btn').forEach((b) => {
+    const on = b.dataset.edtab === tab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  document.querySelectorAll('[data-edpane]').forEach((p) => {
+    p.classList.toggle('on', p.dataset.edpane === tab);
+  });
+  if (tab === 'framing' && ED.clip) {
+    gcRenderBoxes();
+    drawOverlay();
+  }
+}
+document.querySelectorAll('#ed-tabs .tab-btn').forEach((b) => {
+  b.addEventListener('click', () => setEditorTab(b.dataset.edtab));
+});
+
+function setSettingsTab(tab) {
+  document.querySelectorAll('#st-tabs .tab-btn').forEach((b) => {
+    const on = b.dataset.sttab === tab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  document.querySelectorAll('[data-stpane]').forEach((p) => {
+    p.classList.toggle('on', p.dataset.stpane === tab);
+  });
+}
+document.querySelectorAll('#st-tabs .tab-btn').forEach((b) => {
+  b.addEventListener('click', () => setSettingsTab(b.dataset.sttab));
+});
+
 $('side-update').onclick = () => {
   show('settings');
+  setSettingsTab('engine');
   setTimeout(() => {
     const p = $('panel-engine');
     if (p) p.scrollIntoView({ behavior: 'smooth', block: 'start' });

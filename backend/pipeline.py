@@ -14,7 +14,7 @@ from pathlib import Path
 
 import db
 import keys
-from config import COOKIES_FILE, DATA, DEFAULT_OUTPUT
+from config import COOKIES_FILE, DATA, DEFAULT_OUTPUT, FFMPEG
 from detect import detect
 from fetch import download, safe_name
 from proc import Cancelled, Job, probe
@@ -151,6 +151,7 @@ def create_session(params: dict) -> dict:
     sub_lang = (params.get("subtitle_lang") or "").strip().lower()
     if sub_lang not in ("", "id", "en", "ms", "ja", "ko"):
         sub_lang = ""
+    raw_urls = [str(u).strip() for u in (params.get("urls") or []) if str(u).strip()]
     opts = {
         "format": params.get("format") or "face916",
         "resolution": params.get("resolution") or st.get("resolution") or "1080p",
@@ -161,7 +162,8 @@ def create_session(params: dict) -> dict:
         "title_overlay": 1 if params.get("title_overlay") else 0,
         "hook_clip_on": 1 if params.get("hook_clip_on") else 0,
         "prompt": (params.get("prompt") or "").strip()[:300],
-        "compile_mode": 1 if params.get("compile_mode") else 0,
+        "compile_mode": 1 if (params.get("compile_mode") or len(raw_urls) > 1) else 0,
+        "urls": raw_urls if len(raw_urls) > 1 else [],
     }
     db.update("sessions", sid, {"opts": json.dumps(opts)})
     _jobs[sid] = Job()
@@ -178,7 +180,7 @@ def retry(session_id):
     opts = {"format": "face916", "resolution": st["resolution"], "subtitle_on": 1, "subtitle_lang": "",
             "gaming_split": 0.40,
             "caption_style_id": st.get("caption_style_id") or styles.DEFAULT_ID, "title_overlay": 0,
-            "hook_clip_on": 0, "prompt": "", "compile_mode": 0, **opts}
+            "hook_clip_on": 0, "prompt": "", "compile_mode": 0, "urls": [], **opts}
     # pakai pengaturan terbaru: biasanya user baru memperbaiki key/mode/provider sebelum Coba lagi
     with _jobs_lock:
         if session_id in _jobs:
@@ -261,6 +263,224 @@ def _stage(sid, stage):
     log_line(sid, f"== {stage}")
 
 
+def _maybe_translate_clips(sid, s, opts, words, total_dur, job: Job):
+    sub_lang = (opts.get("subtitle_lang") or "").strip().lower()
+    if not (sub_lang and opts.get("subtitle_on")):
+        return
+    from translate import TARGET_LANGUAGES, translate_clip_words
+    if sub_lang not in TARGET_LANGUAGES:
+        return
+    clip_rows = db.all_("SELECT * FROM clips WHERE session_id=? ORDER BY rank", (sid,))
+    log_line(sid, f"Menerjemahkan subtitle ke {TARGET_LANGUAGES[sub_lang]} ({len(clip_rows)} klip)")
+    for ci, crow in enumerate(clip_rows):
+        job.check()
+        progress(sid, "detect", round(90 + (ci / max(1, len(clip_rows))) * 10, 1),
+                 f"Menerjemahkan subtitle klip {ci + 1} dari {len(clip_rows)}", force=True)
+        try:
+            segs = clip_segments(crow, total_dur)
+            res_tr = translate_clip_words(
+                words, segs, sub_lang,
+                s["provider"], s["model"], keys.get(s["provider"]), job,
+                hook_title=crow["hook_title"],
+            )
+            upd = {}
+            if res_tr["overrides"]:
+                upd["caption_overrides"] = json.dumps(res_tr["overrides"], ensure_ascii=False)
+            if res_tr.get("hook_title"):
+                upd["hook_title"] = res_tr["hook_title"]
+            if upd:
+                db.update("clips", crow["id"], upd)
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log_line(sid, f"Klip {crow['rank']}: terjemahan subtitle dilewati ({e}), pakai teks asli.")
+
+
+def _run_multilink_pipeline(sid, s, opts, work: Path, job: Job, ev):
+    """Unduh, transkrip, cari momen terbaik dari beberapa link, lalu gabungkan jadi 1 video sumber & klip kompilasi."""
+    urls = [str(u).strip() for u in (opts.get("urls") or []) if str(u).strip()]
+    n = len(urls)
+    st_cur = db.get_settings()
+    ck_mode = st_cur.get("cookies_mode") or "off"
+    ck_browser = st_cur.get("cookies_browser") or "firefox"
+    log_line(sid, f"Mode Multi-Link: {n} video sumber akan digabung menjadi 1 klip kompilasi")
+
+    # 1. fetch semua sumber
+    _stage(sid, "fetch")
+    sources = []
+    for i, url in enumerate(urls):
+        job.check()
+        sub_work = work / f"src_{i:02d}"
+        sub_work.mkdir(parents=True, exist_ok=True)
+        def sub_ev(kind, i=i, n=n, **d):
+            if kind == "progress":
+                pct = ((i + (d.get("pct", 0) / 100.0)) / n) * 100.0
+                progress(sid, "fetch", pct, f"Mengunduh video {i + 1} dari {n}")
+            else:
+                emit(sid, kind, **d)
+        progress(sid, "fetch", round(i * 100 / n, 1), f"Mengunduh video {i + 1} dari {n}", force=True)
+        got = download(
+            url, sub_work, opts["resolution"], job, sub_ev,
+            language=s.get("language"),
+            cookies_mode=ck_mode, cookies_browser=ck_browser, cookies_file=COOKIES_FILE,
+        )
+        inf = probe(got["path"])
+        sources.append({
+            "url": url, "path": got["path"], "title": got["title"],
+            "heatmap": got.get("heatmap") or [], "info": inf, "work": sub_work,
+        })
+        log_line(sid, f"Sumber {i + 1}/{n}: {got['title']} ({inf['duration']:.0f} dtk)")
+
+    # 2. transcribe semua sumber
+    _stage(sid, "transcribe")
+    for i, item in enumerate(sources):
+        job.check()
+        def sub_ev_tr(kind, i=i, n=n, **d):
+            if kind == "progress":
+                pct = ((i + (d.get("pct", 0) / 100.0)) / n) * 100.0
+                progress(sid, "transcribe", pct, f"Transkrip video {i + 1} dari {n}")
+            else:
+                emit(sid, kind, **d)
+        progress(sid, "transcribe", round(i * 100 / n, 1), f"Transkrip video {i + 1} dari {n}", force=True)
+        if s["transcribe_mode"] == "offline":
+            from whisper_local import transcribe_offline
+            tr = transcribe_offline(
+                item["path"], item["info"]["duration"],
+                st_cur.get("whisper_model") or "small", s["language"], job, sub_ev_tr,
+            )
+        else:
+            tr = transcribe_online(
+                item["path"], item["info"]["duration"], item["work"],
+                keys.get("groq"), s["language"], job, sub_ev_tr,
+            )
+        item["tr"] = tr
+        log_line(sid, f"Transkrip sumber {i + 1}/{n}: {len(tr['words'])} kata")
+
+    # 3. detect momen terbaik dari masing-masing sumber
+    _stage(sid, "detect")
+    prompt = (opts.get("prompt") or "").strip()
+    target_total = {"30": 35.0, "60": 65.0, "90": 90.0, "30-60": 55.0, "60-90": 85.0}.get(s["clip_duration"], 60.0)
+    per_src_cap = max(8.0, min(35.0, (target_total / max(1, n)) * 1.15))
+    per_src_dur = "30" if per_src_cap <= 35.0 else "30-60"
+    picks = []
+    for i, item in enumerate(sources):
+        job.check()
+        progress(sid, "detect", round(i * 75 / n, 1), f"AI mencari momen video {i + 1} dari {n}", force=True)
+        try:
+            found = detect(
+                item["tr"], item["info"]["duration"], 1, per_src_dur,
+                s["provider"], s["model"], keys.get(s["provider"]), job, ev,
+                heatmap=item["heatmap"], prompt=prompt, compile_mode=False,
+            )
+            chosen = found[0]
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log_line(sid, f"Sumber {i + 1}/{n}: deteksi AI dilewati ({e}), pakai potongan awal.")
+            dur_s = float(item["info"]["duration"] or 15.0)
+            chosen = {
+                "start_s": 0.0, "end_s": min(dur_s, per_src_cap),
+                "score_total": 75, "score_hook": 75, "score_flow": 75, "score_value": 75,
+                "heat_score": 0, "hook_title": item["title"][:80], "reason": "",
+            }
+        ss = max(0.0, float(chosen["start_s"]))
+        ee = min(float(item["info"]["duration"] or chosen["end_s"]), float(chosen["end_s"]))
+        if ee - ss > per_src_cap:
+            ee = ss + per_src_cap
+        if ee - ss < 1.5:
+            ee = min(float(item["info"]["duration"] or ss + 5.0), ss + 5.0)
+        picks.append((item, chosen, round(ss, 3), round(ee, 3)))
+
+    # 4. potong & normalisasi tiap segmen lalu gabungkan jadi 1 master video sumber
+    progress(sid, "detect", 80.0, f"Menggabungkan {len(picks)} potongan sumber", force=True)
+    out_w, out_h = (1280, 720) if opts["resolution"] == "720p" else (1920, 1080)
+    parts = []
+    merged_words = []
+    merged_tr_segs = []
+    clip_segs = []
+    offset = 0.0
+
+    for i, (item, chosen, ss, ee) in enumerate(picks):
+        job.check()
+        seg_dur = max(1.0, ee - ss)
+        part = work / f"merged_part_{i:02d}.mp4"
+        vf = (f"scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+              f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30")
+        job.run([
+            FFMPEG, "-hide_banner", "-y",
+            "-ss", f"{ss:.3f}", "-t", f"{seg_dur:.3f}", "-i", item["path"],
+            "-vf", vf,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+            "-movflags", "+faststart", part,
+        ])
+        pinfo = probe(part)
+        actual_dur = max(0.5, float(pinfo.get("duration") or seg_dur))
+        parts.append(part)
+        for w in item["tr"]["words"]:
+            if w["e"] <= ss or w["s"] >= ee:
+                continue
+            ws = max(0.0, max(w["s"], ss) - ss)
+            we = min(actual_dur, min(w["e"], ee) - ss)
+            if we > ws:
+                merged_words.append({"t": w["t"], "s": round(offset + ws, 3), "e": round(offset + we, 3)})
+        for ts in item["tr"].get("segments") or []:
+            if ts["e"] <= ss or ts["s"] >= ee:
+                continue
+            ts_s = max(0.0, max(ts["s"], ss) - ss)
+            ts_e = min(actual_dur, min(ts["e"], ee) - ss)
+            if ts_e > ts_s:
+                merged_tr_segs.append({"s": round(offset + ts_s, 3), "e": round(offset + ts_e, 3), "text": ts["text"]})
+        clip_segs.append({"s": round(offset, 3), "e": round(offset + actual_dur, 3), "note": item["title"][:70]})
+        offset += actual_dur
+
+    concat_list = work / "concat_sources.txt"
+    concat_lines = [f"file '{str(p.resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'" for p in parts]
+    concat_list.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
+    merged_src = work / "source_merged.mp4"
+    job.run([
+        FFMPEG, "-hide_banner", "-y", "-f", "concat", "-safe", "0", "-i", concat_list,
+        "-c", "copy", "-movflags", "+faststart", merged_src,
+    ])
+    merged_info = probe(merged_src)
+    total_dur = max(1.0, float(merged_info.get("duration") or offset))
+    session_title = f"Kompilasi {len(picks)} video · {sources[0]['title'][:42]}"
+    db.update("sessions", sid, {
+        "source_path": str(merged_src), "title": session_title, "duration_s": total_dur,
+        "width": merged_info["width"], "height": merged_info["height"], "fps": merged_info["fps"],
+        "heatmap": "[]",
+    })
+    engine_lbl = sources[0]["tr"].get("engine") or "multi"
+    db.exec_("INSERT OR REPLACE INTO transcripts(session_id, engine, words, segments, created_at) VALUES(?,?,?,?,?)",
+             (sid, engine_lbl, json.dumps(merged_words), json.dumps(merged_tr_segs), db.now()))
+
+    avg_sc = round(sum(p[1].get("score_total", 80) for p in picks) / max(1, len(picks)))
+    avg_hook = round(sum(p[1].get("score_hook", avg_sc) for p in picks) / max(1, len(picks)))
+    avg_flow = round(sum(p[1].get("score_flow", avg_sc) for p in picks) / max(1, len(picks)))
+    avg_val = round(sum(p[1].get("score_value", avg_sc) for p in picks) / max(1, len(picks)))
+    hook_title = (picks[0][1].get("hook_title") or session_title)[:80]
+    reason = f"Gabungan momen terbaik dari {len(picks)} link video ({round(total_dur)} dtk)" + (f" · {prompt}" if prompt else "")
+
+    db.exec_("DELETE FROM clips WHERE session_id=?", (sid,))
+    db.exec_(
+        "INSERT INTO clips(id, session_id, rank, start_s, end_s, score_total, score_hook, score_flow, score_value, "
+        "heat_score, reason, hook_title, format, subtitle_on, gaming_split, resolution, status, caption_style_id, "
+        "title_overlay, hook_clip_on, peak_s, segments, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (db.new_id(), sid, 1, 0.0, round(total_dur, 3), avg_sc, avg_hook, avg_flow, avg_val,
+         0, reason[:300], hook_title, opts["format"], opts["subtitle_on"], opts["gaming_split"],
+         opts["resolution"], "pending", opts["caption_style_id"], opts["title_overlay"],
+         opts.get("hook_clip_on", 0), clip_segs[0]["s"],
+         json.dumps(clip_segs, ensure_ascii=False), db.now(), db.now()),
+    )
+    log_line(sid, f"Multi-Link siap: {len(picks)} segmen digabung ({total_dur:.1f} dtk, {len(merged_words)} kata)")
+    _maybe_translate_clips(sid, s, opts, merged_words, total_dur, job)
+    emit(sid, "clips")
+
+    # 5. render
+    _run_render(sid, None, job, merged_info)
+
+
 def _run_pipeline(sid, opts, job: Job):
     s = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
     work = work_dir(sid, s["output_dir"])
@@ -270,6 +490,10 @@ def _run_pipeline(sid, opts, job: Job):
             progress(sid, d["stage"], d.get("pct", 0), d.get("detail") or STAGE_DETAIL.get(d["stage"]))
         else:
             emit(sid, kind, **d)
+
+    if s["source_type"] == "url" and len(opts.get("urls") or []) >= 2:
+        _run_multilink_pipeline(sid, s, opts, work, job, ev)
+        return
 
     # 1. fetch
     _stage(sid, "fetch")
@@ -339,34 +563,7 @@ def _run_pipeline(sid, opts, job: Job):
              json.dumps(c.get("segments") or [], ensure_ascii=False), db.now(), db.now()),
         )
     log_line(sid, f"Momen ditemukan: {len(found)}")
-    sub_lang = (opts.get("subtitle_lang") or "").strip().lower()
-    if sub_lang and opts.get("subtitle_on"):
-        from translate import TARGET_LANGUAGES, translate_clip_words
-        if sub_lang in TARGET_LANGUAGES:
-            clip_rows = db.all_("SELECT * FROM clips WHERE session_id=? ORDER BY rank", (sid,))
-            log_line(sid, f"Menerjemahkan subtitle ke {TARGET_LANGUAGES[sub_lang]} ({len(clip_rows)} klip)")
-            for ci, crow in enumerate(clip_rows):
-                job.check()
-                progress(sid, "detect", round(90 + (ci / max(1, len(clip_rows))) * 10, 1),
-                         f"Menerjemahkan subtitle klip {ci + 1} dari {len(clip_rows)}", force=True)
-                try:
-                    segs = clip_segments(crow, info["duration"])
-                    res_tr = translate_clip_words(
-                        tr["words"], segs, sub_lang,
-                        s["provider"], s["model"], keys.get(s["provider"]), job,
-                        hook_title=crow["hook_title"],
-                    )
-                    upd = {}
-                    if res_tr["overrides"]:
-                        upd["caption_overrides"] = json.dumps(res_tr["overrides"], ensure_ascii=False)
-                    if res_tr.get("hook_title"):
-                        upd["hook_title"] = res_tr["hook_title"]
-                    if upd:
-                        db.update("clips", crow["id"], upd)
-                except Cancelled:
-                    raise
-                except Exception as e:  # noqa: BLE001
-                    log_line(sid, f"Klip {crow['rank']}: terjemahan subtitle dilewati ({e}), pakai teks asli.")
+    _maybe_translate_clips(sid, s, opts, tr["words"], info["duration"], job)
     emit(sid, "clips")
 
     # 4. render
