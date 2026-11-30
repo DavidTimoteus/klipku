@@ -14,16 +14,16 @@ from pathlib import Path
 import httpx
 import numpy as np
 
-from config import DATA, FFMPEG, NO_WINDOW
+import model_manager
+import resource_manager
+from config import DATA, FFMPEG, MODELS_DIR, NO_WINDOW
 
 MODELS = {
     "small": {"repo": "Systran/faster-whisper-small", "label": "Small (cepat, ~480 MB)"},
     "turbo": {"repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "label": "Large v3 Turbo (akurat, ~1,6 GB)"},
 }
 WANT = ("config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.txt", "vocabulary.json")
-ROOT = DATA / "models"
-CUDA_LIBS_ROOT = Path(os.environ.get("KLIPKU_CUDA_LIBS", "X:/KlipkuModels/cuda-libs"))
-LLAMA_BIN_ROOT = Path(os.environ.get("KLIPKU_OFFLINE_MODELS", "X:/KlipkuModels")) / "llama-bin"
+ROOT = MODELS_DIR
 
 _dl = {}
 _dl_lock = threading.Lock()
@@ -47,10 +47,15 @@ def _register_cuda_dlls():
         return
     _cuda_registered = True
     dirs = []
-    if (CUDA_LIBS_ROOT / "nvidia").exists():
-        dirs.extend(p for p in (CUDA_LIBS_ROOT / "nvidia").glob("*/bin") if p.is_dir())
-    if LLAMA_BIN_ROOT.is_dir():
-        dirs.append(LLAMA_BIN_ROOT)
+    cuda_override = os.environ.get("KLIPKU_CUDA_LIBS", "").strip()
+    cuda_roots = [Path(cuda_override)] if cuda_override else []
+    cuda_roots.extend(r / "cuda-libs" for r in model_manager.search_roots())
+    for cr in cuda_roots:
+        if (cr / "nvidia").exists():
+            dirs.extend(p for p in (cr / "nvidia").glob("*/bin") if p.is_dir())
+    llama_dir = model_manager.resolve_model_dir("llama-bin")
+    if llama_dir:
+        dirs.append(llama_dir)
     for d in dirs:
         try:
             os.add_dll_directory(str(d))
@@ -224,19 +229,20 @@ def transcribe_offline(src, duration, name, language, job, emit, prefer_gpu: boo
     if not installed(name):
         raise RuntimeError(f"Model offline '{MODELS[name]['label']}' belum diunduh. Buka Pengaturan > Transkrip.")
     emit("log", text="Memuat model transkrip offline...")
-    model, device, compute = _get_model(name, prefer_gpu=prefer_gpu)
-    audio = load_audio(src, job)
-    emit("log", text=f"Transkrip offline ({name}) berjalan di {'GPU CUDA' if device == 'cuda' else 'CPU'} ({compute}, batched)")
-    try:
-        segs, info = _run_transcribe_iter(model, audio, language, device)
-        words, segments = _collect_segments(segs, duration, device, job, emit)
-    except Exception as exc:  # noqa: BLE001
-        if device != "cuda":
-            raise
-        emit("log", text=f"GPU CUDA fallback ke CPU ({exc.__class__.__name__})")
-        model, device, compute = _get_model(name, prefer_gpu=False)
-        segs, info = _run_transcribe_iter(model, audio, language, device)
-        words, segments = _collect_segments(segs, duration, device, job, emit)
+    with resource_manager.acquire("gpu_compute", f"whisper:{name}", evict_llm=prefer_gpu, timeout_s=300.0):
+        model, device, compute = _get_model(name, prefer_gpu=prefer_gpu)
+        audio = load_audio(src, job)
+        emit("log", text=f"Transkrip offline ({name}) berjalan di {'GPU CUDA' if device == 'cuda' else 'CPU'} ({compute}, batched)")
+        try:
+            segs, info = _run_transcribe_iter(model, audio, language, device)
+            words, segments = _collect_segments(segs, duration, device, job, emit)
+        except Exception as exc:  # noqa: BLE001
+            if device != "cuda":
+                raise
+            emit("log", text=f"GPU CUDA fallback ke CPU ({exc.__class__.__name__})")
+            model, device, compute = _get_model(name, prefer_gpu=False)
+            segs, info = _run_transcribe_iter(model, audio, language, device)
+            words, segments = _collect_segments(segs, duration, device, job, emit)
     if not words:
         raise RuntimeError("Transkrip kosong: tidak ada ucapan yang terdeteksi di video ini.")
     return {"engine": f"faster-whisper:{name}:{device}", "words": words, "segments": segments, "language": info.language}

@@ -1,8 +1,9 @@
 # Product Requirements Document (PRD) — Klipku Pro v5
 
-- **Produk:** Klipku Pro (Community-Upgraded Fork of `creative273/klipku`)
-- **Repositori:** `https://github.com/DavidTimoteus/klipku` (fork resmi dari `creative273/klipku`)
-- **Versi:** `5.0.0-pro`
+- **Produk:** Klipku Pro (Community Fork of `creative273/klipku` — Engineering Preview)
+- **Repositori:** `https://github.com/DavidTimoteus/klipku` (community fork dari `creative273/klipku`)
+- **Versi:** `5.0.0-preview.1` *(Single source of truth: `version.json`)*
+- **Status Lisensi & Distribusi:** Repositori upstream `creative273/klipku` belum menyertakan berkas `LICENSE`. Oleh karena itu build ini berstatus **Engineering Preview untuk penggunaan personal/internal** dan tidak didistribusikan sebagai installer publik sebelum kejelasan lisensi upstream tersedia.
 - **Target Pengguna:** Kreator konten pendek (TikTok, Instagram Reels, YouTube Shorts), editor podcast, streamer gaming, dan agensi klip Indonesia/global yang membutuhkan pipeline lokal cepat, fleksibel, dan hemat biaya API.
 
 ---
@@ -23,10 +24,10 @@ Kreator video panjang (podcast, live gaming, edukasi) menghadapi 5 hambatan utam
 | Pilar | Target Terukur |
 | :--- | :--- |
 | **Reliabilitas AI & Download** | Multi-key pool + 2-level provider cascade (Cloud + Local Gateway + Offline GPU `Qwen3-4B`) + 3-lapis downloader cadangan (`yt-dlp` client rotation + proxy + standalone `yt-dlp.exe`). |
-| **Kecepatan Pipeline Lokal** | Transkripsi GPU CUDA RTX (`BatchedInferencePipeline` + YouTube VTT `<c>` Fast-Track + cache lokal) mencapai **30–40x realtime**, render H.264 NVENC hardware. |
-| **Kualitas Visual & Gerak** | Subtitle 30 FPS sub-pixel (`cv2.warpAffine` + `qtrle` alpha MOV) dengan pola **2-kata bergantian Kuning ↔ Putih** (`Kacaunk Duo Alt`), **10 Archetype Thumbnail High-CTR + ONNX Cutout**, dan **Outro bertransisi smooth (`xfade`)**. |
-| **Kontrol Editorial Penuh** | *Direct manipulation* (drag & resize Watermark, Subtitle, dan Facecam PiP di stage), edit teks/warna/timestamp per kata, pemilihan klip & hook manual, scene picker thumbnail, dan pratinjau UI TikTok / IG Reels / YT Shorts. |
-| **Higiene & Keamanan** | Zero hardcoded secrets, parameterized SQL, silent background processes (`CREATE_NO_WINDOW`), zero zombie process, dan lolos Sentrux Architectural Gate (`0` god files, `0` regresi). |
+| **Kecepatan Pipeline Lokal** | Transkripsi GPU CUDA RTX (`BatchedInferencePipeline` + YouTube VTT `<c>` Fast-Track + cache lokal) mencapai **hingga 30–40x realtime pada konfigurasi GPU teruji (RTX 3050 6 GB)**, render H.264 NVENC hardware dengan fallback CPU mulus. |
+| **Kualitas Visual & Gerak** | Subtitle 30 FPS sub-pixel (`cv2.warpAffine` + `qtrle` alpha MOV berbasis ROI bounding-box) dengan pola **2-kata bergantian Kuning ↔ Putih** (`Kacaunk Duo Alt`), **10 Archetype Thumbnail High-CTR + ONNX Cutout portabel**, dan **Outro bertransisi smooth (`xfade`)**. |
+| **Kontrol Editorial Penuh** | *Direct manipulation* (drag, resize, nudging keyboard Panah, & Undo/Redo untuk Watermark, Subtitle, dan Facecam PiP), edit teks/warna/timestamp per kata, pemilihan klip & hook manual, scene picker thumbnail, dan pratinjau safe-area TikTok / IG Reels / YT Shorts. |
+| **Higiene & Keamanan** | Electron `sandbox: true`, exact-port loopback firewall, allowlist `shell:openPath`, verifikasi SHA-256 `yt-dlp.exe`, `ResourceManager` GPU/RAM, mode AI `local_only`, migrasi SQLite ber-snapshot, process-tree kill, zero hardcoded secrets, dan lolos Sentrux Architectural Gate (`0` god files, `0` regresi). |
 
 ---
 
@@ -58,18 +59,18 @@ Kreator video panjang (podcast, live gaming, edukasi) menghadapi 5 hambatan utam
 - **Watermark Upload Manual & Free Drag/Resize:** Upload langsung PNG/JPG/WEBP sebelum render (`+ Buat Klip` & Editor), seret bebas ke posisi `(x, y)` mana pun di video preview stage, dan ubah ukuran lewat sudut *resize handle* atau slider.
 - **Facecam Placement (Split & Floating PiP):** Mode *Split Atas/Bawah* atau *Floating PiP* (6 posisi cepat + drag bebas X/Y, bentuk `16:9 Rounded`, `1:1 Kotak`, `Lingkaran`, slider ukuran, dan pilihan warna border).
 
-### 3.6 Preview Platform 2026 & Audio/VFX Polish
-- **Preview Mockup Platform:** Pilihan `Off`, `TikTok`, `Instagram Reels`, dan `YouTube Shorts` dengan simulasi akurat tombol aksi kanan & area deskripsi bawah.
+### 3.6 Preview Safe-Area Platform & Audio/VFX Polish
+- **Preview Safe-Area Platform:** Pilihan `Off`, `TikTok`, `Instagram Reels`, dan `YouTube Shorts` untuk memandu penempatan subtitle/watermark di luar area tombol kanan & deskripsi bawah.
 - **Audio & VFX Polish:** Normalisasi broadcast `-14 LUFS`, auto-sensor kata + beep `1000 Hz`, toggle **VFX Peak Impact Flash** (kilat 3-frame terukur di `peak_s`), dan **SFX Impact Thud & Pop**.
 
 ### 3.7 Thumbnail Studio Pro v3 (High-CTR + Scene Picker)
-- **ONNX Subject Cutout Lokal (`silueta.onnx`):** Segmentasi subjek lokal tanpa biaya API.
+- **ONNX Subject Cutout Lokal Portabel (`silueta.onnx`):** Disimpan di `%APPDATA%\Klipku\models\rembg\` (dengan env `KLIPKU_MODELS_DIR` dan *Model Manager* berstatus eksplisit `not_installed / downloading / verifying / ready / failed`).
 - **10 Archetype Komposisi + 6 Gaya Tipografi MrBeast Stack:** `depth_behind`, `stat_giant`, `split_editorial`, `breaking_news`, `callout_arrow`, `social_quote`, `reaction_zoom`, `magazine_spotlight`, `comic_card`, `dual_versus` × `Beast Bold Anton`, `Fire Gradient`, `Acid Neon Lime`, `Marker Box`, `Clean Glass`, `Kacaunk Gloss`.
 - **AI Visual Director (3 Variasi Sekaligus)**, **Upload Foto Wajah Sendiri**, dan **Scene Picker Filmstrip** (pilih 1 dari 8 scene kandidat + slider scrubber detik langsung di tab Thumbnail).
 
 ### 3.8 Outro Video + Transisi Smooth
-- Mendukung **Upload Video/Gambar Outro** (`MP4 / MOV / PNG / JPG`) atau **Auto-Outro Card** (CTA + logo channel 2–4 detik).
-- **6 Transisi Smooth (`xfade` + `acrossfade`):** `fade` (*Cross Dissolve*), `fadeblack` (*Fade to Black*), `slideleft` (*Slide Push*), `smoothup` (*Smooth Lift*), `zoomin` (*Zoom Reveal*), `wipeleft` (*Clean Wipe*), dengan durasi transisi `0.3s – 1.2s`.
+- Mendukung **Upload Video/Gambar Outro** (`MP4 / MOV / WEBM / PNG / JPG / WEBP` yang divalidasi langsung via `ffprobe`/Pillow saat upload) atau **Auto-Outro Card** (CTA + logo channel 2–4 detik).
+- **6 Transisi Smooth (`xfade` + `acrossfade`):** `fade` (*Cross Dissolve*), `fadeblack` (*Fade to Black*), `slideleft` (*Slide Push*), `smoothup` (*Smooth Lift*), `zoomin` (*Zoom Reveal*), `wipeleft` (*Clean Wipe*), dengan durasi transisi `0.3s – 1.2s`, aman pada video sumber tanpa audio, dan melaporkan kegagalan secara eksplisit.
 
 ---
 

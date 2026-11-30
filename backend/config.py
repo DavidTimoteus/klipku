@@ -1,4 +1,5 @@
 """Path dan konstanta bersama. Semua nilai datang dari env yang di-set Electron."""
+import json
 import os
 from pathlib import Path
 
@@ -8,6 +9,38 @@ DATA = Path(os.environ.get("KLIPKU_DATA", Path.home() / ".klipku"))
 DEFAULT_OUTPUT = Path(os.environ.get("KLIPKU_OUTPUT", Path.home() / "Videos" / "Klipku"))
 TOKEN = os.environ.get("KLIPKU_TOKEN", "")
 WEB = os.environ.get("KLIPKU_WEB") == "1"
+
+
+def _load_version_meta() -> dict:
+    fallback = {
+        "version": "5.0.0-preview.1",
+        "channel": "engineering-preview",
+        "upstream_repo": "creative273/klipku",
+        "fork_repo": "DavidTimoteus/klipku",
+        "license_status": "upstream-unlicensed-personal-preview",
+    }
+    for cand in (
+        Path(__file__).resolve().parent.parent / "version.json",
+        ENGINE / "version.json",
+        ENGINE.parent / "version.json",
+    ):
+        if cand.is_file():
+            try:
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("version"):
+                    return {**fallback, **data}
+            except Exception:  # noqa: BLE001
+                pass
+    return fallback
+
+
+VERSION_META = _load_version_meta()
+APP_VERSION = str(VERSION_META["version"])
+UPSTREAM_REPO = str(VERSION_META["upstream_repo"])
+FORK_REPO = str(VERSION_META["fork_repo"])
+LICENSE_STATUS = str(VERSION_META["license_status"])
+MODELS_DIR = Path(os.environ.get("KLIPKU_MODELS_DIR", DATA / "models"))
+LEGACY_MODELS_DIR = Path(os.environ.get("KLIPKU_OFFLINE_MODELS", "X:/KlipkuModels"))
 
 BIN = ENGINE / "bin"
 FFMPEG = BIN / f"ffmpeg{EXE}"
@@ -162,5 +195,5 @@ DEFAULT_FALLBACK_ORDER = [
 ]
 
 GROQ_STT_MODEL = "whisper-large-v3-turbo"
-GITHUB_REPO = "creative273/klipku"
-SHELL_VERSION = os.environ.get("KLIPKU_SHELL_VERSION", "").strip()
+GITHUB_REPO = FORK_REPO
+SHELL_VERSION = os.environ.get("KLIPKU_SHELL_VERSION", APP_VERSION).strip()

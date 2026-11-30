@@ -1,8 +1,8 @@
 {
   "name": "klipku",
   "productName": "Klipku",
-  "version": "2.0.0",
-  "description": "Klipku - ubah video panjang jadi klip pendek otomatis dengan AI (gratis)",
+  "version": "5.0.0-preview.1",
+  "description": "Klipku Pro v5 (Community Fork — Engineering Preview) - ubah video panjang jadi klip pendek otomatis dengan AI",
   "main": "electron/main.js",
   "private": true,
   "scripts": {
@@ -26,7 +26,8 @@
     "files": [
       "electron/**",
       "ui/**",
-      "package.json"
+      "package.json",
+      "version.json"
     ],
     "extraResources": [
       {

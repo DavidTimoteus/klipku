@@ -406,6 +406,62 @@ def _frame_bytes_at(
     return raw
 
 
+def compute_bundles_roi(chunk_bundles: list[dict], width: int, height: int) -> tuple[int, int, int, int]:
+    """Hitung bounding-box ROI minimal untuk semua chunk subtitle guna memangkas bandwidth pipe RGBA."""
+    xs0, ys0, xs1, ys1 = [], [], [], []
+    for b in chunk_bundles:
+        sf = float(b.get("scale_f") or 1.0)
+        pad_x = max(40.0, 56.0 * sf)
+        pad_y = max(48.0, 72.0 * sf)
+        for anc in b.get("anchors") or []:
+            hw = float(anc["w"]) * 0.72 + pad_x
+            hh = float(anc["h"]) * 0.78 + pad_y
+            xs0.append(anc["cx"] - hw)
+            xs1.append(anc["cx"] + hw)
+            ys0.append(anc["cy"] - hh)
+            ys1.append(anc["cy"] + hh)
+    if not xs0:
+        return 0, 0, width, height
+    x0 = max(0, int(math.floor(min(xs0))) & ~1)
+    y0 = max(0, int(math.floor(min(ys0))) & ~1)
+    x1 = min(width, (int(math.ceil(max(xs1))) + 1) & ~1)
+    y1 = min(height, (int(math.ceil(max(ys1))) + 1) & ~1)
+    rw, rh = max(64, x1 - x0), max(64, y1 - y0)
+    if x0 + rw > width:
+        x0 = max(0, width - rw)
+    if y0 + rh > height:
+        y0 = max(0, height - rh)
+    if (rw * rh) >= (width * height * 0.85):
+        return 0, 0, width, height
+    return x0, y0, rw, rh
+
+
+def _shift_bundles(chunk_bundles: list[dict], dx: int, dy: int) -> list[dict]:
+    if dx == 0 and dy == 0:
+        return chunk_bundles
+    shifted = []
+    for b in chunk_bundles:
+        ancs = [{**a, "cx": a["cx"] - dx, "cy": a["cy"] - dy} for a in b["anchors"]]
+        shifted.append({**b, "anchors": ancs})
+    return shifted
+
+
+def render_overlay_mov_30fps_roi(
+    chunk_bundles: list[dict],
+    width: int,
+    height: int,
+    total_dur: float,
+    preset: str,
+    theme: dict,
+    out_mov: Path,
+) -> tuple[Path, tuple[int, int, int, int]]:
+    """Pipe frame RGBA 30fps hanya pada bounding-box ROI subtitle (~75-85% lebih hemat bandwidth)."""
+    rx, ry, rw, rh = compute_bundles_roi(chunk_bundles, width, height)
+    bundles = _shift_bundles(chunk_bundles, rx, ry)
+    render_overlay_mov_30fps(bundles, rw, rh, total_dur, preset, theme, out_mov)
+    return out_mov, (rx, ry, rw, rh)
+
+
 def render_overlay_mov_30fps(
     chunk_bundles: list[dict],
     width: int,

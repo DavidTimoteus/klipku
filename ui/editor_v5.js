@@ -220,27 +220,45 @@
   if ($('ed-wt-shift-p')) $('ed-wt-shift-p').onclick = () => shiftAllWords(0.10);
 
   // ---------- 4. Preview Platform Mockup (TikTok / IG Reels / YT Shorts) ----------
+  function _platRailItem(icon, label) {
+    return label ? el('div', {}, icon, el('small', {}, label)) : el('div', {}, icon);
+  }
   function renderPlatformMockup(mode) {
     const box = $('ed-safe-area');
     if (!box) return;
     box.classList.toggle('hidden', !mode || mode === 'off');
-    box.innerHTML = '';
+    box.replaceChildren();
     if (!mode || mode === 'off') return;
     if (mode === 'tiktok') {
-      box.innerHTML =
-        '<div class="plat-top"><span>Following</span><span style="text-decoration:underline">For You</span></div>' +
-        '<div class="plat-rail"><div>👤<small>+</small></div><div>♥<small>24.8K</small></div><div>💬<small>412</small></div><div>🔖<small>1.9K</small></div><div>↗<small>Share</small></div><div>💿</div></div>' +
-        '<div class="plat-bot"><b>@channelkamu</b><span>Area caption TikTok (jangan taruh subtitle di sini)</span><span>♪ Original Sound</span></div>';
+      box.append(
+        el('div', { class: 'plat-top' }, el('span', {}, 'Following'), el('span', { style: 'text-decoration:underline' }, 'For You')),
+        el('div', { class: 'plat-rail' },
+          _platRailItem('👤', '+'), _platRailItem('♥', '24.8K'), _platRailItem('💬', '412'),
+          _platRailItem('🔖', '1.9K'), _platRailItem('↗', 'Share'), _platRailItem('💿')),
+        el('div', { class: 'plat-bot' },
+          el('b', {}, '@channelkamu'),
+          el('span', {}, 'Safe-area caption TikTok (hindari meletakkan subtitle di sini)'),
+          el('span', {}, '♪ Original Sound')),
+      );
     } else if (mode === 'reels') {
-      box.innerHTML =
-        '<div class="plat-top" style="justify-content:space-between;padding:0 10px"><span>Reels</span><span>📷</span></div>' +
-        '<div class="plat-rail"><div>♥<small>18K</small></div><div>💬<small>305</small></div><div>✈<small>Send</small></div><div>⋮</div></div>' +
-        '<div class="plat-bot"><b>@channelkamu · Ikuti</b><span>Area deskripsi Instagram Reels &amp; audio bar</span></div>';
+      box.append(
+        el('div', { class: 'plat-top', style: 'justify-content:space-between;padding:0 10px' }, el('span', {}, 'Reels'), el('span', {}, '📷')),
+        el('div', { class: 'plat-rail' },
+          _platRailItem('♥', '18K'), _platRailItem('💬', '305'), _platRailItem('✈', 'Send'), _platRailItem('⋮')),
+        el('div', { class: 'plat-bot' },
+          el('b', {}, '@channelkamu · Ikuti'),
+          el('span', {}, 'Safe-area deskripsi Instagram Reels & audio bar')),
+      );
     } else if (mode === 'shorts') {
-      box.innerHTML =
-        '<div class="plat-top" style="justify-content:flex-end;padding:0 10px"><span>🔍 ⋮</span></div>' +
-        '<div class="plat-rail"><div>👍<small>32K</small></div><div>👎<small>Dislike</small></div><div>💬<small>510</small></div><div>↗<small>Share</small></div><div>🔄<small>Remix</small></div></div>' +
-        '<div class="plat-bot"><div><b>@channelkamu</b><span class="plat-sub-btn">Subscribe</span></div><span>Judul YouTube Shorts &amp; bar navigasi bawah</span></div>';
+      box.append(
+        el('div', { class: 'plat-top', style: 'justify-content:flex-end;padding:0 10px' }, el('span', {}, '🔍 ⋮')),
+        el('div', { class: 'plat-rail' },
+          _platRailItem('👍', '32K'), _platRailItem('👎', 'Dislike'), _platRailItem('💬', '510'),
+          _platRailItem('↗', 'Share'), _platRailItem('🔄', 'Remix')),
+        el('div', { class: 'plat-bot' },
+          el('div', {}, el('b', {}, '@channelkamu'), el('span', { class: 'plat-sub-btn' }, 'Subscribe')),
+          el('span', {}, 'Safe-area judul YouTube Shorts & bar navigasi bawah')),
+      );
     }
   }
   if ($('ed-platform-preview')) {
@@ -284,7 +302,7 @@
       btn.disabled = true; btn.textContent = 'Memuat 8 scene…';
       try {
         const r = await api(`/clips/${ED.clip.id}/scene-strip?count=8`);
-        strip.innerHTML = '';
+        strip.replaceChildren();
         strip.classList.remove('hidden');
         (r.scenes || []).forEach((sc) => {
           const b = el('button', { type: 'button', class: 'scene-item' },
@@ -400,13 +418,205 @@
   window.syncV5Settings = function (st) {
     syncOutroUi(st);
     syncDownloaderUi(st);
+    syncPrivacyAndModelsUi(st);
   };
 
   window.syncV5OnOpen = function () {
     syncSubPosSliders();
     if ($('ed-outro-on')) $('ed-outro-on').checked = Boolean(ED.outroOn);
     if ($('ed-peak-ts') && ED.peak != null) $('ed-peak-ts').value = fmtDur(ED.peak);
-    if ($('th-scene-strip')) { $('th-scene-strip').innerHTML = ''; $('th-scene-strip').classList.add('hidden'); }
+    if ($('th-scene-strip')) { $('th-scene-strip').replaceChildren(); $('th-scene-strip').classList.add('hidden'); }
     if (settingsCache && settingsCache.settings) syncOutroUi(settingsCache.settings);
+    _resetUndoHistory();
+    _checkDraftRecovery();
   };
+
+  // ---------- 9. Keyboard Arrow Nudging (A11y: 1% / Shift 5%) ----------
+  function attachKeyboardNudge() {
+    ['ed-ov-cap', 'ed-ov-pip', 'ed-ov-wm'].forEach((id) => {
+      const node = $(id);
+      if (!node) return;
+      node.addEventListener('keydown', async (e) => {
+        const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+        const d = dirs[e.key];
+        if (!d) return;
+        e.preventDefault();
+        const step = e.shiftKey ? 0.05 : 0.01;
+        _pushUndoSnapshot();
+        if (id === 'ed-ov-cap') {
+          const sp = ED.subPos || {};
+          const nx = Math.max(0.05, Math.min(0.95, Number(((sp.x ?? 0.5) + d[0] * step).toFixed(3))));
+          const ny = Math.max(0.08, Math.min(0.94, Number(((sp.y ?? 0.70) + d[1] * step).toFixed(3))));
+          ED.subPos = { ...sp, x: nx, y: ny };
+          syncSubPosSliders();
+          markDirty();
+          drawOverlay();
+        } else if (id === 'ed-ov-pip' && ED.gamingCrop) {
+          ED.gamingCrop.placement = 'pip';
+          ED.gamingCrop.pip_pos = 'custom';
+          ED.gamingCrop.pip_x = Math.max(0.02, Math.min(0.98, Number(((ED.gamingCrop.pip_x ?? 0.8) + d[0] * step).toFixed(3))));
+          ED.gamingCrop.pip_y = Math.max(0.02, Math.min(0.96, Number(((ED.gamingCrop.pip_y ?? 0.14) + d[1] * step).toFixed(3))));
+          if ($('ed-pip-x')) $('ed-pip-x').value = ED.gamingCrop.pip_x;
+          if ($('ed-pip-y')) $('ed-pip-y').value = ED.gamingCrop.pip_y;
+          markDirty();
+          drawOverlay();
+        } else if (id === 'ed-ov-wm' && settingsCache && settingsCache.settings) {
+          const wm = settingsCache.settings.watermark || { mode: 'image' };
+          wm.position = 'custom';
+          wm.x = Math.max(0.02, Math.min(0.98, Number(((wm.x ?? 0.94) + d[0] * step).toFixed(3))));
+          wm.y = Math.max(0.02, Math.min(0.96, Number(((wm.y ?? 0.04) + d[1] * step).toFixed(3))));
+          settingsCache.settings.watermark = wm;
+          drawOverlay();
+          try { await api('/settings', { method: 'PUT', body: { watermark: wm } }); } catch {}
+        }
+      });
+    });
+  }
+  attachKeyboardNudge();
+
+  // ---------- 10. Undo / Redo Stack (Ctrl+Z / Ctrl+Y) & Draft Crash Recovery ----------
+  const _undoStack = [];
+  const _redoStack = [];
+  function _captureEdState() {
+    if (!window.ED || !ED.clip) return null;
+    return JSON.stringify({
+      subPos: ED.subPos || {},
+      wordTimings: ED.wordTimings || {},
+      gamingCrop: ED.gamingCrop || {},
+      outroOn: Boolean(ED.outroOn),
+      peak: ED.peak,
+    });
+  }
+  function _applyEdState(raw) {
+    if (!raw || !window.ED) return;
+    try {
+      const s = JSON.parse(raw);
+      ED.subPos = s.subPos || {};
+      ED.wordTimings = s.wordTimings || {};
+      ED.gamingCrop = s.gamingCrop || {};
+      ED.outroOn = Boolean(s.outroOn);
+      if (s.peak != null) ED.peak = s.peak;
+      syncSubPosSliders();
+      if ($('ed-outro-on')) $('ed-outro-on').checked = ED.outroOn;
+      if ($('ed-peak-ts') && ED.peak != null) $('ed-peak-ts').value = fmtDur(ED.peak);
+      markDirty();
+      drawOverlay();
+    } catch {}
+  }
+  function _draftKey() {
+    return window.ED && ED.clip ? `klipku_draft_${ED.clip.id}` : null;
+  }
+  function _saveDraftLocal() {
+    const k = _draftKey();
+    const raw = _captureEdState();
+    if (!k || !raw) return;
+    try { localStorage.setItem(k, raw); } catch {}
+  }
+  function _clearDraftLocal() {
+    const k = _draftKey();
+    if (k) { try { localStorage.removeItem(k); } catch {} }
+  }
+  function _checkDraftRecovery() {
+    const k = _draftKey();
+    if (!k) return;
+    try {
+      const saved = localStorage.getItem(k);
+      const cur = _captureEdState();
+      if (saved && cur && saved !== cur) {
+        if (confirm('Ditemukan draf editan yang belum tersimpan dari sesi sebelumnya. Pulihkan draf ini?')) {
+          _applyEdState(saved);
+          toast('Draf editan berhasil dipulihkan.');
+        } else {
+          _clearDraftLocal();
+        }
+      }
+    } catch {}
+  }
+  function _pushUndoSnapshot() {
+    const snap = _captureEdState();
+    if (!snap) return;
+    if (_undoStack.length && _undoStack[_undoStack.length - 1] === snap) return;
+    _undoStack.push(snap);
+    if (_undoStack.length > 40) _undoStack.shift();
+    _redoStack.length = 0;
+    _saveDraftLocal();
+  }
+  function _resetUndoHistory() {
+    _undoStack.length = 0;
+    _redoStack.length = 0;
+    const snap = _captureEdState();
+    if (snap) _undoStack.push(snap);
+  }
+  function doUndo() {
+    if (_undoStack.length < 2) return toast('Tidak ada langkah untuk di-undo.', true);
+    const cur = _undoStack.pop();
+    _redoStack.push(cur);
+    _applyEdState(_undoStack[_undoStack.length - 1]);
+    toast('Undo diterapkan.');
+  }
+  function doRedo() {
+    if (!_redoStack.length) return toast('Tidak ada langkah untuk di-redo.', true);
+    const next = _redoStack.pop();
+    _undoStack.push(next);
+    _applyEdState(next);
+    toast('Redo diterapkan.');
+  }
+  if ($('ed-undo')) $('ed-undo').onclick = doUndo;
+  if ($('ed-redo')) $('ed-redo').onclick = doRedo;
+  if ($('ed-save')) $('ed-save').addEventListener('click', _clearDraftLocal);
+  if ($('ed-render')) $('ed-render').addEventListener('click', _clearDraftLocal);
+  if (edView) {
+    edView.addEventListener('change', () => _pushUndoSnapshot());
+  }
+  document.addEventListener('keydown', (e) => {
+    const v = $('view-editor');
+    if (!v || !v.classList.contains('on')) return;
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); doUndo(); }
+    if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) { e.preventDefault(); doRedo(); }
+  });
+
+  // ---------- 11. Mode AI Lokal Saja + Model Portabel & Resource Telemetry ----------
+  function syncPrivacyAndModelsUi(st) {
+    if (!st) return;
+    if ($('st-local-only')) $('st-local-only').checked = Boolean(st.local_only);
+    const rt = st.last_ai_route;
+    if ($('ai-route-st')) {
+      $('ai-route-st').textContent = rt && rt.provider
+        ? `Rute terakhir: ${rt.label || rt.provider} (${rt.model}) · ${rt.local ? 'Lokal' : 'Cloud'}${rt.fallback_used ? ' · Fallback' : ''}`
+        : 'Rute terakhir: belum ada pemanggilan AI pada sesi ini';
+    }
+    const m = st.models;
+    const res = st.resources;
+    if ($('models-res-st') && m) {
+      const sil = m.silueta_onnx || {};
+      const gpuUse = res && res.gpu_compute ? res.gpu_compute.in_use : 0;
+      $('models-res-st').textContent = `Cutout ONNX: ${sil.state || 'not_installed'} · Offline LLM: ${(m.offline_llm && m.offline_llm.state) || 'not_installed'} · GPU lease aktif: ${gpuUse}/1`;
+      if ($('dl-silueta-btn')) {
+        $('dl-silueta-btn').disabled = sil.state === 'downloading' || sil.state === 'verifying';
+        $('dl-silueta-btn').textContent = sil.state === 'ready' ? 'Cutout ONNX Siap ✓' : (sil.state === 'downloading' ? `Mengunduh ${sil.pct || 0}%…` : 'Pasang Cutout ONNX');
+      }
+    }
+  }
+  if ($('st-local-only')) {
+    $('st-local-only').onchange = async () => {
+      try {
+        const r = await api('/settings', { method: 'PUT', body: { local_only: $('st-local-only').checked } });
+        settingsCache = r;
+        syncPrivacyAndModelsUi(r.settings);
+        toast($('st-local-only').checked ? 'Mode AI Lokal Saja aktif (zero cloud fallback).' : 'Mode AI Lokal Saja dimatikan.');
+      } catch (e) { toast(e.message, true); }
+    };
+  }
+  if ($('dl-silueta-btn')) {
+    $('dl-silueta-btn').onclick = async () => {
+      const b = $('dl-silueta-btn');
+      b.disabled = true; b.textContent = 'Mengunduh silueta.onnx…';
+      try {
+        await api('/models/silueta/install', { method: 'POST' });
+        toast('Unduhan silueta.onnx dimulai di latar belakang.');
+      } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = 'Pasang Cutout ONNX'; }
+    };
+  }
 })();

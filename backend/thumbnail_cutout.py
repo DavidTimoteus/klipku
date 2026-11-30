@@ -10,10 +10,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageFilter
 
-MODEL_CANDIDATES = (
-    Path(r"X:\KlipkuModels\rembg\silueta.onnx"),
-    Path(r"X:\KlipkuModels\rembg\u2netp.onnx"),
-)
+import model_manager
+import resource_manager
 
 _LOCK = threading.Lock()
 _SESSION = None
@@ -21,10 +19,7 @@ _INPUT_NAME = ""
 
 
 def model_path() -> Path | None:
-    for p in MODEL_CANDIDATES:
-        if p.is_file():
-            return p
-    return None
+    return model_manager.resolve_model_file("rembg/silueta.onnx", "rembg/u2netp.onnx")
 
 
 def cutout_available() -> bool:
@@ -70,7 +65,8 @@ def extract_subject_mask(rgb_img: Image.Image) -> Image.Image | None:
         return None
     try:
         tensor = _preprocess(rgb_img)
-        pred = sess.run(None, {in_name: tensor})[0]
+        with resource_manager.acquire("onnx_cutout", "thumbnail_cutout", timeout_s=60.0):
+            pred = sess.run(None, {in_name: tensor})[0]
         mat = pred[0, 0] if pred.ndim == 4 else np.squeeze(pred)
         lo, hi = float(mat.min()), float(mat.max())
         if hi - lo < 1e-4:

@@ -322,6 +322,8 @@
         <span id="ed-dirty-badge" class="dirty-pill hidden">● Belum disimpan</span>
       </div>
       <div class="row">
+        <button class="ghost sm" id="ed-undo" type="button" title="Batalkan perubahan terakhir (Ctrl+Z)" aria-label="Undo perubahan">↶ Undo</button>
+        <button class="ghost sm" id="ed-redo" type="button" title="Ulangi perubahan (Ctrl+Y)" aria-label="Redo perubahan">↷ Redo</button>
         <button class="ghost" id="ed-save">Simpan</button>
         <button class="primary" id="ed-render">Simpan &amp; render</button>
       </div>
@@ -332,9 +334,9 @@
           <video id="ed-video" preload="auto" playsinline></video>
           <canvas id="ed-gaming-preview" class="gaming-prev hidden" aria-hidden="true"></canvas>
           <div class="ov-title hidden" id="ed-ov-title"></div>
-          <div class="ov-cap draggable-ov" id="ed-ov-cap" title="Seret untuk atur posisi subtitle"></div>
-          <div class="ov-pip draggable-ov hidden" id="ed-ov-pip" title="Seret untuk geser posisi Facecam PiP"><span>Facecam PiP</span><i class="ov-resize-h" data-resize="pip"></i></div>
-          <div class="ov-wm draggable-ov hidden" id="ed-ov-wm" title="Seret watermark ke posisi bebas, tarik sudut untuk ubah ukuran"></div>
+          <div class="ov-cap draggable-ov" id="ed-ov-cap" tabindex="0" role="slider" aria-label="Posisi subtitle (seret atau tekan tombol Panah, Shift+Panah untuk 5%)" title="Seret atau gunakan Panah untuk atur posisi subtitle"></div>
+          <div class="ov-pip draggable-ov hidden" id="ed-ov-pip" tabindex="0" role="slider" aria-label="Posisi Facecam PiP (seret atau tekan tombol Panah)" title="Seret atau gunakan Panah untuk geser Facecam PiP"><span>Facecam PiP</span><i class="ov-resize-h" data-resize="pip" role="button" aria-label="Ubah ukuran Facecam PiP"></i></div>
+          <div class="ov-wm draggable-ov hidden" id="ed-ov-wm" tabindex="0" role="slider" aria-label="Posisi Watermark (seret atau tekan tombol Panah)" title="Seret atau gunakan Panah untuk posisi watermark, tarik sudut untuk ubah ukuran"></div>
           <div class="safe-area hidden" id="ed-safe-area" aria-hidden="true"></div>
         </div>
         <div class="ed-ctrl">
@@ -1109,11 +1111,27 @@
         </div>
         <div class="row between sep" id="set-dl-box">
           <div>
-            <b>Mesin Downloader Cadangan (Multi-Lapis)</b>
+            <b>Mesin Downloader Cadangan (Multi-Lapis + SHA-256)</b>
             <span id="dl-backup-st" class="hint">Memeriksa…</span>
-            <p class="hint">Otomatis rotasi client YouTube (android_vr → tv → ios → mweb) + binary independen yt-dlp.exe jika engine utama bermasalah.</p>
+            <p class="hint">Otomatis rotasi client YouTube (android_vr → tv → ios → mweb) + binary independen yt-dlp.exe terverifikasi SHA-256.</p>
           </div>
           <button class="ghost sm" id="dl-backup-install" type="button">Pasang / Update Cadangan</button>
+        </div>
+        <div class="row between sep" id="set-privacy-box">
+          <div>
+            <b>Mode AI Lokal Saja (Privasi Tanpa Cloud)</b>
+            <span id="ai-route-st" class="hint">Rute terakhir: belum ada</span>
+            <p class="hint">Jika aktif, router AI hanya memakai provider loopback lokal (Offline Qwen3-4B / 9Router / OpenCode) dan memblokir fallback ke server cloud.</p>
+          </div>
+          <label class="row"><input type="checkbox" id="st-local-only"> Lokal Saja</label>
+        </div>
+        <div class="row between sep" id="set-models-box">
+          <div>
+            <b>Model Portabel &amp; Resource GPU/RAM</b>
+            <span id="models-res-st" class="hint">Memeriksa katalog model…</span>
+            <p class="hint">Path model portabel (%APPDATA%\Klipku\models) + lease eksklusif VRAM 6 GB agar Whisper, Qwen3-4B, dan NVENC tidak bertabrakan.</p>
+          </div>
+          <button class="ghost sm" id="dl-silueta-btn" type="button">Pasang Cutout ONNX</button>
         </div>
         <div class="row between sep">
           <div><b>Tes mesin</b><p class="hint">Cek ffmpeg, deteksi wajah, yt-dlp, dan penyimpanan key di laptop ini.</p></div>

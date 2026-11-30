@@ -3,6 +3,12 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('klipku', {
   backendInfo: () => ipcRenderer.invoke('backend:info'),
   backendLog: () => ipcRenderer.invoke('backend:log'),
+  onBackendRestarted: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const handler = (_e, info) => cb(info);
+    ipcRenderer.on('backend:restarted', handler);
+    return () => ipcRenderer.removeListener('backend:restarted', handler);
+  },
   openPath: (p) => ipcRenderer.invoke('shell:openPath', p),
   showItem: (p) => ipcRenderer.invoke('shell:showItem', p),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),

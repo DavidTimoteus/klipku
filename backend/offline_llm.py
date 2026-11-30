@@ -1,4 +1,4 @@
-"""Manajer LLM Offline On-Demand (llama-server CUDA + GGUF di X:\\KlipkuModels).
+"""Manajer LLM Offline On-Demand (llama-server CUDA + GGUF portabel via model_manager).
 
 Nyala otomatis saat dibutuhkan (primary maupun fallback) lalu auto-unload setelah idle
 agar RAM 12 GB & VRAM 6 GB tetap lega saat Klipku tidak sedang memanggil AI.
@@ -12,10 +12,9 @@ from pathlib import Path
 
 import httpx
 
-from config import NO_WINDOW
+import model_manager
+from config import MODELS_DIR, NO_WINDOW
 
-MODELS_DIR = Path(os.environ.get("KLIPKU_OFFLINE_MODELS", "X:/KlipkuModels"))
-BIN_PATH = MODELS_DIR / "llama-bin" / "llama-server.exe"
 PORT = int(os.environ.get("KLIPKU_OFFLINE_PORT", "20268"))
 IDLE_SECONDS = 180
 
@@ -26,10 +25,12 @@ _last_used: float = 0.0
 _reaper_started = False
 
 
+def resolve_bin_path() -> Path | None:
+    return model_manager.resolve_model_file("llama-bin/llama-server.exe", "llama-bin/llama-server")
+
+
 def list_models() -> list[Path]:
-    if not MODELS_DIR.exists():
-        return []
-    return sorted(MODELS_DIR.glob("*.gguf"))
+    return model_manager.list_gguf_models()
 
 
 def find_model(preferred: str | None = None) -> Path | None:
@@ -64,15 +65,15 @@ def _wait_ready(proc: subprocess.Popen, timeout_s: float = 45.0) -> bool:
     return False
 
 
-def _spawn(gguf: Path, extra_flags: list[str]) -> subprocess.Popen:
+def _spawn(bin_path: Path, gguf: Path, extra_flags: list[str]) -> subprocess.Popen:
     cmd = [
-        str(BIN_PATH), "-m", str(gguf),
+        str(bin_path), "-m", str(gguf),
         "--host", "127.0.0.1", "--port", str(PORT),
         "-ngl", "99", "-c", "8192", "--parallel", "1", "--no-webui",
         *extra_flags,
     ]
     return subprocess.Popen(
-        cmd, cwd=str(BIN_PATH.parent),
+        cmd, cwd=str(bin_path.parent),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=NO_WINDOW,
     )
@@ -85,10 +86,8 @@ def _terminate_proc(p: subprocess.Popen | None):
         p.terminate()
         p.wait(timeout=5)
     except Exception:  # noqa: BLE001
-        try:
-            p.kill()
-        except Exception:  # noqa: BLE001
-            pass
+        import proc as proc_mod
+        proc_mod.kill_process_tree(p)
 
 
 def _idle_reaper():
@@ -120,13 +119,14 @@ def ensure_running(model_name: str | None = None) -> bool:
         _last_used = time.time()
         if is_healthy():
             return True
+        bin_path = resolve_bin_path()
         gguf = find_model(model_name)
-        if not BIN_PATH.is_file() or gguf is None:
+        if bin_path is None or gguf is None:
             return False
         _terminate_proc(_proc)
         _clear_proc_locked()
         for flags in (["--reasoning-budget", "0"], []):
-            p = _spawn(gguf, flags)
+            p = _spawn(bin_path, gguf, flags)
             if _wait_ready(p, 45.0):
                 _proc = p
                 _active_model = gguf.name
@@ -145,10 +145,11 @@ def stop():
 
 
 def status() -> dict:
+    bin_path = resolve_bin_path()
     ggufs = list_models()
     return {
-        "installed": BIN_PATH.is_file() and bool(ggufs),
-        "binary_exists": BIN_PATH.is_file(),
+        "installed": bin_path is not None and bool(ggufs),
+        "binary_exists": bin_path is not None,
         "running": is_healthy(),
         "port": PORT,
         "active_model": _active_model or (ggufs[0].name if ggufs else None),

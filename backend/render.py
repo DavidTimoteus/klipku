@@ -402,15 +402,17 @@ def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: i
                    preview: bool, preview_t, motion_preset: str = "kacaunk_duo_alt",
                    word_timings: dict | None = None, sub_pos: dict | None = None):
     import subtitle_v2
+    roi = {} if not preview else None
     ov_path, beep_windows = subtitle_v2.build_gloss_overlay_concat(
         words, segs, W, H, work, sub_theme, overrides=overrides, word_styles=word_styles,
         positions=cap_pos, style_pos_y=float((style or {}).get("position_y", 0.70)),
         censor_enabled=censor_on, preview_t=(preview_t if preview else None),
-        motion_preset=motion_preset, word_timings=word_timings, sub_pos=sub_pos,
+        motion_preset=motion_preset, word_timings=word_timings, sub_pos=sub_pos, roi_out=roi,
     )
+    ox, oy = (int(roi.get("x", 0)), int(roi.get("y", 0))) if roi else (0, 0)
     is_concat = ov_path.suffix.lower() == ".txt"
     extra = ["-f", "concat", "-safe", "0", "-i", str(ov_path)] if (not preview and is_concat) else ["-i", str(ov_path)]
-    graph += f";[{base_label}][{next_idx}:v]overlay=0:0:format=auto{'' if preview else ':eof_action=pass'}[v]"
+    graph += f";[{base_label}][{next_idx}:v]overlay={ox}:{oy}:format=auto{'' if preview else ':eof_action=pass'}[v]"
     return graph, extra, beep_windows
 
 
@@ -671,6 +673,7 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
 
 
 def _encode(job, input_args, dur, graph, audio_map, tmp, work, extra_inputs=(), on_progress=None, use_gpu=True):
+    import resource_manager
     vcodec = detect_gpu_encoder() if use_gpu else None
     cpu_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19"]
     chosen = vcodec or cpu_args
@@ -680,11 +683,13 @@ def _encode(job, input_args, dur, graph, audio_map, tmp, work, extra_inputs=(), 
         *chosen, "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", tmp,
     ]
-    try:
+    if vcodec is None:
         job.run(cmd, cwd=work, on_progress=on_progress, total_s=dur)
+        return
+    try:
+        with resource_manager.acquire("gpu_compute", "nvenc_render", evict_llm=True, timeout_s=300.0):
+            job.run(cmd, cwd=work, on_progress=on_progress, total_s=dur)
     except Exception:
-        if vcodec is None:
-            raise
         # Fallback mulus ke CPU libx264 jika GPU encoder gagal pada resolusi/driver tertentu
         fallback_cmd = [
             FFMPEG, "-hide_banner", "-nostats", "-progress", "pipe:1", "-y", *input_args, *extra_inputs,

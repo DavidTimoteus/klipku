@@ -44,7 +44,7 @@ function ensureKanitFont() {
   if (_kanitLoaded || !B) return;
   _kanitLoaded = true;
   const st = document.createElement('style');
-  st.textContent = `@font-face { font-family: "Kanit"; src: url("${B.url}/fonts/Kanit-BlackItalic.ttf?t=${encodeURIComponent(B.token)}") format("truetype"); font-weight: 900; font-style: italic; font-display: swap; }`;
+  st.textContent = `@font-face { font-family: "Kanit"; src: url("${B.url}/fonts/Kanit-BlackItalic.ttf") format("truetype"); font-weight: 900; font-style: italic; font-display: swap; }`;
   document.head.append(st);
 }
 
@@ -1067,7 +1067,7 @@ const loadedFonts = new Set();
 function ensureFont(family) {
   if (loadedFonts.has(family) || !FONT_FILE[family]) return;
   loadedFonts.add(family);
-  const f = new FontFace(family, `url(${media('/fonts/' + FONT_FILE[family])})`);
+  const f = new FontFace(family, `url(${B.url}/fonts/${FONT_FILE[family]})`);
   f.load().then((ff) => { document.fonts.add(ff); drawOverlay(); }).catch(() => loadedFonts.delete(family));
 }
 
@@ -2927,6 +2927,14 @@ async function init() {
     $('web-keys-note').classList.remove('hidden');
   }
   try { B = await K.backendInfo(); } catch (e) { toast(e.message, true); return; }
+  if (K.onBackendRestarted) {
+    K.onBackendRestarted((info) => {
+      if (info && info.url && info.token) {
+        B = info;
+        toast('Backend terhubung ulang dengan port & token baru.');
+      }
+    });
+  }
   if (!B) { toast('Mesin app gagal start. Tutup lalu buka lagi Klipku.', true); return; }
   for (let i = 0; i < 60; i++) {
     try {

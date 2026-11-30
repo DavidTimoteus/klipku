@@ -1595,6 +1595,7 @@ td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top
 }
 .draggable-ov { pointer-events: auto !important; cursor: grab; touch-action: none; }
 .draggable-ov:hover { outline: 1.5px dashed rgba(245, 179, 1, 0.85); outline-offset: 2px; }
+.draggable-ov:focus-visible { outline: 2px solid #FFE100; outline-offset: 3px; }
 .draggable-ov.dragging { cursor: grabbing; outline: 2px solid #FFE100; }
 .ov-resize-h {
   position: absolute; right: -5px; bottom: -5px; width: 13px; height: 13px;
@@ -1644,4 +1645,12 @@ td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top
 @media (max-width: 820px) {
   .thumb-studio { grid-template-columns: 1fr; }
   .thumb-variants { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

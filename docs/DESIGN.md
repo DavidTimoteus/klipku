@@ -34,14 +34,17 @@ Setiap domain teknis dipisahkan menjadi modul independen berantarmuka ringkas (*
 
 | Modul | Tanggung Jawab Inti | Antarmuka Publik Utama |
 | :--- | :--- | :--- |
-| `fetch_fallback.py` | 3-lapis downloader: proxy, rotasi player client YouTube (`android_vr/tv/ios/mweb`), dan fallback binary `yt-dlp.exe` standalone. | `download_resilient()`, `backup_status()`, `install_backup_binary()` |
-| `motion_v3.py` | Sub-pixel affine transform (`cv2.warpAffine`) + 30fps raw RGBA pipe ke lossless alpha MOV (`qtrle`) + 8 preset kinetic (`kacaunk_duo_alt` default). | `render_overlay_mov_30fps()`, `compose_animated_frame()`, `preset_max_words()` |
+| `fetch_fallback.py` | 3-lapis downloader: proxy, rotasi player client YouTube (`android_vr/tv/ios/mweb`), dan fallback binary `yt-dlp.exe` dengan verifikasi SHA-256 (`SHA2-256SUMS`) sebelum eksekusi. | `try_client_rotation()`, `backup_status()`, `install_backup_binary()`, `verify_sha256_file()` |
+| `model_manager.py` | Resolver path model portabel (`%APPDATA%\Klipku\models` + `KLIPKU_MODELS_DIR`) & pengunduhan terverifikasi SHA-256 (`not_installed/downloading/verifying/ready/failed`). | `resolve_model_file()`, `catalog_status()`, `install_silueta_sync()` |
+| `resource_manager.py` | Lease lock thread-safe (`gpu_compute=1`, `onnx_cutout=1`, `download=2`) dengan auto-unload `llama-server` sebelum Whisper/NVENC agar VRAM 6 GB aman dari OOM. | `acquire()`, `snapshot()` |
+| `motion_v3.py` | Sub-pixel affine transform (`cv2.warpAffine`) + 30fps ROI bounding-box RGBA pipe ke lossless alpha MOV (`qtrle`, hemat ~75-85% bandwidth) + 8 preset kinetic. | `render_overlay_mov_30fps_roi()`, `compute_bundles_roi()`, `compose_animated_frame()` |
 | `subtitle_v2.py` | Theme loader/validator, *hero by position*, auto-sensor + beep, per-word timing override (`word_timings`), dan custom posisi/skala (`sub_pos`). | `collect_words()`, `build_gloss_overlay_concat()`, `build_beep_audio_filter()` |
 | `facecam_pip.py` | Kalkulasi kotak Floating PiP (`tl..br/custom`), generator mask bentuk (`rect/square/circle`) & border PNG, serta filtergraph FFmpeg `alphamerge`. | `is_pip_mode()`, `resolve_pip_box()`, `build_pip_filter()` |
 | `vfx_polish.py` | Peak Impact Flash terukur (3-step `α<=0.78`) + sintesis audio SFX WAV NumPy (`thud` & `pop`). | `map_peak_to_output()`, `build_peak_flash_filter()`, `build_sfx_track()` |
-| `outro_engine.py` | Upload/validasi video & gambar outro, generator Auto-Outro Card, serta penggabungan mulus via FFmpeg `xfade` + `acrossfade`. | `outro_status()`, `save_outro_media()`, `append_outro_transition()` |
-| `thumbnail_*.py` | ONNX `silueta.onnx` cutout, Studio CLAHE grading, MrBeast Typography Stack, 10 Archetype, AI Visual Director 3-variasi, dan Scene Strip extractor. | `generate_thumbnail()`, `generate_variants()`, `extract_scene_strip()` |
-| `ui/editor_v5.js` | Modul frontend terpisah untuk Direct-Manipulation Drag/Resize (Watermark, Subtitle, PiP), Word Timing Editor, Platform Preview Mockups, Scene Strip Picker, Outro Panel, & Dirty State Guard. | Self-bootstrapping hooks terintegrasi ke `ED` & `drawOverlay()` |
+| `outro_engine.py` | Validasi `ffprobe`/Pillow saat upload (`MP4/MOV/WEBM/PNG/JPG/WEBP`), Auto-Outro Card, serta penggabungan mulus `xfade` + `acrossfade` dengan propagasi error eksplisit. | `validate_outro_file()`, `save_outro_media()`, `append_outro_transition()` |
+| `thumbnail_*.py` | ONNX `silueta.onnx` cutout (via `model_manager` & `resource_manager`), Studio CLAHE grading, MrBeast Typography Stack, 10 Archetype, AI Visual Director, & Scene Strip extractor. | `generate_thumbnail()`, `generate_variants()`, `extract_scene_strip()` |
+| `electron/ipc_guard.js` | Guard murni untuk allowlist `shell:openPath` (menolak traversal & ekstensi eksekutabel) serta exact-port loopback firewall. | `validateSafeOpenPath()`, `isAllowedLoopbackUrl()`, `isTrustedSenderUrl()` |
+| `ui/editor_v5.js` | Direct-Manipulation Drag/Resize + Keyboard Nudging + Undo/Redo + Draft Crash-Recovery, Word Timing Editor, Platform Safe-Area DOM murni, Scene Picker, & Outro Panel. | Self-bootstrapping hooks terintegrasi ke `ED` & `drawOverlay()` |
 
 ---
 
@@ -90,10 +93,13 @@ outro_on       INTEGER                      -- NULL (ikut global) | 0 | 1
 | Endpoint | Method | Fungsi |
 | :--- | :--- | :--- |
 | `/clips/{cid}/scene-strip` | `GET` | Ekstrak 8 frame scene kandidat (JPEG data URL + timestamp detik) untuk Thumbnail Scene Picker. |
-| `/settings/outro-upload` | `POST` | Upload file outro kustom (`MP4 / MOV / PNG / JPG` base64/multipart) ke `%APPDATA%\Klipku\outro.*`. |
+| `/settings/outro-upload` | `POST` | Upload & validasi `ffprobe`/Pillow file outro (`MP4 / MOV / WEBM / PNG / JPG / WEBP`) ke `%APPDATA%\Klipku\outro.*`. |
 | `/settings/outro-media` | `DELETE` | Hapus file outro kustom. |
 | `/settings/downloader/status` | `GET` | Cek versi `yt-dlp` utama, status rotasi client, dan ketersediaan binary cadangan `yt-dlp.exe`. |
-| `/settings/downloader/install-backup` | `POST` | Unduh & verifikasi binary cadangan `yt-dlp.exe` resmi dari GitHub Releases ke `%APPDATA%\Klipku\bin\yt-dlp.exe`. |
+| `/settings/downloader/install-backup` | `POST` | Unduh & verifikasi SHA-256 (`SHA2-256SUMS`) binary cadangan `yt-dlp.exe` dari GitHub Releases sebelum eksekusi. |
+| `/system/resources` | `GET` | Snapshot real-time lease lock GPU/ONNX/Download dari `resource_manager.py`. |
+| `/models/status` | `GET` | Status katalog model portabel (`not_installed / downloading / verifying / ready / failed`). |
+| `/models/silueta/install` | `POST` | Unduh & verifikasi model ONNX `silueta.onnx` ke folder portabel `%APPDATA%\Klipku\models\rembg\`. |
 
 ---
 

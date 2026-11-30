@@ -1,0 +1,7 @@
+{
+  "version": "5.0.0-preview.1",
+  "channel": "engineering-preview",
+  "upstream_repo": "creative273/klipku",
+  "fork_repo": "DavidTimoteus/klipku",
+  "license_status": "upstream-unlicensed-personal-preview"
+}

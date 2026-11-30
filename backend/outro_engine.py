@@ -41,6 +41,50 @@ def clear_outro_media():
         (DATA / f"outro{ext}").unlink(missing_ok=True)
 
 
+def _validate_outro_image(path: Path) -> dict:
+    try:
+        with Image.open(path) as im:
+            im.verify()
+        with Image.open(path) as im2:
+            w, h = im2.size
+    except Exception as exc:
+        raise ValueError(f"File gambar outro korup atau tidak valid: {exc}") from None
+    if w < 32 or h < 32 or w > 8192 or h > 8192:
+        raise ValueError(f"Dimensi gambar outro tidak valid ({w}x{h}).")
+    return {"kind": "image", "width": w, "height": h, "duration": None}
+
+
+def _validate_outro_video(path: Path) -> dict:
+    import json
+    import subprocess
+    from config import FFPROBE, NO_WINDOW
+    r = subprocess.run(
+        [str(FFPROBE), "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height",
+         "-of", "json", str(path)],
+        capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW,
+    )
+    if r.returncode != 0:
+        raise ValueError("File video outro gagal dibaca ffprobe (korup atau bukan video valid).")
+    info = json.loads(r.stdout or "{}")
+    vstream = next((s for s in (info.get("streams") or []) if s.get("codec_type") == "video"), None)
+    if not vstream:
+        raise ValueError("File video outro tidak memiliki stream video.")
+    dur = float((info.get("format") or {}).get("duration") or 0.0)
+    if dur < 0.5 or dur > 30.0:
+        raise ValueError(f"Durasi video outro harus antara 0.5 - 30 detik (terdeteksi {dur:.2f} dtk).")
+    return {"kind": "video", "width": int(vstream.get("width") or 0), "height": int(vstream.get("height") or 0), "duration": round(dur, 3)}
+
+
+def validate_outro_file(path: Path) -> dict:
+    """Validasi media outro secara nyata (Pillow untuk gambar, ffprobe untuk video) sebelum diterima."""
+    ext = path.suffix.lower()
+    if ext in IMAGE_EXTS:
+        return _validate_outro_image(path)
+    if ext in VIDEO_EXTS:
+        return _validate_outro_video(path)
+    raise ValueError(f"Format outro tidak didukung ({ext}).")
+
+
 def save_outro_media(filename: str, raw_bytes: bytes) -> dict:
     ext = Path(filename or "outro.mp4").suffix.lower()
     if ext not in ALL_EXTS:
@@ -48,10 +92,17 @@ def save_outro_media(filename: str, raw_bytes: bytes) -> dict:
     if not raw_bytes or len(raw_bytes) > 60 * 1024 * 1024:
         raise ValueError("File outro kosong atau melebihi batas 60 MB.")
     DATA.mkdir(parents=True, exist_ok=True)
-    clear_outro_media()
-    dst = DATA / f"outro{ext}"
-    dst.write_bytes(raw_bytes)
-    return outro_status()
+    tmp = DATA / f"outro_upload.part{ext}"
+    try:
+        tmp.write_bytes(raw_bytes)
+        meta = validate_outro_file(tmp)
+        clear_outro_media()
+        dst = DATA / f"outro{ext}"
+        tmp.replace(dst)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return {**outro_status(), "probe": meta}
 
 
 def outro_status() -> dict:
@@ -152,6 +203,28 @@ def _prepare_outro_input(W: int, H: int, cfg: dict, watermark_img: Path | None, 
     return ["-loop", "1", "-t", f"{dur:.3f}", "-i", str(img_path)], False, dur
 
 
+def _build_audio_graph(main_has_aud: bool, outro_has_aud: bool, main_dur: float, outro_dur: float, tdur: float) -> str:
+    if main_has_aud and outro_has_aud:
+        return (
+            f";[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];"
+            f"[a0][a1]acrossfade=d={tdur:.3f}:c1=tri:c2=tri[aout]"
+        )
+    if main_has_aud and not outro_has_aud:
+        return (
+            f";anullsrc=r=48000:cl=stereo:d={outro_dur:.3f}[as];"
+            f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+            f"[a0][as]acrossfade=d={tdur:.3f}:c1=tri:c2=tri[aout]"
+        )
+    if not main_has_aud and outro_has_aud:
+        return (
+            f";anullsrc=r=48000:cl=stereo:d={main_dur:.3f}[am];"
+            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];"
+            f"[am][a1]acrossfade=d={tdur:.3f}:c1=tri:c2=tri[aout]"
+        )
+    return f";anullsrc=r=48000:cl=stereo:d={max(0.5, main_dur + outro_dur - tdur):.3f}[aout]"
+
+
 def append_outro_transition(
     main_mp4: Path,
     W: int,
@@ -163,9 +236,9 @@ def append_outro_transition(
     job,
     vcodec_args: list[str],
 ) -> bool:
-    """Gabungkan outro ke akhir main_mp4 dengan transisi xfade + acrossfade (fail-safe)."""
+    """Gabungkan outro ke akhir main_mp4 dengan transisi xfade + acrossfade (validasi ketat & error eksplisit)."""
     if main_dur < 1.2:
-        return False
+        raise ValueError(f"Durasi klip terlalu pendek ({main_dur:.2f} dtk) untuk transisi outro (minimal 1.2 dtk).")
     tr = cfg.get("transition") if cfg.get("transition") in OUTRO_TRANSITIONS else "fade"
     in_args, has_aud, outro_dur = _prepare_outro_input(W, H, cfg, watermark_img, work)
     tdur = max(0.25, min(1.2, float(cfg.get("transition_s") or 0.6), main_dur * 0.4, outro_dur * 0.55))
@@ -173,10 +246,7 @@ def append_outro_transition(
 
     fit = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p"
     v_graph = f"[0:v]fps=30,format=yuv420p,settb=AVTB[v0];[1:v]{fit},settb=AVTB[v1];[v0][v1]xfade=transition={tr}:duration={tdur:.3f}:offset={offset:.3f}[vout]"
-    if has_aud:
-        a_graph = f";[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];[1:a]aformat=sample_rates=48000:channel_layouts=stereo[a1];[a0][a1]acrossfade=d={tdur:.3f}:c1=tri:c2=tri[aout]"
-    else:
-        a_graph = f";anullsrc=r=48000:cl=stereo:d={outro_dur:.3f}[as];[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];[a0][as]acrossfade=d={tdur:.3f}:c1=tri:c2=tri[aout]"
+    a_graph = _build_audio_graph(_probe_has_audio(main_mp4), has_aud, main_dur, outro_dur, tdur)
 
     tmp = main_mp4.with_name(main_mp4.stem + ".outro.mp4")
     cmd = [
@@ -189,9 +259,10 @@ def append_outro_transition(
     ]
     try:
         job.run(cmd, cwd=work)
-        if tmp.is_file() and tmp.stat().st_size > 50_000:
-            os.replace(tmp, main_mp4)
-            return True
-    except Exception:  # noqa: BLE001
+        if not tmp.is_file() or tmp.stat().st_size <= 20_000:
+            raise RuntimeError("Output video outro kosong atau korup setelah encode.")
+        os.replace(tmp, main_mp4)
+        return True
+    except Exception as exc:
         tmp.unlink(missing_ok=True)
-    return False
+        raise RuntimeError(f"Gagal menggabungkan outro ({tr}): {exc}") from exc

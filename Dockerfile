@@ -26,9 +26,13 @@ RUN mkdir -p engine/models \
     && useradd --create-home --uid 10001 klipku \
     && install -d -o klipku -g klipku /data
 
+COPY version.json /app/version.json
 COPY backend /app/backend
 COPY ui /app/ui
 WORKDIR /app/backend
 USER klipku
+# Mode web hanya untuk 1 pengguna lokal; default bind 127.0.0.1.
+# Untuk docker port-mapping lokal (-p 127.0.0.1:8765:8765), operator dapat eksplisit set KLIPKU_WEB_HOST=0.0.0.0 & KLIPKU_WEB_SECRET.
+ENV KLIPKU_WEB_HOST=127.0.0.1
 EXPOSE 8765
-CMD ["uvicorn", "web:app", "--host", "0.0.0.0", "--port", "8765", "--no-access-log"]
+CMD ["sh", "-c", "exec uvicorn web:app --host \"${KLIPKU_WEB_HOST:-127.0.0.1}\" --port 8765 --no-access-log"]

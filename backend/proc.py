@@ -1,12 +1,39 @@
-"""Menjalankan executable bundel (ffmpeg/ffprobe) tanpa shell, bisa dibatalkan."""
+"""Menjalankan executable bundel (ffmpeg/ffprobe) tanpa shell, bisa dibatalkan (process-tree safe)."""
 from fractions import Fraction
 import json
+import os
 import re
+import signal
 import subprocess
 import threading
 import time
 
 from config import FFPROBE, NO_WINDOW
+
+
+def kill_process_tree(proc: subprocess.Popen | None):
+    """Hentikan proses beserta seluruh child process di Windows/POSIX (zero orphan)."""
+    if proc is None or proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True, timeout=8, creationflags=NO_WINDOW,
+            )
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class Cancelled(Exception):
@@ -29,11 +56,12 @@ class Job:
         self.cancelled.set()
         with self._lock:
             if self._proc and self._proc.poll() is None:
-                self._proc.kill()
+                kill_process_tree(self._proc)
 
     def spawn(self, args, *, cwd=None, stderr=subprocess.STDOUT):
         with self._lock:
             self.check()
+            extra = {"start_new_session": True} if os.name != "nt" else {}
             self._proc = subprocess.Popen(
                 [str(a) for a in args],
                 stdout=subprocess.PIPE,
@@ -41,6 +69,7 @@ class Job:
                 stdin=subprocess.DEVNULL,
                 cwd=cwd,
                 creationflags=NO_WINDOW,
+                **extra,
             )
             return self._proc
 
@@ -52,7 +81,7 @@ class Job:
         deadline = time.time() + timeout if timeout else None
         killer = None
         if deadline:
-            killer = threading.Timer(timeout, lambda: p.poll() is None and p.kill())
+            killer = threading.Timer(timeout, lambda: kill_process_tree(p))
             killer.start()
         try:
             for raw in p.stdout:

@@ -1,18 +1,18 @@
-"""Entrypoint web lokal untuk container, dengan UI dan API pada origin yang sama."""
+"""Entrypoint web lokal untuk container (single-user local only), dengan origin & cookie hardening."""
 
 import os
 from pathlib import Path
 import secrets
 import shutil
 from tempfile import mkdtemp
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 os.environ["KLIPKU_WEB"] = "1"
 os.environ["KLIPKU_TOKEN"] = secrets.token_urlsafe(32)
@@ -20,24 +20,64 @@ os.environ["KLIPKU_TOKEN"] = secrets.token_urlsafe(32)
 import config  # noqa: E402
 import server  # noqa: E402
 
+WEB_SECRET = os.environ.get("KLIPKU_WEB_SECRET", "").strip()
+ALLOW_REMOTE = os.environ.get("KLIPKU_WEB_ALLOW_REMOTE", "0") == "1"
+LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
 app = FastAPI(lifespan=server.app.router.lifespan_context, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 UPLOADS = config.DATA / "uploads"
 
 
+def _is_same_origin_local(request: Request) -> bool:
+    sec_site = (request.headers.get("sec-fetch-site") or "").lower()
+    if sec_site and sec_site not in ("same-origin", "none"):
+        return False
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        host = (urlparse(origin).hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            return False
+    client_host = (request.client.host if request.client else "") or ""
+    if not ALLOW_REMOTE and client_host and client_host not in LOOPBACK_CLIENTS:
+        return False
+    return True
+
+
+def _check_web_secret(request: Request):
+    if not WEB_SECRET:
+        return
+    got = request.headers.get("x-klipku-access") or request.query_params.get("access") or ""
+    if not secrets.compare_digest(got.encode(), WEB_SECRET.encode()):
+        raise HTTPException(403, "Akses web lokal ditolak (access secret diperlukan).")
+
+
 @app.middleware("http")
-async def prevent_token_referrer(request: Request, call_next):
+async def security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
     return response
 
 
 @app.get("/web-info")
-def web_info():
-    return JSONResponse(
-        {"url": "/api", "token": config.TOKEN},
+def web_info(request: Request):
+    if not _is_same_origin_local(request):
+        raise HTTPException(403, "Endpoint /web-info hanya mengizinkan permintaan same-origin lokal.")
+    _check_web_secret(request)
+    resp = JSONResponse(
+        {"url": "/api", "token": config.TOKEN, "mode": "web-local"},
         headers={"Cache-Control": "no-store"},
     )
+    resp.set_cookie(
+        key="klipku_session",
+        value=config.TOKEN,
+        httponly=True,
+        samesite="strict",
+        path="/",
+    )
+    return resp
 
 
 @app.post("/api/web-upload/{kind}")
@@ -48,7 +88,9 @@ async def upload(
     x_klipku_token: str = Header(default=""),
     x_klipku_session: str = Header(default=""),
 ):
-    if not secrets.compare_digest(x_klipku_token.encode(), config.TOKEN.encode()):
+    cookie_tok = request.cookies.get("klipku_session") or ""
+    tok = x_klipku_token or cookie_tok
+    if not secrets.compare_digest(tok.encode(), config.TOKEN.encode()):
         raise HTTPException(401, "token salah")
     filename = Path(filename.replace("\\", "/")).name
     formats = {

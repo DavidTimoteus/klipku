@@ -8,6 +8,7 @@ import asyncio
 import json
 import math
 import platform
+import secrets
 import sys
 import threading
 from pathlib import Path
@@ -39,7 +40,7 @@ from variants import Format, Resolution, router as export_router  # noqa: E402
 from config import COOKIES_FILE, DENO, FFMPEG, GITHUB_REPO, PROVIDERS, SHELL_VERSION, TOKEN, YUNET  # noqa: E402
 from server_util import first_line, run  # noqa: E402
 
-VERSION = "1.6.0"
+VERSION = config.APP_VERSION
 app = FastAPI(title="Klipku backend", version=VERSION)
 app.include_router(export_router)
 app.add_middleware(
@@ -51,11 +52,25 @@ app.add_middleware(
 )
 
 
+def _token_ok(got: str | None) -> bool:
+    if not TOKEN:
+        return True
+    if not got:
+        return False
+    return secrets.compare_digest(got.encode("utf-8"), TOKEN.encode("utf-8"))
+
+
 @app.middleware("http")
 async def check_token(request: Request, call_next):
-    if request.method != "OPTIONS" and TOKEN:
-        got = request.headers.get("X-Klipku-Token") or request.query_params.get("t")
-        if got != TOKEN:
+    path = request.url.path
+    is_public_font = request.method == "GET" and path.startswith("/fonts/")
+    if request.method != "OPTIONS" and TOKEN and not is_public_font:
+        got = (
+            request.headers.get("X-Klipku-Token")
+            or request.query_params.get("t")
+            or (request.cookies.get("klipku_session") if config.WEB else None)
+        )
+        if not _token_ok(got):
             return JSONResponse({"detail": "token salah"}, status_code=401)
     try:
         return await call_next(request)
@@ -90,6 +105,10 @@ def health():
         opencv = f"error: {e}"
     return {
         "app": VERSION,
+        "channel": config.VERSION_META.get("channel", "engineering-preview"),
+        "fork_repo": config.FORK_REPO,
+        "upstream_repo": config.UPSTREAM_REPO,
+        "license_status": config.LICENSE_STATUS,
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "engine_dir": str(config.ENGINE),
@@ -165,6 +184,7 @@ class SettingsIn(BaseModel):
     proxy_url: str | None = None
     whisper_gpu: bool | None = None
     yt_vtt_fast: bool | None = None
+    local_only: bool | None = None
 
 
 @app.get("/themes")
@@ -187,7 +207,9 @@ def list_subtitle_themes():
 def get_settings():
     import fetch
     import fetch_fallback
+    import model_manager
     import outro_engine
+    import resource_manager
     import whisper_local
     st = db.get_settings()
     st["output_dir_effective"] = str(pipeline.output_root())
@@ -197,6 +219,9 @@ def get_settings():
     st["cookies_file"] = fetch.cookies_file_info(COOKIES_FILE)
     st["whisper"] = whisper_local.status()
     st["whisper_cuda_ready"] = whisper_local.cuda_available()
+    st["models"] = model_manager.catalog_status()
+    st["resources"] = resource_manager.snapshot()
+    st["last_ai_route"] = ai_router.last_route()
     return {
         "settings": st,
         "keys": keys.status(PROVIDERS),
@@ -1543,6 +1568,24 @@ def clip_scene_strip(cid: str, count: int = 8):
 def offline_ai_status():
     import offline_llm
     return offline_llm.status()
+
+
+@app.get("/system/resources")
+def system_resources():
+    import resource_manager
+    return {"resources": resource_manager.snapshot()}
+
+
+@app.get("/models/status")
+def models_status():
+    import model_manager
+    return model_manager.catalog_status()
+
+
+@app.post("/models/silueta/install")
+def install_silueta_model():
+    import model_manager
+    return model_manager.start_install_silueta()
 
 
 @app.post("/offline-ai/start")

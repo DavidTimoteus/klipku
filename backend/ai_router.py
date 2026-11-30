@@ -19,6 +19,7 @@ _state_lock = threading.Lock()
 _key_cooldowns: dict[tuple[str, str], float] = {}
 _provider_down: dict[str, float] = {}
 _live_models: dict[str, tuple[float, list[str]]] = {}
+_last_route: dict = {}
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _SKIP_MODEL_SUBSTRS = (
@@ -193,16 +194,36 @@ def select_model(
 
 
 def get_fallback_chain(primary: str, settings: dict | None = None) -> list[str]:
-    """Bangun urutan provider [primary, fallback1, fallback2, ...]."""
+    """Bangun urutan provider [primary, fallback1, ...] dengan penghormatan mode local_only."""
     st = settings if settings is not None else db.get_settings()
+    local_only = bool(st.get("local_only", False))
     chain = [primary] if primary in PROVIDERS else []
-    if not st.get("fallback_enabled", True):
-        return chain
-    order = list(st.get("fallback_order") or DEFAULT_FALLBACK_ORDER) + list(DEFAULT_FALLBACK_ORDER)
-    for p in order:
-        if p in PROVIDERS and p not in chain:
-            chain.append(p)
+    if st.get("fallback_enabled", True):
+        order = list(st.get("fallback_order") or DEFAULT_FALLBACK_ORDER) + list(DEFAULT_FALLBACK_ORDER)
+        for p in order:
+            if p in PROVIDERS and p not in chain:
+                chain.append(p)
+    if local_only:
+        chain = [p for p in chain if is_local_url(get_base_url(p, st))]
     return chain
+
+
+def last_route() -> dict:
+    with _state_lock:
+        return dict(_last_route)
+
+
+def _record_route(prov: str, model: str, local: bool, fallback_used: bool):
+    with _state_lock:
+        _last_route.clear()
+        _last_route.update({
+            "provider": prov,
+            "label": PROVIDERS[prov]["label"],
+            "model": model,
+            "local": local,
+            "fallback_used": fallback_used,
+            "at": round(time.time(), 2),
+        })
 
 
 def provider_keys(provider: str, explicit_key: str | None = None) -> list[str]:
@@ -255,9 +276,35 @@ def _single_completion(base: str, provider: str, model: str, key: str, system: s
     return httpx.post(base + "/chat/completions", json=body, headers=headers, timeout=timeout)
 
 
+def _classify_http_error(prov: str, key: str, key_tag: str, model: str, r: httpx.Response) -> tuple[str, bool]:
+    """Klasifikasi ketat HTTP error (401 key invalid, 403 geo/policy, 404 model, 429 rate-limit)."""
+    label = PROVIDERS[prov]["label"]
+    msg = _err_message(r)
+    low = msg.lower()
+    if r.status_code == 429:
+        try:
+            wait = float(r.headers.get("retry-after", "60") or 60)
+        except ValueError:
+            wait = 60.0
+        _mark_key_cooldown(prov, key, min(max(wait, 15.0), 180.0))
+        return f"{label} ({key_tag}) kena limit HTTP 429 (cooldown {int(min(max(wait, 15.0), 180.0))}s)", True
+    if r.status_code == 401:
+        _mark_key_cooldown(prov, key, 3600.0)
+        return f"{label} ({key_tag}) ditolak HTTP 401 (key tidak valid/kedaluwarsa)", True
+    if r.status_code == 403:
+        if any(tok in low for tok in ("region", "country", "location", "unsupported", "policy", "forbidden")):
+            _mark_provider_down(prov, 300.0)
+            return f"{label} diblokir wilayah/kebijakan HTTP 403: {msg}", False
+        _mark_key_cooldown(prov, key, 600.0)
+        return f"{label} ({key_tag}) ditolak HTTP 403: {msg}", True
+    if r.status_code == 404:
+        return f"{label} ({model}) HTTP 404 (model tidak ditemukan, key tetap aktif): {msg}", False
+    return f"{label} ({model}) HTTP {r.status_code}: {msg}", False
+
+
 def _try_key(base: str, local: bool, prov: str, model: str, key: str, key_tag: str,
              system: str, user: str, json_mode: bool, timeout: httpx.Timeout, job) -> tuple[str | None, str | None, bool]:
-    """Coba 1 key. Return (content, error_msg, rotated_hint)."""
+    """Coba 1 key dengan klasifikasi error ketat. Return (content, error_msg, rotated_hint)."""
     label = PROVIDERS[prov]["label"]
     use_json = json_mode
     for attempt in range(2):
@@ -271,13 +318,6 @@ def _try_key(base: str, local: bool, prov: str, model: str, key: str, key_tag: s
         except httpx.HTTPError as e:
             return None, f"{label} ({key_tag}): {e.__class__.__name__}", False
 
-        if r.status_code == 429:
-            wait = float(r.headers.get("retry-after", "60") or 60)
-            _mark_key_cooldown(prov, key, min(max(wait, 15.0), 120.0))
-            return None, f"{label} ({key_tag}) kena limit 429", True
-        if r.status_code in (401, 403):
-            _mark_key_cooldown(prov, key, 600.0)
-            return None, f"{label} ({key_tag}) ditolak (HTTP {r.status_code})", True
         if r.status_code == 400 and use_json and any(t in r.text for t in _JSON_MODE_ERRORS):
             use_json = False
             continue
@@ -288,7 +328,8 @@ def _try_key(base: str, local: bool, prov: str, model: str, key: str, key_tag: s
             time.sleep(2.0)
             continue
         if r.status_code >= 400:
-            return None, f"{label} ({model}) HTTP {r.status_code}: {_err_message(r)}", False
+            err, rotate = _classify_http_error(prov, key, key_tag, model, r)
+            return None, err, rotate
         try:
             content = (r.json()["choices"][0]["message"].get("content") or "").strip()
         except Exception as e:  # noqa: BLE001
@@ -354,12 +395,13 @@ def chat_routed(
             tag = f"key #{ki + 1}/{len(ordered)}" if len(ordered) > 1 else "key utama"
             content, err, rotate = _try_key(base, local, prov, chosen, cand_key, tag, system, user, json_mode, timeout, job)
             if content:
+                _record_route(prov, chosen, local, pi > 0)
                 return content
             if err:
                 errors.append(err)
                 if rotate and ki + 1 < len(ordered):
                     _emit_log(emit, f"{err} -> rotasi ke key #{ki + 2}/{len(ordered)}")
-            if local and _provider_is_down(prov):
+            if _provider_is_down(prov):
                 break
 
     summary = "; ".join(errors[-4:]) if errors else "Tidak ada provider/API key yang tersedia."

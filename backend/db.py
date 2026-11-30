@@ -1,9 +1,11 @@
 """Akses SQLite. Satu koneksi per thread, WAL mode, foreign keys ON."""
 import json
+import shutil
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from config import DATA, DB_PATH, SCHEMA
 
@@ -51,6 +53,10 @@ _SESSION_MIGRATIONS = (
     ("heatmap", "ALTER TABLE sessions ADD COLUMN heatmap TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(heatmap))"),
 )
 
+_TRANSCRIPT_MIGRATIONS = (
+    ("rev", "ALTER TABLE transcripts ADD COLUMN rev INTEGER NOT NULL DEFAULT 1"),
+)
+
 _CLIP_MIGRATIONS = (
     ("format_options", "ALTER TABLE clips ADD COLUMN format_options TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(format_options))"),
     ("title_overlay", "ALTER TABLE clips ADD COLUMN title_overlay INTEGER NOT NULL DEFAULT 0 CHECK (title_overlay IN (0,1))"),
@@ -68,21 +74,68 @@ _CLIP_MIGRATIONS = (
     ("word_timings", "ALTER TABLE clips ADD COLUMN word_timings TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_timings))"),
     ("sub_pos", "ALTER TABLE clips ADD COLUMN sub_pos TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(sub_pos))"),
     ("outro_on", "ALTER TABLE clips ADD COLUMN outro_on INTEGER"),
+    ("transcript_rev", "ALTER TABLE clips ADD COLUMN transcript_rev INTEGER NOT NULL DEFAULT 1"),
 )
+
+SCHEMA_VERSION = "2026.11.v5_hardening_1"
+
+
+def backup_db_before_migration(db_path: Path | None = None) -> Path | None:
+    """Buat snapshot backup otomatis sebelum migrasi skema berjalan (simpan maks 3 snapshot terbaru)."""
+    src = Path(db_path) if db_path is not None else DB_PATH
+    if not src.is_file() or src.stat().st_size == 0:
+        return None
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dst = src.with_name(f"{src.name}.bak.{stamp}")
+    try:
+        shutil.copy2(src, dst)
+        baks = sorted(src.parent.glob(f"{src.name}.bak.*"))
+        for old in baks[:-3]:
+            old.unlink(missing_ok=True)
+        return dst
+    except OSError:
+        return None
+
+
+def _ensure_migrations_table(c):
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations ("
+        "version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+
+
+def _pending_column_migrations(c) -> list[str]:
+    ddls: list[str] = []
+    for table, migs in (("sessions", _SESSION_MIGRATIONS), ("transcripts", _TRANSCRIPT_MIGRATIONS), ("clips", _CLIP_MIGRATIONS)):
+        existing = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        for col, ddl in migs:
+            if col not in existing:
+                ddls.append(ddl)
+    return ddls
 
 
 def _migrate(c):
-    """Tambah kolom baru ke DB versi lama (ALTER TABLE ADD COLUMN aman dijalankan ulang)."""
-    scols = {r[1] for r in c.execute("PRAGMA table_info(sessions)")}
-    for col, ddl in _SESSION_MIGRATIONS:
-        if col not in scols:
+    """Jalankan migrasi skema secara terukur dengan snapshot backup & pencatatan schema_migrations."""
+    _ensure_migrations_table(c)
+    pending = _pending_column_migrations(c)
+    applied = {r[0] for r in c.execute("SELECT version FROM schema_migrations")}
+    if pending or SCHEMA_VERSION not in applied:
+        backup_db_before_migration()
+        for ddl in pending:
             c.execute(ddl)
-    cols = {r[1] for r in c.execute("PRAGMA table_info(clips)")}
-    for col, ddl in _CLIP_MIGRATIONS:
-        if col not in cols:
-            c.execute(ddl)
-    c.commit()
+        c.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+            (SCHEMA_VERSION, now()),
+        )
+        c.commit()
     _migrate_sessions_duration_check(c)
+
+
+def is_clip_transcript_stale(clip_row: dict | None, transcript_row: dict | None) -> bool:
+    """Deteksi apakah override kata/timing pada klip berasal dari revisi transkrip lama."""
+    if not clip_row or not transcript_row:
+        return False
+    return int(clip_row.get("transcript_rev") or 1) != int(transcript_row.get("rev") or 1)
 
 
 def _migrate_sessions_duration_check(c):
@@ -209,6 +262,7 @@ DEFAULT_SETTINGS = {
     "proxy_url": "",
     "whisper_gpu": True,
     "yt_vtt_fast": True,
+    "local_only": False,
 }
 
 

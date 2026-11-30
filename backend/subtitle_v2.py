@@ -420,7 +420,8 @@ def _find_preview_frame(chunks, preview_t: float, width: int, height: int, posit
 def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id: str,
                                overrides=None, word_styles=None, positions=None,
                                style_pos_y=0.70, censor_enabled=True, preview_t: float | None = None,
-                               motion_preset: str = "kacaunk_duo_alt", word_timings=None, sub_pos=None):
+                               motion_preset: str = "kacaunk_duo_alt", word_timings=None, sub_pos=None,
+                               roi_out: dict | None = None):
     """Bangun overlay 30fps sub-pixel lossless MOV (qtrle) atau 1 PNG preview untuk mode gloss_v2."""
     import motion_v3
     theme = load_theme(theme_id)
@@ -440,7 +441,11 @@ def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id:
 
     bundles = _build_chunk_bundles(chunks, width, height, positions, style_pos_y, theme, word_styles or {}, sub_pos)
     out_mov = ov_dir / "sub_overlay_30fps.mov"
-    motion_v3.render_overlay_mov_30fps(bundles, width, height, total_dur, preset, theme, out_mov)
+    if roi_out is not None:
+        _, (rx, ry, rw, rh) = motion_v3.render_overlay_mov_30fps_roi(bundles, width, height, total_dur, preset, theme, out_mov)
+        roi_out.update({"x": rx, "y": ry, "w": rw, "h": rh})
+    else:
+        motion_v3.render_overlay_mov_30fps(bundles, width, height, total_dur, preset, theme, out_mov)
     return out_mov, beeps
 
 

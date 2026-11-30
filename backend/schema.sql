@@ -20,7 +20,7 @@ CREATE TABLE sessions (
   fps           REAL,
   audio_track   INTEGER NOT NULL DEFAULT 0,
   language      TEXT,                 -- 'id' | 'en' | 'mixed' | NULL (auto)
-  provider      TEXT NOT NULL,        -- 'groq' | 'gemini' | 'openrouter'
+  provider      TEXT NOT NULL,        -- 'gemini' | 'openrouter' | 'offline_ai' | '9router' | 'opencode' | 'openrouter_local' | 'groq' | 'custom'
   model         TEXT NOT NULL,
   transcribe_mode TEXT NOT NULL CHECK (transcribe_mode IN ('offline','online')),
   clip_count    INTEGER NOT NULL DEFAULT 5 CHECK (clip_count BETWEEN 1 AND 10),
@@ -42,9 +42,10 @@ CREATE INDEX sessions_stage_idx ON sessions (stage);
 -- words = [{"t":"halo","s":1.20,"e":1.48,"p":0.93}], segments = [{"s":..,"e":..,"text":..}]
 CREATE TABLE transcripts (
   session_id  TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-  engine      TEXT NOT NULL,          -- 'faster-whisper:small' | 'groq:whisper-large-v3-turbo'
+  engine      TEXT NOT NULL,          -- 'faster-whisper:turbo:cuda' | 'groq:whisper-large-v3-turbo' | 'youtube:vtt'
   words       TEXT NOT NULL CHECK (json_valid(words)),
   segments    TEXT NOT NULL CHECK (json_valid(segments)),
+  rev         INTEGER NOT NULL DEFAULT 1,
   created_at  TEXT NOT NULL
 );
 
@@ -92,6 +93,17 @@ CREATE TABLE clips (
   segments      TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(segments)), -- potongan kompilasi [{"s":..,"e":..,"note":..}]
   caption_style_id TEXT REFERENCES caption_styles(id) ON DELETE SET NULL,
   caption_overrides TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(caption_overrides)), -- {"word_idx": "teks baru"}
+  word_styles   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_styles)),
+  word_timings  TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_timings)),
+  sub_pos       TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(sub_pos)),
+  subtitle_engine TEXT,
+  subtitle_theme TEXT,
+  subtitle_motion TEXT,
+  vfx_peak_flash INTEGER,
+  vfx_sfx_hits  INTEGER,
+  outro_on      INTEGER,
+  transcript_rev INTEGER NOT NULL DEFAULT 1,
+  format_options TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(format_options)),
   gaming_split  REAL NOT NULL DEFAULT 0.40 CHECK (gaming_split BETWEEN 0.25 AND 0.60), -- tinggi bagian muka
   gaming_crop   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(gaming_crop)), -- {"mode":"auto|manual","facecam":[x,y,w,h],"gameplay":[x,y,w,h]}
   resolution    TEXT NOT NULL DEFAULT '1080p' CHECK (resolution IN ('720p','1080p','2k','4k')),
