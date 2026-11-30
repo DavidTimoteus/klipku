@@ -186,6 +186,8 @@ DEFAULT_SETTINGS = {
     "audio_loudnorm": True,
     "censor_beep": True,
     "proxy_url": "",
+    "whisper_gpu": True,
+    "yt_vtt_fast": True,
 }
 
 

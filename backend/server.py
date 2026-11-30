@@ -145,6 +145,8 @@ class SettingsIn(BaseModel):
     audio_loudnorm: bool | None = None
     censor_beep: bool | None = None
     proxy_url: str | None = None
+    whisper_gpu: bool | None = None
+    yt_vtt_fast: bool | None = None
 
 
 @app.get("/themes")
@@ -165,6 +167,7 @@ def get_settings():
     st["watermark_image"] = pipeline.WATERMARK_IMG.exists()
     st["cookies_file"] = fetch.cookies_file_info(COOKIES_FILE)
     st["whisper"] = whisper_local.status()
+    st["whisper_cuda_ready"] = whisper_local.cuda_available()
     return {
         "settings": st,
         "keys": keys.status(PROVIDERS),
@@ -520,6 +523,8 @@ class SessionIn(BaseModel):
     gaming_split: GamingSplit | None = None
     language: str | None = None
     caption_style_id: str | None = None
+    subtitle_engine: str | None = None
+    subtitle_theme: str | None = None
     title_overlay: bool = False
     hook_clip_on: bool = False
     prompt: str | None = None

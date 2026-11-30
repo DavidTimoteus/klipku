@@ -7,8 +7,10 @@
 > - **On-Demand Offline CUDA LLM (`backend/offline_llm.py`):** Integrasi `llama.cpp` (`llama-server` GPU CUDA) + model GGUF ringan (`Qwen3-4B-Q4_K_M`) yang menyala otomatis saat dibutuhkan dan auto-unload saat idle untuk menghemat RAM/VRAM.
 > - **Sistem Subtitle Terpadu v2 (`backend/subtitle_v2.py`, `themes/*.json`):** Engine dual-mode **`gloss_v2`** (3-stop vertical gradient + outer stroke + bloom Gaussian + drop shadow + pop scale) dan **`ass_v2`**, 4 tema token JSON tervalidasi (`kacaunk`, `neon-biru`, `merah-gta`, `mono-putih`), **pewarnaan kata fleksibel berbasis posisi (Hero by Position)** langsung dari Editor, serta **auto-sensor kata + audio beep 1000 Hz**.
 > - **Auto-Thumbnail Studio Pro (`backend/thumbnail.py`):** Pemilihan frame terbaik otomatis (OpenCV YuNet face detection + Laplacian sharpness + exposure), 4 template viral (`viral_bold`, `shorts_cover`, `podcast_clean`, `cinematic_blur`), rasio `9:16` (`1080×1920`) & `16:9` (`1280×720`), dan highlight kata `*kata*` bergaya GlossWord.
+> - **High-Speed Transcription (`backend/whisper_local.py`, `backend/transcribe_fast.py`):** Akselerasi **GPU CUDA (`int8_float16`) + `BatchedInferencePipeline`** untuk `faster-whisper` (dengan fallback mulus ke CPU), **Fast-Track YouTube VTT `<c>`** (~2–5 detik untuk video YouTube 1–2 jam), serta **cache transkrip lokal** instan.
+> - **Studio Tabbed UI/UX Redesign (`ui/`):** Redesain 100% theme-aware (`Obsidian Dark`, `Liquid Glass`, `Studio Light`) dengan **4 Tab Editor** (`Subtitle & Warna` · `Layout & Trim` · `Thumbnail` · `Ekspor`), **4 Sub-Tab Pengaturan** (`AI & Fallback` · `Render & Subtitle` · `Transkrip` · `Sistem & Cookies`), Accordion Provider Cards, Visual Fallback Chain (`←`/`→`), 4 Kartu Tema Subtitle v2, dan **Live GlossWord CSS Preview** real-time di video stage.
 > - **GPU Hardware Encoding & Audio Broadcast (`backend/render.py`):** Auto-deteksi encoder GPU (`h264_nvenc` / `h264_qsv` / `h264_amf`, fallback mulus ke `libx264`) dan normalisasi audio EBU R128 `-14 LUFS` (`loudnorm`).
-> - **Automated Verification:** Dilengkapi test suite `test_ai_router.py`, `test_subtitle_v2_e2e.py`, dan `test_offline_and_thumb.py`.
+> - **Automated Verification:** Dilengkapi test suite `test_ai_router.py`, `test_subtitle_v2_e2e.py`, `test_offline_and_thumb.py`, dan `test_perf_and_cuda.py`.
 
 ---
 

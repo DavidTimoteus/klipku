@@ -30,6 +30,72 @@ let settingsCache = null;
 let ready = { ok: false, missing: [] };
 
 const FORMAT_LABEL = { face916: 'Face 9:16', gaming916: 'Gaming', blurbg916: 'Blur BG', square: 'Square', landscape: 'Landscape' };
+const V2_THEMES = {
+  kacaunk: { name: 'Kacaunk', sub: 'Kanit Italic · Emas', active: ['#FFF8BE', '#FFE100', '#FF8E00'], hero: ['#FFFFFF', '#FFE500', '#FF6200'], settled: ['#FFFFFF', '#F2F6FC', '#DAE2F0'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#000000', font: '"Kanit", "Poppins ExtraBold", sans-serif', italic: true },
+  'neon-biru': { name: 'Neon Biru', sub: 'Cyan · Hero Hijau', active: ['#D9FBFF', '#45E0FF', '#0077FF'], hero: ['#FFFFFF', '#9BFF57', '#00B140'], settled: ['#FFFFFF', '#EBF3FF', '#C9D8EE'], accent: ['#FFF8BE', '#FFE100', '#FF8E00'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#070B18', font: '"Kanit", "Poppins ExtraBold", sans-serif', italic: true },
+  'merah-gta': { name: 'Merah GTA', sub: 'Merah · Hero Emas', active: ['#FFE0D6', '#FF5238', '#C80018'], hero: ['#FFFFFF', '#FFE500', '#FF6200'], settled: ['#FFFFFF', '#F5F2F2', '#DFD6D6'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFF0F0', '#FF1E42', '#880015'], stroke: '#0A0404', font: '"Kanit", "Poppins ExtraBold", sans-serif', italic: true },
+  'mono-putih': { name: 'Mono Putih', sub: 'Clean Broadcast', active: ['#FFFFFF', '#FFFFFF', '#E6ECF5'], hero: ['#FFF8BE', '#FFE100', '#FF8E00'], settled: ['#D8DEE9', '#C5CEDB', '#AEB8C7'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#000000', font: '"Poppins ExtraBold", sans-serif', italic: false },
+};
+let createSubEngine = 'gloss_v2';
+let createSubTheme = 'kacaunk';
+let _kanitLoaded = false;
+
+function ensureKanitFont() {
+  if (_kanitLoaded || !B) return;
+  _kanitLoaded = true;
+  const st = document.createElement('style');
+  st.textContent = `@font-face { font-family: "Kanit"; src: url("${B.url}/fonts/Kanit-BlackItalic.ttf?t=${encodeURIComponent(B.token)}") format("truetype"); font-weight: 900; font-style: italic; font-display: swap; }`;
+  document.head.append(st);
+}
+
+function initTabBars() {
+  document.querySelectorAll('.tabbar[data-tabs]').forEach((bar) => {
+    const btns = [...bar.querySelectorAll('.tab-btn')];
+    btns.forEach((btn) => {
+      btn.onclick = () => {
+        const target = btn.dataset.tab;
+        btns.forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle('on', on);
+          const pane = $(b.dataset.tab);
+          if (pane) pane.classList.toggle('on', on);
+        });
+        if (target === 'ed-tab-layout') { gcRenderBoxes(); drawOverlay(); }
+      };
+    });
+  });
+}
+
+function renderV2ThemeCards(boxId, activeId, onPick) {
+  const box = $(boxId);
+  if (!box) return;
+  box.innerHTML = '';
+  for (const [tid, th] of Object.entries(V2_THEMES)) {
+    const grad = `linear-gradient(180deg, ${th.active.join(', ')})`;
+    const sample = el('div', { class: 'tc-sample', style: `font-family:${th.font};font-style:${th.italic ? 'italic' : 'normal'}` },
+      el('span', { style: `color:#fff;-webkit-text-stroke:1px ${th.stroke}` }, 'KATA '),
+      el('span', { style: `background:${grad};-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;filter:drop-shadow(0 0 6px ${th.active[1]}88)` }, 'AKTIF'));
+    const card = el('button', { type: 'button', class: `theme-card${tid === activeId ? ' on' : ''}`, onclick: () => onPick(tid) },
+      sample, el('span', { class: 'tc-name' }, th.name), el('span', { class: 'tc-sub' }, th.sub));
+    box.append(card);
+  }
+}
+
+function syncCreateSubtitleUi() {
+  ensureKanitFont();
+  const isClassic = createSubEngine === 'classic';
+  if ($('create-v2-themes')) $('create-v2-themes').classList.toggle('hidden', isClassic);
+  if ($('create-presets')) $('create-presets').classList.toggle('hidden', !isClassic);
+  document.querySelectorAll('#create-sub-engine button').forEach((b) => b.classList.toggle('on', b.dataset.v === createSubEngine));
+  renderV2ThemeCards('create-v2-themes', createSubTheme, (tid) => {
+    createSubTheme = tid;
+    syncCreateSubtitleUi();
+  });
+}
+document.querySelectorAll('#create-sub-engine button').forEach((b) => {
+  b.onclick = () => { createSubEngine = b.dataset.v; syncCreateSubtitleUi(); };
+});
+initTabBars();
 const STAGES = ['fetch', 'transcribe', 'detect', 'render'];
 const STAGE_LABEL = { queued: 'Menunggu antrian', fetch: 'Ambil video', transcribe: 'Transkrip', detect: 'Cari momen', render: 'Render', done: 'Selesai', error: 'Gagal', cancelled: 'Dibatalkan' };
 // bobot tiap tahap terhadap total progres (render paling lama)
@@ -234,6 +300,12 @@ async function refreshRunNote() {
   try {
     const st = await api('/settings');
     settingsCache = st;
+    ensureKanitFont();
+    if (!document.querySelector('#create-v2-themes .theme-card')) {
+      createSubEngine = st.settings.subtitle_engine || 'gloss_v2';
+      createSubTheme = st.settings.subtitle_theme || 'kacaunk';
+      syncCreateSubtitleUi();
+    }
     const p = st.settings.provider;
     const pMeta = (st.providers && st.providers[p]) || {};
     const offline = st.settings.transcribe_mode === 'offline';
@@ -276,6 +348,8 @@ $('run').onclick = async () => {
       subtitle_on: $('subs').checked,
       gaming_split: Number($('split').value) / 100,
       caption_style_id: createStyleId,
+      subtitle_engine: createSubEngine,
+      subtitle_theme: createSubTheme,
       title_overlay: $('title-ov').checked,
       hook_clip_on: $('hook-clip').checked,
       prompt: $('prompt').value.trim() || null,
@@ -664,6 +738,59 @@ async function loadSettings() {
       toast($('set-proxy-url').value.trim() ? 'Proxy disimpan.' : 'Proxy dihapus.');
     };
   }
+  if ($('set-yt-vtt')) {
+    $('set-yt-vtt').checked = st.settings.yt_vtt_fast !== false;
+    $('set-yt-vtt').onchange = async () => {
+      await api('/settings', { method: 'PUT', body: { yt_vtt_fast: $('set-yt-vtt').checked } });
+      toast($('set-yt-vtt').checked ? 'Fast-Track YouTube VTT diaktifkan.' : 'Fast-Track YouTube VTT dimatikan.');
+    };
+  }
+  if ($('set-whisper-gpu')) {
+    $('set-whisper-gpu').checked = st.settings.whisper_gpu !== false;
+    $('set-whisper-gpu').onchange = async () => {
+      await api('/settings', { method: 'PUT', body: { whisper_gpu: $('set-whisper-gpu').checked } });
+      toast($('set-whisper-gpu').checked ? 'Whisper GPU CUDA diaktifkan.' : 'Whisper dipaksa CPU.');
+    };
+    const badge = $('whisper-cuda-badge');
+    if (badge) {
+      const ok = Boolean(st.settings.whisper_cuda_ready);
+      badge.textContent = ok ? 'RTX CUDA Siap' : 'CPU Only';
+      badge.className = `prov-badge ${ok ? 'ok' : ''}`;
+    }
+  }
+  renderV2ThemeCards('set-v2-themes', st.settings.subtitle_theme || 'kacaunk', async (tid) => {
+    if ($('set-sub-theme')) $('set-sub-theme').value = tid;
+    await api('/settings', { method: 'PUT', body: { subtitle_theme: tid } });
+    createSubTheme = tid;
+    syncCreateSubtitleUi();
+    toast(`Tema default diatur ke ${V2_THEMES[tid]?.name || tid}.`);
+    loadSettings();
+  });
+
+  // Visual Fallback Chain with ← / → reorder buttons
+  const fbBox = $('fb-chain');
+  if (fbBox) {
+    fbBox.innerHTML = '';
+    const order = (st.settings.fallback_order && st.settings.fallback_order.length)
+      ? st.settings.fallback_order.filter((x) => st.providers[x])
+      : Object.keys(st.providers);
+    const saveOrder = async (next) => {
+      await api('/settings', { method: 'PUT', body: { fallback_order: next } });
+      toast('Urutan cadangan AI diperbarui.');
+      await loadSettings();
+    };
+    order.forEach((pid, idx) => {
+      const lbl = (st.providers[pid] && st.providers[pid].label) || pid;
+      const leftBtn = el('button', { type: 'button', title: 'Geser ke prioritas lebih tinggi', disabled: idx === 0, onclick: () => {
+        const next = [...order]; [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]]; saveOrder(next);
+      } }, '←');
+      const rightBtn = el('button', { type: 'button', title: 'Geser ke prioritas lebih rendah', disabled: idx === order.length - 1, onclick: () => {
+        const next = [...order]; [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]]; saveOrder(next);
+      } }, '→');
+      fbBox.append(el('div', { class: 'fb-item' }, el('span', { class: 'fb-num' }, `${idx + 1}.`), el('span', {}, lbl), leftBtn, rightBtn));
+    });
+  }
+
   if ($('offline-ai-status')) {
     const refreshOffline = async () => {
       try {
@@ -689,58 +816,84 @@ async function loadSettings() {
     };
   }
 
-  const keys = $('keys');
-  keys.innerHTML = '';
+  const cloudBox = $('keys-cloud');
+  const localBox = $('keys-local');
+  if (cloudBox) cloudBox.innerHTML = '';
+  if (localBox) localBox.innerHTML = '';
   const pools = st.key_pools || {};
   for (const [k, p] of Object.entries(st.providers)) {
+    if (k === 'offline_ai') continue;
     const info = pools[k] || { count: st.keys[k] ? 1 : 0, masked: [], key_optional: !!p.key_optional };
-    const ph = info.count > 0
-      ? `${info.count} key tersimpan (tempel untuk mengganti, atau klik + Tambah)`
-      : (p.key_optional ? 'opsional untuk gateway lokal (bisa dikosongkan)' : 'tempel 1 atau banyak API key (1 per baris / koma)');
-    const inp = el('textarea', { rows: 2, placeholder: ph, autocomplete: 'off', style: 'resize:vertical;min-height:38px;font-family:monospace;font-size:12px' });
-    const badgeText = info.count > 0 ? `${info.count} key aktif` : (p.key_optional ? 'opsional (lokal)' : 'kosong');
-    const stat = el('span', { class: `st ${info.count > 0 || p.key_optional ? 'ok' : 'hint'}`, title: (info.masked || []).join('\n') }, badgeText);
-    const linkEl = p.key_url ? el('a', { href: '#', class: 'hint', onclick: (ev) => { ev.preventDefault(); K.openExternal(p.key_url); } }, 'buka') : '';
-    const rowChildren = [
-      el('span', {}, p.label, ' ', linkEl),
-      inp,
-      el('button', { class: 'ghost sm', title: 'Ganti seluruh key dengan isi kotak (kosongkan untuk hapus)', onclick: async () => {
+    const isLocal = Boolean(p.key_optional);
+    const badgeText = info.count > 0 ? `${info.count} key aktif` : (isLocal ? 'Lokal · opsional' : 'Kosong');
+    const dotCls = info.count > 0 ? 'ok' : (isLocal ? 'warn' : '');
+    const stat = el('span', { class: `prov-badge ${info.count > 0 ? 'ok' : ''}` }, badgeText);
+
+    const body = el('div', { class: 'prov-body collapsed' });
+    const toggleBtn = el('button', { type: 'button', class: 'ghost xs', onclick: () => {
+      const open = body.classList.toggle('collapsed');
+      toggleBtn.textContent = open ? 'Atur ▾' : 'Tutup ▴';
+    } }, 'Atur ▾');
+
+    const testBtn = el('button', { type: 'button', class: 'ghost xs', onclick: async () => {
+      stat.textContent = 'mengecek…'; stat.className = 'prov-badge';
+      try {
+        const r = await api(`/settings/test-key/${k}`, { method: 'POST' });
+        stat.textContent = r.message; stat.className = `prov-badge ${r.ok ? 'ok' : 'bad'}`;
+        if (r.ok && $('provider').value === k) fetchProviderModels(k, true);
+      } catch (e) { stat.textContent = e.message; stat.className = 'prov-badge bad'; }
+    } }, 'Tes');
+
+    const head = el('div', { class: 'prov-head' },
+      el('div', { class: 'prov-title' }, el('span', { class: `prov-dot ${dotCls}` }), el('span', {}, p.label)),
+      el('div', { class: 'row', style: 'gap:6px' }, stat, testBtn, toggleBtn));
+
+    if (info.masked && info.masked.length) {
+      const chips = el('div', { class: 'key-chips mt-s' });
+      info.masked.forEach((mk, idx) => {
+        chips.append(el('span', { class: 'key-chip' }, mk, el('button', { type: 'button', title: 'Hapus key ini', onclick: async () => {
+          await api(`/settings/keys/${k}/${idx}`, { method: 'DELETE' });
+          toast(`Key #${idx + 1} ${p.label} dihapus.`);
+          await loadSettings(); refreshRunNote();
+        } }, '×')));
+      });
+      body.append(chips);
+    }
+
+    const inp = el('textarea', {
+      rows: 2, autocomplete: 'off',
+      placeholder: info.count > 0 ? 'Tempel key baru (1 per baris) untuk mengganti atau + Tambah' : (isLocal ? 'Opsional — isi jika gateway lokal memerlukan Bearer token' : 'Tempel 1 atau banyak API key (1 per baris / koma)'),
+    });
+    const actions = el('div', { class: 'row wrap' },
+      el('button', { type: 'button', class: 'ghost sm', onclick: async () => {
         try {
           const val = inp.value.trim();
           await api(`/settings/keys/${k}`, { method: 'PUT', body: { key: val } });
           delete DYNAMIC_MODELS[k];
-          if (!val) toast(`Key ${p.label} dihapus.`);
-          else toast(`Pool key ${p.label} disimpan.`);
-          await loadSettings();
-          refreshRunNote();
+          toast(val ? `Pool key ${p.label} disimpan.` : `Semua key ${p.label} dihapus.`);
+          await loadSettings(); refreshRunNote();
         } catch (e) { toast(e.message, true); }
       } }, 'Simpan'),
-      el('button', { class: 'ghost sm', title: 'Tambahkan key baru ke pool tanpa menghapus yang sudah ada', onclick: async () => {
+      el('button', { type: 'button', class: 'ghost sm', onclick: async () => {
         try {
           const val = inp.value.trim();
           if (!val) return toast('Tempel minimal 1 API key untuk ditambahkan.', true);
           await api(`/settings/keys/${k}/add`, { method: 'POST', body: { key: val } });
           delete DYNAMIC_MODELS[k];
           toast(`Key ditambahkan ke pool ${p.label}.`);
-          await loadSettings();
-          refreshRunNote();
+          await loadSettings(); refreshRunNote();
         } catch (e) { toast(e.message, true); }
-      } }, '+ Tambah'),
-      el('button', { class: 'ghost sm', onclick: async () => {
-        stat.textContent = 'mengecek…';
-        const r = await api(`/settings/test-key/${k}`, { method: 'POST' });
-        stat.textContent = r.message; stat.className = `st ${r.ok ? 'ok' : 'bad'}`;
-        if (r.ok && $('provider').value === k) fetchProviderModels(k, true);
-      } }, 'Tes'),
-      stat,
-    ];
-    keys.append(el('div', { class: 'keyrow' }, ...rowChildren));
-    if (p.key_optional) {
-      const baseInp = el('input', { type: 'text', value: p.base || '', placeholder: 'http://127.0.0.1:20261/v1', style: 'flex:1;font-family:monospace;font-size:12px' });
-      keys.append(el('div', { class: 'row', style: 'gap:8px;margin:-4px 0 10px 0;padding-left:8px;opacity:0.9' },
-        el('span', { class: 'hint', style: 'font-size:11.5px;min-width:90px' }, `Endpoint ${p.label}:`),
+      } }, '+ Tambah'));
+    if (p.key_url) {
+      actions.append(el('a', { href: '#', class: 'hint', style: 'margin-left:auto', onclick: (ev) => { ev.preventDefault(); K.openExternal(p.key_url); } }, 'Buka halaman key ↗'));
+    }
+    body.append(inp, actions);
+
+    if (isLocal) {
+      const baseInp = el('input', { type: 'text', value: p.base || '', placeholder: 'http://127.0.0.1:20261/v1', style: 'flex:1;font-family:ui-monospace,Consolas,monospace;font-size:12px' });
+      body.append(el('div', { class: 'row wrap' },
         baseInp,
-        el('button', { class: 'ghost xs', onclick: async () => {
+        el('button', { type: 'button', class: 'ghost xs', onclick: async () => {
           try {
             await api('/settings', { method: 'PUT', body: { provider_bases: { [k]: baseInp.value.trim() } } });
             delete DYNAMIC_MODELS[k];
@@ -749,6 +902,10 @@ async function loadSettings() {
           } catch (e) { toast(e.message, true); }
         } }, 'Set URL')));
     }
+
+    const card = el('div', { class: 'prov-card' }, head, body);
+    if (isLocal && localBox) localBox.append(card);
+    else if (cloudBox) cloudBox.append(card);
   }
 }
 
@@ -1420,8 +1577,10 @@ async function openEditor(cid) {
   ED.selectedWordIdx = null;
   if ($('ed-sub-engine')) $('ed-sub-engine').value = ED.subEngine;
   if ($('ed-sub-theme')) $('ed-sub-theme').value = ED.subTheme;
+  _syncEdEngineUi();
   if ($('th-title')) $('th-title').value = r.clip.hook_title || '';
   if ($('th-img')) { $('th-img').style.display = 'none'; $('th-img').src = ''; }
+  if ($('th-placeholder')) $('th-placeholder').classList.remove('hidden');
   if ($('th-status')) $('th-status').textContent = '';
   ED.styleId = r.clip.caption_style_id || (r.style && r.style.id);
   ED.source = r.source || { width: 1920, height: 1080, duration_s: r.clip.end_s };
@@ -1630,21 +1789,47 @@ function drawOverlay() {
       if (t < g[0].s || t >= hold) continue;
       let active = 0;
       for (let k = 0; k < g.length; k++) if (t >= g[k].s) active = k;
+      const useV2 = (ED.subEngine || 'gloss_v2') !== 'classic';
       const line = el('span');
-      g.forEach((w, k) => {
-        const txt = st.uppercase ? w.t.toUpperCase() : w.t;
-        line.append(el('span', { style: `color:${k === active ? st.highlight_color : st.color}` }, txt), k < g.length - 1 ? ' ' : '');
-      });
-      Object.assign(line.style, {
-        fontFamily: `"${st.font_family}"`, fontSize: `${px}px`, fontWeight: st.bold ? '700' : '400',
-        color: st.color,
-      });
-      const o = Math.max(0, st.outline_px * (land ? 0.75 * H / 1080 : H / 1920));
-      if (st.box) {
-        Object.assign(line.style, { background: st.outline_color, padding: `${o * 0.6}px ${o}px`, boxDecorationBreak: 'clone' });
-      } else if (o > 0) {
-        line.style.webkitTextStroke = `${o * 2}px ${st.outline_color}`;
-        line.style.paintOrder = 'stroke fill';
+      if (useV2) {
+        ensureKanitFont();
+        const th = V2_THEMES[ED.subTheme || 'kacaunk'] || V2_THEMES.kacaunk;
+        const basePx = 72 * (land ? 0.72 * H / 1080 : H / 1920);
+        line.style.fontFamily = th.font;
+        line.style.fontStyle = th.italic ? 'italic' : 'normal';
+        line.style.fontSize = `${basePx}px`;
+        g.forEach((w, k) => {
+          const ws = (ED.wordStyles || {})[String(w.i)] || {};
+          const role = ws.role || '';
+          const isAct = k === active;
+          const isHero = role === 'hero';
+          let stops = th[role] || (isAct ? th.active : th.settled);
+          if (ws.color) stops = [ws.color, ws.color, ws.color];
+          const upper = ws.uppercase !== undefined ? Boolean(ws.uppercase) : (isHero || role === 'danger');
+          const txt = upper ? w.t.toUpperCase() : w.t;
+          const sw = Math.max(2, (isHero ? 7 : 6) * (land ? 0.72 * H / 1080 : H / 1920));
+          const glowCol = ws.color || stops[1];
+          const wWrap = el('span', { class: 'gloss-w', style: isHero ? 'font-size:1.12em' : (isAct ? 'transform:scale(1.06)' : '') },
+            el('span', { class: 'gw-stroke', 'aria-hidden': 'true', style: `-webkit-text-stroke:${sw * 2}px ${th.stroke}` }, txt),
+            el('span', { class: 'gw-fill', style: `background-image:linear-gradient(180deg,${stops.join(',')});filter:${(isAct || isHero || ws.color) ? `drop-shadow(0 0 8px ${glowCol}99)` : 'drop-shadow(0 2px 4px rgba(0,0,0,0.75))'}` }, txt));
+          line.append(wWrap, k < g.length - 1 ? ' ' : '');
+        });
+      } else {
+        g.forEach((w, k) => {
+          const txt = st.uppercase ? w.t.toUpperCase() : w.t;
+          line.append(el('span', { style: `color:${k === active ? st.highlight_color : st.color}` }, txt), k < g.length - 1 ? ' ' : '');
+        });
+        Object.assign(line.style, {
+          fontFamily: `"${st.font_family}"`, fontSize: `${px}px`, fontWeight: st.bold ? '700' : '400',
+          color: st.color,
+        });
+        const o = Math.max(0, st.outline_px * (land ? 0.75 * H / 1080 : H / 1920));
+        if (st.box) {
+          Object.assign(line.style, { background: st.outline_color, padding: `${o * 0.6}px ${o}px`, boxDecorationBreak: 'clone' });
+        } else if (o > 0) {
+          line.style.webkitTextStroke = `${o * 2}px ${st.outline_color}`;
+          line.style.paintOrder = 'stroke fill';
+        }
       }
       cap.append(line);
       break;
@@ -1748,7 +1933,12 @@ function _applyWordStyle(patch) {
   drawOverlay();
 }
 
-if ($('ed-sub-engine')) $('ed-sub-engine').onchange = () => { ED.subEngine = $('ed-sub-engine').value; drawOverlay(); };
+function _syncEdEngineUi() {
+  const isClassic = (ED.subEngine || 'gloss_v2') === 'classic';
+  if ($('ed-classic-box')) $('ed-classic-box').classList.toggle('hidden', !isClassic);
+  if ($('ed-sub-theme')) $('ed-sub-theme').classList.toggle('hidden', isClassic);
+}
+if ($('ed-sub-engine')) $('ed-sub-engine').onchange = () => { ED.subEngine = $('ed-sub-engine').value; _syncEdEngineUi(); drawOverlay(); };
 if ($('ed-sub-theme')) $('ed-sub-theme').onchange = () => { ED.subTheme = $('ed-sub-theme').value; drawOverlay(); };
 document.querySelectorAll('[data-ws-role]').forEach((b) => { b.onclick = () => _applyWordStyle({ role: b.dataset.wsRole, color: undefined }); });
 document.querySelectorAll('[data-ws-swatch]').forEach((b) => { b.onclick = () => _applyWordStyle({ role: 'custom', color: b.dataset.wsSwatch }); });
@@ -1787,6 +1977,7 @@ async function _runThumbnailStudio(autoFrame, save) {
     _thBlobUrl = URL.createObjectURL(blob);
     const img = $('th-img');
     if (img) { img.src = _thBlobUrl; img.style.display = 'inline-block'; }
+    if ($('th-placeholder')) $('th-placeholder').classList.add('hidden');
     if (stEl) stEl.textContent = save && savedPath ? `Tersimpan: ${savedPath.split(/[\\/]/).pop()}` : 'Preview siap';
     if (save) toast('Thumbnail PNG disimpan ke folder hasil klip!');
   } catch (e) {

@@ -1,9 +1,9 @@
-"""Transkrip offline dengan faster-whisper (CPU, int8).
+"""Transkrip offline dengan faster-whisper — Auto-GPU CUDA (RTX 3050 int8_float16 + BatchedInference)
+dengan fallback mulus ke CPU int8 jika GPU tidak tersedia.
 
-Model tidak ikut di installer (ukurannya ratusan MB sampai 1.6 GB). User mengunduhnya
-sekali dari Pengaturan; file model hanya data (bukan executable), disimpan di
-%APPDATA%\\Klipku\\models\\whisper-<nama>.
+Model disimpan di %APPDATA%\\Klipku\\models\\whisper-<nama>.
 """
+import ctypes
 import os
 import shutil
 import subprocess
@@ -22,11 +22,14 @@ MODELS = {
 }
 WANT = ("config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.txt", "vocabulary.json")
 ROOT = DATA / "models"
+CUDA_LIBS_ROOT = Path(os.environ.get("KLIPKU_CUDA_LIBS", "X:/KlipkuModels/cuda-libs"))
+LLAMA_BIN_ROOT = Path(os.environ.get("KLIPKU_OFFLINE_MODELS", "X:/KlipkuModels")) / "llama-bin"
 
-_dl = {}            # name -> {"pct", "error", "done", "bytes", "total"}
+_dl = {}
 _dl_lock = threading.Lock()
-_model = {"name": None, "obj": None}
+_model = {"key": None, "obj": None, "device": "cpu", "compute": "int8"}
 _model_lock = threading.Lock()
+_cuda_registered = False
 
 
 def model_dir(name) -> Path:
@@ -36,6 +39,38 @@ def model_dir(name) -> Path:
 def installed(name) -> bool:
     d = model_dir(name)
     return (d / "model.bin").exists() and (d / "config.json").exists() and (d / ".complete").exists()
+
+
+def _register_cuda_dlls():
+    global _cuda_registered
+    if _cuda_registered or os.name != "nt":
+        return
+    _cuda_registered = True
+    dirs = []
+    if (CUDA_LIBS_ROOT / "nvidia").exists():
+        dirs.extend(p for p in (CUDA_LIBS_ROOT / "nvidia").glob("*/bin") if p.is_dir())
+    if LLAMA_BIN_ROOT.is_dir():
+        dirs.append(LLAMA_BIN_ROOT)
+    for d in dirs:
+        try:
+            os.add_dll_directory(str(d))
+            os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
+        except OSError:
+            pass
+
+
+def cuda_available() -> bool:
+    """Cek apakah GPU CUDA + cuBLAS + cuDNN siap dipakai faster-whisper."""
+    _register_cuda_dlls()
+    try:
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() < 1:
+            return False
+        ctypes.WinDLL("cublas64_12.dll")
+        ctypes.WinDLL("cudnn_ops64_9.dll")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def status():
@@ -102,22 +137,37 @@ def _download(name):
 
 def delete(name):
     with _model_lock:
-        if _model["name"] == name:
-            _model["name"], _model["obj"] = None, None
+        if _model["key"] and _model["key"][0] == name:
+            _model["key"], _model["obj"] = None, None
     shutil.rmtree(model_dir(name), ignore_errors=True)
     _dl.pop(name, None)
 
 
-def _get_model(name):
+def _load_whisper(name: str, device: str, compute: str):
     from faster_whisper import WhisperModel
+    if device == "cuda":
+        return WhisperModel(str(model_dir(name)), device="cuda", compute_type=compute)
+    threads = max(2, (os.cpu_count() or 4) - 1)
+    return WhisperModel(str(model_dir(name)), device="cpu", compute_type="int8", cpu_threads=threads)
 
+
+def _get_model(name: str, prefer_gpu: bool = True):
+    want_gpu = prefer_gpu and cuda_available()
+    target = (name, "cuda" if want_gpu else "cpu")
     with _model_lock:
-        if _model["name"] != name:
-            _model["obj"] = None
-            threads = max(2, (os.cpu_count() or 4) - 1)
-            _model["obj"] = WhisperModel(str(model_dir(name)), device="cpu", compute_type="int8", cpu_threads=threads)
-            _model["name"] = name
-        return _model["obj"]
+        if _model["key"] == target and _model["obj"] is not None:
+            return _model["obj"], _model["device"], _model["compute"]
+        _model["obj"] = None
+        if want_gpu:
+            try:
+                obj = _load_whisper(name, "cuda", "int8_float16")
+                _model.update({"key": target, "obj": obj, "device": "cuda", "compute": "int8_float16"})
+                return obj, "cuda", "int8_float16"
+            except Exception:  # noqa: BLE001
+                pass
+        obj = _load_whisper(name, "cpu", "int8")
+        _model.update({"key": (name, "cpu"), "obj": obj, "device": "cpu", "compute": "int8"})
+        return obj, "cpu", "int8"
 
 
 def load_audio(src, job) -> np.ndarray:
@@ -133,23 +183,27 @@ def load_audio(src, job) -> np.ndarray:
     return np.frombuffer(p.stdout, np.int16).astype(np.float32) / 32768.0
 
 
-def transcribe_offline(src, duration, name, language, job, emit) -> dict:
-    if not installed(name):
-        raise RuntimeError(f"Model offline '{MODELS[name]['label']}' belum diunduh. Buka Pengaturan > Transkrip.")
-    emit("log", text="Memuat model transkrip offline...")
-    model = _get_model(name)
-    audio = load_audio(src, job)
-    segs, info = model.transcribe(
+def _run_transcribe_iter(model, audio, language, device: str):
+    from faster_whisper import BatchedInferencePipeline
+    lang = language if language in ("id", "en") else None
+    batch_sz = 8 if device == "cuda" else 4
+    pipe = BatchedInferencePipeline(model=model)
+    return pipe.transcribe(
         audio,
-        language=language if language in ("id", "en") else None,
+        batch_size=batch_sz,
+        language=lang,
         word_timestamps=True,
         vad_filter=True,
-        beam_size=3,
+        beam_size=1,
         condition_on_previous_text=False,
     )
+
+
+def _collect_segments(segs, duration: float, device: str, job, emit) -> tuple[list[dict], list[dict]]:
     words, segments = [], []
     last = 0.0
-    for sg in segs:  # generator: transkrip berjalan saat diiterasi
+    tag = "GPU CUDA" if device == "cuda" else "CPU"
+    for sg in segs:
         job.check()
         txt = (sg.text or "").strip()
         if txt:
@@ -161,8 +215,28 @@ def transcribe_offline(src, duration, name, language, job, emit) -> dict:
         if sg.end - last > 2 and duration:
             last = sg.end
             emit("progress", stage="transcribe", pct=round(min(99, sg.end * 100 / duration), 1),
-                 detail=f"Transkrip offline · {int(sg.end // 60)}:{int(sg.end % 60):02d} dari "
+                 detail=f"Transkrip {tag} · {int(sg.end // 60)}:{int(sg.end % 60):02d} dari "
                         f"{int(duration // 60)}:{int(duration % 60):02d}")
+    return words, segments
+
+
+def transcribe_offline(src, duration, name, language, job, emit, prefer_gpu: bool = True) -> dict:
+    if not installed(name):
+        raise RuntimeError(f"Model offline '{MODELS[name]['label']}' belum diunduh. Buka Pengaturan > Transkrip.")
+    emit("log", text="Memuat model transkrip offline...")
+    model, device, compute = _get_model(name, prefer_gpu=prefer_gpu)
+    audio = load_audio(src, job)
+    emit("log", text=f"Transkrip offline ({name}) berjalan di {'GPU CUDA' if device == 'cuda' else 'CPU'} ({compute}, batched)")
+    try:
+        segs, info = _run_transcribe_iter(model, audio, language, device)
+        words, segments = _collect_segments(segs, duration, device, job, emit)
+    except Exception as exc:  # noqa: BLE001
+        if device != "cuda":
+            raise
+        emit("log", text=f"GPU CUDA fallback ke CPU ({exc.__class__.__name__})")
+        model, device, compute = _get_model(name, prefer_gpu=False)
+        segs, info = _run_transcribe_iter(model, audio, language, device)
+        words, segments = _collect_segments(segs, duration, device, job, emit)
     if not words:
         raise RuntimeError("Transkrip kosong: tidak ada ucapan yang terdeteksi di video ini.")
-    return {"engine": f"faster-whisper:{name}", "words": words, "segments": segments, "language": info.language}
+    return {"engine": f"faster-whisper:{name}:{device}", "words": words, "segments": segments, "language": info.language}
