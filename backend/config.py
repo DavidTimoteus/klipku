@@ -194,6 +194,14 @@ DEFAULT_FALLBACK_ORDER = [
     "custom",
 ]
 
+
+def effective_fallback_order() -> list[str]:
+    """Urutan fallback provider sesuai profil hardware aktif (kecualikan offline_ai di cloud-cpu)."""
+    import hardware_profile as hp
+    if hp.is_cloud_cpu():
+        return [p for p in DEFAULT_FALLBACK_ORDER if p != "offline_ai"]
+    return list(DEFAULT_FALLBACK_ORDER)
+
 GROQ_STT_MODEL = "whisper-large-v3-turbo"
 GITHUB_REPO = FORK_REPO
 SHELL_VERSION = os.environ.get("KLIPKU_SHELL_VERSION", APP_VERSION).strip()

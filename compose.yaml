@@ -2,14 +2,35 @@ services:
   klipku:
     build: .
     init: true
+    restart: unless-stopped
     ports:
       - "127.0.0.1:${KLIPKU_PORT:-8765}:8765"
+    env_file:
+      - path: .env
+        required: false
     environment:
+      - KLIPKU_PROFILE=${KLIPKU_PROFILE:-cloud-cpu}
+      - KLIPKU_CPU_LIMIT=${KLIPKU_CPU_LIMIT:-1.5}
+      - KLIPKU_WEB_HOST=0.0.0.0
+      - KLIPKU_WEB_DOCKER_BRIDGE=1
+      - OMP_NUM_THREADS=2
+      - OPENBLAS_NUM_THREADS=2
+      - MKL_NUM_THREADS=2
+      - NUMEXPR_NUM_THREADS=2
       - KLIPKU_GROQ_API_KEY
       - KLIPKU_GEMINI_API_KEY
       - KLIPKU_OPENROUTER_API_KEY
+    cpus: "1.5"
+    mem_limit: 3g
+    memswap_limit: 5g
+    pids_limit: 256
     volumes:
       - klipku-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8765/livez', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
 
 volumes:
   klipku-data:

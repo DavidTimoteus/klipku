@@ -773,6 +773,169 @@ def test_t26_frontend_v6_zero_lag_and_upload_clarity():
     print("[PASS] T26: Frontend v6 window.B, .file-btn, anti-overlap grid, zero-lag .wchip & DOM IDs terverifikasi")
 
 
+def test_t27_cloud_cpu_profile_detection_and_defaults():
+    import hardware_profile as hp
+
+    assert hp.parse_cgroup_v2_cpu_max("150000 100000\n") == 1.5
+    assert hp.parse_cgroup_v2_cpu_max("max 100000\n") is None
+    assert hp.parse_proc_meminfo_available_mb("MemTotal: 8000000 kB\nMemAvailable: 2048000 kB\n") == 2000
+
+    old_env = {k: os.environ.get(k) for k in ("KLIPKU_PROFILE", "KLIPKU_CPU_LIMIT", "KLIPKU_FORCE_NO_GPU", "KLIPKU_SIMULATE_RAM_MB")}
+    try:
+        os.environ["KLIPKU_PROFILE"] = ""
+        os.environ["KLIPKU_FORCE_NO_GPU"] = "1"
+        os.environ["KLIPKU_CPU_LIMIT"] = "1.5"
+        os.environ["KLIPKU_SIMULATE_RAM_MB"] = "2500"
+        p_cloud = hp.refresh()
+        assert p_cloud["name"] == "cloud-cpu", p_cloud
+        assert p_cloud["cpus"] == 1.5
+        assert p_cloud["threads"] == 2
+        assert p_cloud["defaults"]["resolution"] == "720p"
+        assert p_cloud["defaults"]["subtitle_engine"] == "ass_v2"
+        assert p_cloud["defaults"]["gpu_encode"] is False
+        assert p_cloud["defaults"]["whisper_batched"] is False
+        assert "offline_llm" in p_cloud["disabled_features"]
+        assert "whisper_turbo" in p_cloud["disabled_features"]
+
+        st_cloud = db._profile_setting_defaults()
+        assert st_cloud["resolution"] == "720p"
+        assert st_cloud["subtitle_engine"] == "ass_v2"
+        assert st_cloud["transcribe_mode"] == "online"
+        assert st_cloud["whisper_model"] == "small"
+        assert "offline_ai" not in st_cloud["fallback_order"]
+
+        p_gpu = hp.refresh(force_profile="desktop-gpu")
+        assert p_gpu["name"] == "desktop-gpu"
+        assert p_gpu["defaults"]["resolution"] == "1080p"
+        assert p_gpu["defaults"]["subtitle_engine"] == "gloss_v2"
+        assert p_gpu["defaults"]["gpu_encode"] is True
+        assert p_gpu["defaults"]["tracking_fps"] == 8
+        assert p_gpu["defaults"]["tracking_width"] == 640
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        hp.refresh()
+    print("[PASS] T27: hardware_profile cgroup/meminfo parsing, cloud-cpu defaults, & desktop-gpu zero regression")
+
+
+def test_t28_cloud_cpu_resource_manager_and_ram_guard():
+    import hardware_profile as hp
+    import resource_manager
+
+    old_env = {k: os.environ.get(k) for k in ("KLIPKU_PROFILE", "KLIPKU_SIMULATE_RAM_MB")}
+    try:
+        os.environ["KLIPKU_PROFILE"] = "cloud-cpu"
+        os.environ["KLIPKU_SIMULATE_RAM_MB"] = "900"
+        hp.refresh()
+
+        assert resource_manager.slot_capacity("cpu_heavy") == 1
+        assert resource_manager.slot_capacity("download") == 1
+
+        failed = False
+        try:
+            resource_manager.require_ram(1700, "Whisper small int8")
+        except RuntimeError as exc:
+            failed = "900 MB" in str(exc) and "1700 MB" in str(exc)
+        assert failed, "require_ram must fail-fast with clear MB message when RAM < threshold"
+
+        with resource_manager.acquire("cpu_heavy", "job-A", timeout_s=5.0):
+            snap = resource_manager.snapshot()
+            assert snap["cpu_heavy"]["in_use"] == 1
+            blocked = False
+            try:
+                with resource_manager.acquire("cpu_heavy", "job-B", timeout_s=0.6):
+                    pass
+            except TimeoutError:
+                blocked = True
+            assert blocked, "Second cpu_heavy acquire must block/timeout while job-A holds lease"
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        hp.refresh()
+    print("[PASS] T28: ResourceManager cpu_heavy mutual exclusion, download=1, & require_ram fail-fast")
+
+
+def test_t29_cloud_cpu_modules_and_profile_api():
+    from fastapi.testclient import TestClient
+    import ai_router
+    import config
+    import fetch
+    import hardware_profile as hp
+    import offline_llm
+    import render
+    import server
+    import thumbnail_cutout
+    import tracking
+    import web
+    import whisper_local
+
+    old_env = {k: os.environ.get(k) for k in ("KLIPKU_PROFILE", "KLIPKU_CPU_LIMIT", "KLIPKU_SIMULATE_RAM_MB")}
+    try:
+        os.environ["KLIPKU_PROFILE"] = "cloud-cpu"
+        os.environ["KLIPKU_CPU_LIMIT"] = "1.5"
+        os.environ["KLIPKU_SIMULATE_RAM_MB"] = "3000"
+        hp.refresh()
+
+        ws = whisper_local.status()
+        assert ws["turbo"]["disabled"] is True
+        assert ws["small"]["disabled"] is False
+        blocked_turbo = False
+        try:
+            whisper_local.start_download("turbo")
+        except ValueError:
+            blocked_turbo = True
+        assert blocked_turbo, "start_download('turbo') must be rejected on cloud-cpu"
+        whisper_local.unload_model()
+
+        ok_llm, reason_llm = offline_llm.available()
+        assert ok_llm is False and "cloud" in reason_llm.lower() and "dinonaktifkan" in reason_llm.lower(), reason_llm
+        assert offline_llm.ensure_running() is False
+        assert "offline_ai" not in config.effective_fallback_order()
+        chain = ai_router.get_fallback_chain("gemini", {"fallback_enabled": True})
+        assert "offline_ai" not in chain
+
+        cpu_args = render._cpu_encode_args()
+        assert "-crf" in cpu_args and "23" in cpu_args and "-threads" in cpu_args and "2" in cpu_args
+        assert tracking.effective_tracking_params() == (4, 480)
+        assert thumbnail_cutout._onnx_thread_counts() == (2, 1)
+        thumbnail_cutout.unload_session()
+
+        yt_msg = fetch._friendly_download_error("ERROR: Sign in to confirm you're not a bot", "off", "firefox")
+        assert "IP server diblokir YouTube" in yt_msg and "cookies.txt" in yt_msg
+
+        headers = {"X-Klipku-Token": server.TOKEN} if server.TOKEN else {}
+        client = TestClient(server.app)
+        rp = client.get("/system/profile", headers=headers)
+        assert rp.status_code == 200, rp.text
+        pdata = rp.json()
+        assert pdata["name"] == "cloud-cpu" and pdata["cpus"] == 1.5 and pdata["threads"] == 2
+        assert "cpu_heavy" in pdata["resources"]
+
+        r_turbo = client.post("/models/whisper/turbo/download", headers=headers)
+        assert r_turbo.status_code == 400, r_turbo.text
+
+        web_client = TestClient(web.app, base_url="http://127.0.0.1")
+        rl = web_client.get("/livez")
+        assert rl.status_code == 200 and rl.json()["ok"] is True and rl.json()["profile"] == "cloud-cpu"
+
+        html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        assert 'id="sys-profile-badge"' in html and 'id="cloud-cpu-warn"' in html
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        hp.refresh()
+    print("[PASS] T29: cloud-cpu modules (whisper/llm/render/tracking/cutout/fetch) + /system/profile + /livez + UI OK")
+
+
 if __name__ == "__main__":
     for fn in (
         test_t1_t2_t3_four_layer_hard_exclusion,
@@ -790,6 +953,9 @@ if __name__ == "__main__":
         test_t24_multiscene_jumpcut_and_xfade_transition,
         test_t25_audit_hardening_wal_backup_fingerprint_lock_ci,
         test_t26_frontend_v6_zero_lag_and_upload_clarity,
+        test_t27_cloud_cpu_profile_detection_and_defaults,
+        test_t28_cloud_cpu_resource_manager_and_ram_guard,
+        test_t29_cloud_cpu_modules_and_profile_api,
     ):
         fn()
-    print("\nALL MASTER BLUEPRINT v6 TESTS (T1-T26) PASSED!")
+    print("\nALL MASTER BLUEPRINT v6 + CLOUD-CPU TESTS (T1-T29) PASSED!")

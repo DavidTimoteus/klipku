@@ -15,6 +15,7 @@ import subprocess
 import numpy as np
 
 from config import FFMPEG, YUNET
+import hardware_profile as hp
 
 FPS = 8
 AW = 640                  # lebar frame analisis
@@ -28,12 +29,27 @@ BORDER_COV = 0.5          # skor sisi yang menempel ke tepi frame
 MIN_COV = 0.45            # semua sisi kotak webcam harus tertutup garis tepi >= 45%
 
 
-def _frames(src, start, dur, src_w, src_h, job, fps=FPS):
-    ah = max(2, int(round(AW * src_h / src_w / 2)) * 2)
-    args = [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
-            "-i", str(src), "-an", "-vf", (f"fps={fps}," if fps else "") + f"scale={AW}:{ah},setsar=1", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+def effective_tracking_params() -> tuple[int, int]:
+    """Kembalikan (fps, width) sesuai profil aktif: (4, 480) di cloud-cpu, (8, 640) di desktop-gpu."""
+    d = hp.defaults()
+    return int(d.get("tracking_fps") or FPS), int(d.get("tracking_width") or AW)
+
+
+def _frames(src, start, dur, src_w, src_h, job, fps=None, width=None):
+    eff_fps, eff_aw = effective_tracking_params()
+    use_fps = eff_fps if fps is None else fps
+    use_aw = eff_aw if width is None else width
+    ah = max(2, int(round(use_aw * src_h / src_w / 2)) * 2)
+    args = [str(FFMPEG), "-hide_banner", "-loglevel", "error"]
+    if hp.is_cloud_cpu():
+        args.extend(["-threads", str(hp.thread_limit())])
+    args.extend([
+        "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
+        "-i", str(src), "-an", "-vf", (f"fps={use_fps}," if use_fps else "") + f"scale={use_aw}:{ah},setsar=1",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+    ])
     p = job.spawn(args, stderr=subprocess.DEVNULL)
-    size = AW * ah * 3
+    size = use_aw * ah * 3
     i = 0
     try:
         while True:
@@ -42,7 +58,7 @@ def _frames(src, start, dur, src_w, src_h, job, fps=FPS):
             buf = p.stdout.read(size)
             if len(buf) < size:
                 break
-            yield i / (fps or 1), np.frombuffer(buf, np.uint8).reshape(ah, AW, 3)
+            yield i / (use_fps or 1), np.frombuffer(buf, np.uint8).reshape(ah, use_aw, 3)
             i += 1
     finally:
         p.kill()
@@ -68,11 +84,12 @@ def _is_cut(a, b):
     return corr < SHOT_CORREL or diff > SHOT_DIFF
 
 
-def _refine_cut(src, start, t0, t1, src_w, src_h, job, src_fps):
+def _refine_cut(src, start, t0, t1, src_w, src_h, job, src_fps, step_fps=None):
     """Cari frame persis tempat shot berganti di antara dua sampel (decode semua frame)."""
-    frames = list(_frames(src, start + t0, (t1 - t0) + 1.0 / FPS, src_w, src_h, job, fps=0))
+    use_fps = step_fps or effective_tracking_params()[0]
+    frames = list(_frames(src, start + t0, (t1 - t0) + 1.0 / use_fps, src_w, src_h, job, fps=0))
     if len(frames) < 2:
-        return t1 - 0.5 / FPS
+        return t1 - 0.5 / use_fps
     sigs = [_sig(f) for _, f in frames]
     diffs = [float(np.mean(np.abs(sigs[k - 1][1] - sigs[k][1]))) for k in range(1, len(sigs))]
     k = int(np.argmax(diffs)) + 1
@@ -82,16 +99,18 @@ def _refine_cut(src, start, t0, t1, src_w, src_h, job, src_fps):
     return max(0.0, first + (k - 0.5) / src_fps)
 
 
-def analyze(src, start, dur, src_w, src_h, job, src_fps=30.0, on_progress=None) -> dict:
+def _analyze_body(src, start, dur, src_w, src_h, job, src_fps=30.0, on_progress=None) -> dict:
     import cv2
 
+    eff_fps, eff_aw = effective_tracking_params()
+    keep_step = max(1, eff_fps // 2)
     det = None
     samples = []  # (t, faces[], hist)
     keep = []     # frame kecil (setiap 0.5 dtk, maks 60) untuk deteksi kotak facecam
-    for t, fr in _frames(src, start, dur, src_w, src_h, job):
-        if on_progress and len(samples) % FPS == 0:
+    for t, fr in _frames(src, start, dur, src_w, src_h, job, fps=eff_fps, width=eff_aw):
+        if on_progress and len(samples) % eff_fps == 0:
             on_progress(min(0.95, t / max(dur, 0.1)))
-        if len(samples) % (FPS // 2) == 0 and len(keep) < 60:
+        if len(samples) % keep_step == 0 and len(keep) < 60:
             keep.append((len(samples), fr))
         if det is None:
             det = cv2.FaceDetectorYN.create(str(YUNET), "", (fr.shape[1], fr.shape[0]), MIN_SCORE, 0.3, 50)
@@ -112,7 +131,7 @@ def analyze(src, start, dur, src_w, src_h, job, src_fps=30.0, on_progress=None) 
     cuts = [0.0]
     for i in range(1, len(samples)):
         if _is_cut(samples[i - 1][2], samples[i][2]):
-            cuts.append(_refine_cut(src, start, samples[i - 1][0], samples[i][0], src_w, src_h, job, src_fps or 30.0))
+            cuts.append(_refine_cut(src, start, samples[i - 1][0], samples[i][0], src_w, src_h, job, src_fps or 30.0, step_fps=eff_fps))
     cuts.append(dur)
     shots = []
     for a, b in zip(cuts, cuts[1:]):
@@ -131,6 +150,14 @@ def analyze(src, start, dur, src_w, src_h, job, src_fps=30.0, on_progress=None) 
     if fc:
         fc["rect"] = _facecam_rect(fc, samples, keep)
     return {"shots": shots, "facecam": fc, "samples": len(samples)}
+
+
+def analyze(src, start, dur, src_w, src_h, job, src_fps=30.0, on_progress=None) -> dict:
+    if hp.is_cloud_cpu():
+        import resource_manager
+        with resource_manager.acquire("cpu_heavy", "face_tracking", timeout_s=600.0):
+            return _analyze_body(src, start, dur, src_w, src_h, job, src_fps=src_fps, on_progress=on_progress)
+    return _analyze_body(src, start, dur, src_w, src_h, job, src_fps=src_fps, on_progress=on_progress)
 
 
 def _tracks(ss):

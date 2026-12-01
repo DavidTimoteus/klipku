@@ -543,6 +543,45 @@ def test_r13_ast_undefined_names_attrs_and_api_contracts():
     print(f"[PASS] R13: AST 0 undefined names, 0 missing attrs, 0 sig mismatches ({len(loaded)} modules), 0 API contract mismatches")
 
 
+def test_r14_docker_cloud_cpu_packaging_and_bridge_guard():
+    import web
+
+    di = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+    for req in ("!version.json", "!assets.lock.json", "!themes/", "!themes/**"):
+        assert req in di, f".dockerignore missing {req}"
+
+    df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "yt-dlp-ejs==0.8.0" in df, "Dockerfile must pin exact yt-dlp-ejs version"
+    assert "GFONTS_COMMIT=" in df and "sha256sum -c -" in df, "Dockerfile must pin Google Fonts commit & SHA-256"
+    assert "COPY themes /app/engine/themes" in df, "Dockerfile must copy themes directory"
+    assert "COPY version.json assets.lock.json /app/" in df, "Dockerfile must copy version.json & assets.lock.json"
+    assert "USER klipku" in df and "KLIPKU_PROFILE=cloud-cpu" in df
+
+    cp = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    for tok in ('127.0.0.1:${KLIPKU_PORT:-8765}:8765', 'cpus: "1.5"', "mem_limit: 3g", "memswap_limit: 5g", "pids_limit: 256", "/livez", "KLIPKU_WEB_DOCKER_BRIDGE=1"):
+        assert tok in cp, f"compose.yaml missing {tok}"
+
+    # Verify Docker bridge client IP guard never allows public internet IPs
+    old_bridge = web.ALLOW_DOCKER_BRIDGE
+    old_remote = web.ALLOW_REMOTE
+    try:
+        web.ALLOW_REMOTE = False
+        web.ALLOW_DOCKER_BRIDGE = False
+        assert web._is_allowed_client_ip("127.0.0.1") is True
+        assert web._is_allowed_client_ip("172.18.0.1") is False
+        assert web._is_allowed_client_ip("8.8.8.8") is False
+
+        web.ALLOW_DOCKER_BRIDGE = True
+        assert web._is_allowed_client_ip("172.18.0.1") is True
+        assert web._is_allowed_client_ip("8.8.8.8") is False
+    finally:
+        web.ALLOW_DOCKER_BRIDGE = old_bridge
+        web.ALLOW_REMOTE = old_remote
+
+    assert (ROOT / "scripts" / "benchmark_cloud_cpu.py").is_file()
+    print("[PASS] R14: Docker/Compose cloud-cpu packaging, pinned assets, & web bridge IP guard verified")
+
+
 if __name__ == "__main__":
     tests = [
         test_r1_version_ssot,
@@ -558,6 +597,7 @@ if __name__ == "__main__":
         test_r11_ai_router_privacy_and_http_classification,
         test_r12_frontend_hygiene_and_syntax,
         test_r13_ast_undefined_names_attrs_and_api_contracts,
+        test_r14_docker_cloud_cpu_packaging_and_bridge_guard,
     ]
     for fn in tests:
         fn()

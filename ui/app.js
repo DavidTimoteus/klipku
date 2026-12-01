@@ -91,6 +91,7 @@ function syncCreateSubtitleUi() {
     createSubTheme = tid;
     syncCreateSubtitleUi();
   });
+  if (typeof updateCloudCpuWarnings === 'function') updateCloudCpuWarnings();
 }
 document.querySelectorAll('#create-sub-engine button').forEach((b) => {
   b.onclick = () => { createSubEngine = b.dataset.v; syncCreateSubtitleUi(); };
@@ -285,8 +286,68 @@ function updateMoreSummary() {
   const langTxt = lang === 'id' ? ' · Indonesia' : lang === 'en' ? ' · Inggris' : '';
   $('more-sum').textContent = `Durasi ${label} · ${compile ? '1 klip kompilasi' : `${n} klip`} · ${$('res').selectedOptions[0].textContent}${langTxt}`;
 }
-['count', 'res', 'lang'].forEach((id) => $(id).addEventListener('input', updateMoreSummary));
+['count', 'res', 'lang'].forEach((id) => $(id).addEventListener('input', () => { updateMoreSummary(); updateCloudCpuWarnings(); }));
 $('compile-mode').addEventListener('change', updateMoreSummary);
+
+let sysProfile = null;
+let _profileDefaultsApplied = false;
+
+function renderSystemProfileBadge(prof) {
+  const badge = $('sys-profile-badge');
+  if (!badge || !prof) return;
+  const isCloud = prof.name === 'cloud-cpu';
+  badge.classList.remove('hidden');
+  badge.classList.toggle('is-cloud', isCloud);
+  const ramTxt = prof.ram_available_mb ? ` · RAM ${prof.ram_available_mb} MB` : '';
+  badge.textContent = isCloud
+    ? `☁️ Profil: ${prof.label} (${prof.cpus} vCPU · ${prof.threads}T)`
+    : `⚙️ ${prof.label} (${prof.cpus} CPU)`;
+  badge.title = `${prof.label} · ${prof.cpus} core efektif · ${prof.threads} thread${ramTxt}\n${(prof.reasons || []).join(' · ')}`;
+}
+
+function updateCloudCpuWarnings() {
+  const box = $('cloud-cpu-warn');
+  if (!box) return;
+  if (!sysProfile || sysProfile.name !== 'cloud-cpu') {
+    box.classList.add('hidden');
+    box.textContent = '';
+    return;
+  }
+  const warns = [];
+  const resVal = $('res')?.value || '720p';
+  if (resVal !== '720p') {
+    warns.push(`Resolusi ${resVal.toUpperCase()} di Cloud CPU Hemat memperlambat render 2–4× dibanding 720p.`);
+  }
+  if (createSubEngine === 'gloss_v2') {
+    warns.push('Subtitle "Halus 30fps" (RGBA) sangat berat di CPU-only (±6–15 mnt/klip); pilih "Cepat" (ASS v2) agar ±1–2,5 mnt.');
+  }
+  if (settingsCache?.settings?.transcribe_mode === 'offline') {
+    warns.push('Transkrip Whisper lokal di CPU-only memakan ±35–60 menit untuk video 1 jam; utamakan YouTube VTT / Groq online.');
+  }
+  if (!warns.length) {
+    box.classList.add('hidden');
+    box.textContent = '';
+    return;
+  }
+  box.classList.remove('hidden');
+  box.textContent = `⚠️ Mode Cloud CPU Hemat: ${warns.join(' ')}`;
+}
+
+async function loadSystemProfile() {
+  try {
+    sysProfile = await api('/system/profile');
+    renderSystemProfileBadge(sysProfile);
+    if (!_profileDefaultsApplied && sysProfile?.name === 'cloud-cpu') {
+      _profileDefaultsApplied = true;
+      const resEl = $('res');
+      if (resEl && (!settingsCache || settingsCache.settings?.resolution === '720p')) {
+        resEl.value = '720p';
+        updateMoreSummary();
+      }
+    }
+    updateCloudCpuWarnings();
+  } catch { /* endpoint belum siap */ }
+}
 
 // ---------- kesiapan + tombol utama ----------
 
@@ -300,18 +361,29 @@ async function refreshRunNote() {
   try {
     const st = await api('/settings');
     settingsCache = st;
+    if (!sysProfile) await loadSystemProfile();
     ensureKanitFont();
     if (!document.querySelector('#create-v2-themes .theme-card')) {
-      createSubEngine = st.settings.subtitle_engine || 'gloss_v2';
+      createSubEngine = st.settings.subtitle_engine || (sysProfile?.defaults?.subtitle_engine || 'gloss_v2');
       createSubTheme = st.settings.subtitle_theme || 'kacaunk';
       syncCreateSubtitleUi();
     }
+    if (!_profileDefaultsApplied && st.settings.resolution) {
+      const resEl = $('res');
+      if (resEl) {
+        resEl.value = st.settings.resolution;
+        updateMoreSummary();
+      }
+      _profileDefaultsApplied = true;
+    }
+    updateCloudCpuWarnings();
     const p = st.settings.provider;
     const pMeta = (st.providers && st.providers[p]) || {};
     const offline = st.settings.transcribe_mode === 'offline';
+    const wm = (st.settings.whisper && (st.settings.whisper[st.settings.whisper_model] || st.settings.whisper.small)) || {};
     const missing = [];
     if (!offline && !st.keys.groq) missing.push('API key Groq untuk transkrip online (atau ubah Transkrip ke Offline)');
-    if (offline && !st.settings.whisper[st.settings.whisper_model].installed) missing.push('model transkrip offline');
+    if (offline && !wm.installed) missing.push('model transkrip offline');
     const hasAiRoute = Boolean(st.keys[p] || pMeta.key_optional || (st.settings.fallback_enabled && Object.entries(st.providers || {}).some(([k, m]) => st.keys[k] || m.key_optional)));
     if (!hasAiRoute && !(p === 'groq' && missing.length)) missing.push(`API key ${pMeta.label || p}`);
     ready = { ok: !missing.length, missing };
@@ -2656,7 +2728,14 @@ function fillTranscribe(st) {
   $('tr-mode').value = st.transcribe_mode || 'online';
   const sel = $('tr-model');
   sel.innerHTML = '';
-  Object.entries(st.whisper).forEach(([k, m]) => sel.append(el('option', { value: k, selected: k === st.whisper_model }, m.label)));
+  Object.entries(st.whisper).forEach(([k, m]) => {
+    const opt = el('option', { value: k, selected: k === st.whisper_model }, m.disabled ? `${m.label} (nonaktif)` : m.label);
+    if (m.disabled) {
+      opt.disabled = true;
+      opt.title = m.disabled_reason || 'Dinonaktifkan pada profil ini';
+    }
+    sel.append(opt);
+  });
   renderModels(st.whisper);
 }
 
@@ -2666,7 +2745,9 @@ function renderModels(ws) {
   let busy = false;
   for (const [k, m] of Object.entries(ws)) {
     let right;
-    if (m.installed) {
+    if (m.disabled) {
+      right = el('span', { class: 'hint', title: m.disabled_reason || '' }, 'Nonaktif (Cloud CPU)');
+    } else if (m.installed) {
       right = el('span', { class: 'row' }, el('span', { class: 'ok' }, 'terpasang'),
         el('button', { class: 'ghost sm', onclick: async () => {
           if (!confirm(`Hapus model ${m.label}?`)) return;

@@ -802,10 +802,25 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
     return out.read_bytes()
 
 
+def _cpu_encode_args() -> list[str]:
+    import hardware_profile as hp
+    d = hp.defaults()
+    preset = str(d.get("x264_preset") or "veryfast")
+    crf = str(int(d.get("x264_crf") or 19))
+    args = ["-c:v", "libx264", "-preset", preset, "-crf", crf]
+    threads = int(d.get("x264_threads") or 0)
+    if threads > 0:
+        args.extend(["-threads", str(threads)])
+    return args
+
+
 def _encode(job, input_args, dur, graph, audio_map, tmp, work, extra_inputs=(), on_progress=None, use_gpu=True):
+    import hardware_profile as hp
     import resource_manager
-    vcodec = detect_gpu_encoder() if use_gpu else None
-    cpu_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19"]
+    cloud = hp.is_cloud_cpu()
+    allow_gpu = bool(use_gpu) and (not cloud) and bool(hp.defaults().get("gpu_encode", True))
+    vcodec = detect_gpu_encoder() if allow_gpu else None
+    cpu_args = _cpu_encode_args()
     chosen = vcodec or cpu_args
     cmd = [
         FFMPEG, "-hide_banner", "-nostats", "-progress", "pipe:1", "-y", *input_args, *extra_inputs,
@@ -814,7 +829,12 @@ def _encode(job, input_args, dur, graph, audio_map, tmp, work, extra_inputs=(), 
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", tmp,
     ]
     if vcodec is None:
-        job.run(cmd, cwd=work, on_progress=on_progress, total_s=dur)
+        if cloud:
+            resource_manager.require_ram(450, "Render video FFmpeg")
+            with resource_manager.acquire("cpu_heavy", "x264_render", timeout_s=1800.0):
+                job.run(cmd, cwd=work, on_progress=on_progress, total_s=dur)
+        else:
+            job.run(cmd, cwd=work, on_progress=on_progress, total_s=dur)
         return
     try:
         with resource_manager.acquire("gpu_compute", "nvenc_render", evict_llm=True, timeout_s=300.0):

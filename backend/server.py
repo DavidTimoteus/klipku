@@ -21,6 +21,11 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent)
 if sys.path[:1] != [_BACKEND_DIR]:
     sys.path.insert(0, _BACKEND_DIR)
 
+import hardware_profile  # noqa: E402
+
+hardware_profile.apply_thread_env()
+hardware_profile.apply_cv2_threads()
+
 from fastapi import FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse  # noqa: E402
@@ -118,7 +123,18 @@ def health():
         "yt_dlp": ytdlp,
         "opencv": opencv,
         "yunet_model": YUNET.exists(),
+        "profile": hardware_profile.current()["name"],
     }
+
+
+@app.get("/system/profile")
+def system_profile():
+    """Profil perangkat keras aktif, kuota CPU/RAM, default, dan fitur yang dinonaktifkan."""
+    import resource_manager
+    prof = dict(hardware_profile.current())
+    prof["ram_available_mb"] = hardware_profile.available_ram_mb()
+    prof["resources"] = resource_manager.snapshot()
+    return prof
 
 
 @app.post("/selftest")
@@ -501,6 +517,9 @@ def put_watermark_image(body: PathIn):
 @app.post("/models/whisper/{name}/download")
 def whisper_download(name: str):
     import whisper_local
+    reason = whisper_local.model_disabled_reason(name)
+    if reason:
+        raise HTTPException(400, reason)
     try:
         whisper_local.start_download(name)
     except ValueError as e:

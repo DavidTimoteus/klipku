@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+import hardware_profile as hp
 import model_manager
 from config import MODELS_DIR, NO_WINDOW
 
@@ -23,6 +24,17 @@ _proc: subprocess.Popen | None = None
 _active_model: str | None = None
 _last_used: float = 0.0
 _reaper_started = False
+
+
+def available() -> tuple[bool, str]:
+    """Cek apakah LLM offline diizinkan oleh profil hardware aktif."""
+    if hp.is_cloud_cpu():
+        reason = hp.current().get("disabled_features", {}).get(
+            "offline_llm",
+            "Profil cloud-cpu: LLM offline dinonaktifkan.",
+        )
+        return False, reason
+    return True, "ok"
 
 
 def resolve_bin_path() -> Path | None:
@@ -72,10 +84,12 @@ def _spawn(bin_path: Path, gguf: Path, extra_flags: list[str]) -> subprocess.Pop
         "-ngl", "99", "-c", "8192", "--parallel", "1", "--no-webui",
         *extra_flags,
     ]
+    extra = {"start_new_session": True} if os.name != "nt" else {}
     return subprocess.Popen(
         cmd, cwd=str(bin_path.parent),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=NO_WINDOW,
+        **extra,
     )
 
 
@@ -115,6 +129,9 @@ def _start_reaper_once():
 def ensure_running(model_name: str | None = None) -> bool:
     """Pastikan llama-server aktif dan siap (HTTP 200 /health) secara sinkron."""
     global _proc, _active_model, _last_used
+    ok, _ = available()
+    if not ok:
+        return False
     with _lock:
         _last_used = time.time()
         if is_healthy():
@@ -145,12 +162,15 @@ def stop():
 
 
 def status() -> dict:
+    ok, reason = available()
     bin_path = resolve_bin_path()
     ggufs = list_models()
     return {
-        "installed": bin_path is not None and bool(ggufs),
+        "installed": ok and bin_path is not None and bool(ggufs),
         "binary_exists": bin_path is not None,
-        "running": is_healthy(),
+        "running": False if not ok else is_healthy(),
+        "disabled": not ok,
+        "disabled_reason": None if ok else reason,
         "port": PORT,
         "active_model": _active_model or (ggufs[0].name if ggufs else None),
         "models": [f.name for f in ggufs],

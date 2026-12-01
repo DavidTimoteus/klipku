@@ -1,9 +1,12 @@
 """Transkrip offline dengan faster-whisper — Auto-GPU CUDA (RTX 3050 int8_float16 + BatchedInference)
 dengan fallback mulus ke CPU int8 jika GPU tidak tersedia.
 
-Model disimpan di %APPDATA%\\Klipku\\models\\whisper-<nama>.
+Pada profil cloud-cpu: hanya model 'small' int8, tanpa BatchedInferencePipeline
+(menekan RAM puncak dari ~3,6 GB ke ~1,5 GB), thread dikunci, + auto-unload saat idle.
+Model disimpan di KLIPKU_DATA/models/whisper-<nama> (di container: /data/models).
 """
 import ctypes
+import gc
 import os
 import shutil
 import subprocess
@@ -14,6 +17,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
+import hardware_profile as hp
 import model_manager
 import resource_manager
 from config import DATA, FFMPEG, MODELS_DIR, NO_WINDOW
@@ -27,9 +31,52 @@ ROOT = MODELS_DIR
 
 _dl = {}
 _dl_lock = threading.Lock()
-_model = {"key": None, "obj": None, "device": "cpu", "compute": "int8"}
+_model = {"key": None, "obj": None, "device": "cpu", "compute": "int8", "last_used": 0.0}
 _model_lock = threading.Lock()
 _cuda_registered = False
+_reaper_started = False
+
+
+def model_disabled_reason(name: str) -> str | None:
+    """Alasan jika model Whisper dinonaktifkan pada profil hardware aktif."""
+    if name == "turbo" and hp.is_cloud_cpu():
+        return hp.current().get("disabled_features", {}).get(
+            "whisper_turbo",
+            "Profil Cloud CPU Hemat: Whisper Large v3 Turbo dinonaktifkan.",
+        )
+    return None
+
+
+def unload_model() -> bool:
+    """Lepaskan model Whisper dari RAM secara eksplisit untuk membebaskan memori."""
+    with _model_lock:
+        had = _model["obj"] is not None
+        _model["key"], _model["obj"], _model["last_used"] = None, None, 0.0
+    if had:
+        gc.collect()
+    return had
+
+
+def _idle_reaper():
+    while True:
+        time.sleep(20)
+        idle_s = int(hp.defaults().get("whisper_idle_s", 0))
+        if idle_s <= 0:
+            continue
+        should_unload = False
+        with _model_lock:
+            if _model["obj"] is not None and _model["last_used"] > 0 and (time.time() - _model["last_used"]) > idle_s:
+                _model["key"], _model["obj"], _model["last_used"] = None, None, 0.0
+                should_unload = True
+        if should_unload:
+            gc.collect()
+
+
+def _start_reaper_once():
+    global _reaper_started
+    if not _reaper_started:
+        _reaper_started = True
+        threading.Thread(target=_idle_reaper, name="klipku-whisper-reaper", daemon=True).start()
 
 
 def model_dir(name) -> Path:
@@ -82,12 +129,15 @@ def status():
     out = {}
     for name, m in MODELS.items():
         st = dict(_dl.get(name, {}))
+        reason = model_disabled_reason(name)
         out[name] = {
             "label": m["label"],
             "installed": installed(name),
             "downloading": bool(st) and not st.get("done") and not st.get("error"),
             "pct": st.get("pct", 0),
             "error": st.get("error"),
+            "disabled": reason is not None,
+            "disabled_reason": reason,
         }
     return out
 
@@ -95,6 +145,9 @@ def status():
 def start_download(name):
     if name not in MODELS:
         raise ValueError("model tidak dikenal")
+    reason = model_disabled_reason(name)
+    if reason:
+        raise ValueError(reason)
     with _dl_lock:
         cur = _dl.get(name)
         if cur and not cur.get("done") and not cur.get("error"):
@@ -152,26 +205,30 @@ def _load_whisper(name: str, device: str, compute: str):
     from faster_whisper import WhisperModel
     if device == "cuda":
         return WhisperModel(str(model_dir(name)), device="cuda", compute_type=compute)
-    threads = max(2, (os.cpu_count() or 4) - 1)
-    return WhisperModel(str(model_dir(name)), device="cpu", compute_type="int8", cpu_threads=threads)
+    threads = hp.thread_limit() if hp.is_cloud_cpu() else max(2, (os.cpu_count() or 4) - 1)
+    return WhisperModel(
+        str(model_dir(name)), device="cpu", compute_type="int8", cpu_threads=threads, num_workers=1,
+    )
 
 
 def _get_model(name: str, prefer_gpu: bool = True):
-    want_gpu = prefer_gpu and cuda_available()
+    want_gpu = prefer_gpu and (not hp.is_cloud_cpu()) and cuda_available()
     target = (name, "cuda" if want_gpu else "cpu")
     with _model_lock:
         if _model["key"] == target and _model["obj"] is not None:
+            _model["last_used"] = time.time()
             return _model["obj"], _model["device"], _model["compute"]
         _model["obj"] = None
         if want_gpu:
             try:
                 obj = _load_whisper(name, "cuda", "int8_float16")
-                _model.update({"key": target, "obj": obj, "device": "cuda", "compute": "int8_float16"})
+                _model.update({"key": target, "obj": obj, "device": "cuda", "compute": "int8_float16", "last_used": time.time()})
                 return obj, "cuda", "int8_float16"
             except Exception:  # noqa: BLE001
                 pass
         obj = _load_whisper(name, "cpu", "int8")
-        _model.update({"key": (name, "cpu"), "obj": obj, "device": "cpu", "compute": "int8"})
+        _model.update({"key": (name, "cpu"), "obj": obj, "device": "cpu", "compute": "int8", "last_used": time.time()})
+        _start_reaper_once()
         return obj, "cpu", "int8"
 
 
@@ -189,8 +246,18 @@ def load_audio(src, job) -> np.ndarray:
 
 
 def _run_transcribe_iter(model, audio, language, device: str):
-    from faster_whisper import BatchedInferencePipeline
     lang = language if language in ("id", "en") else None
+    use_batched = bool(hp.defaults().get("whisper_batched", True)) and not hp.is_cloud_cpu()
+    if not use_batched:
+        return model.transcribe(
+            audio,
+            language=lang,
+            word_timestamps=True,
+            vad_filter=True,
+            beam_size=1,
+            condition_on_previous_text=False,
+        )
+    from faster_whisper import BatchedInferencePipeline
     batch_sz = 8 if device == "cuda" else 4
     pipe = BatchedInferencePipeline(model=model)
     return pipe.transcribe(
@@ -226,13 +293,25 @@ def _collect_segments(segs, duration: float, device: str, job, emit) -> tuple[li
 
 
 def transcribe_offline(src, duration, name, language, job, emit, prefer_gpu: bool = True) -> dict:
+    reason = model_disabled_reason(name)
+    if reason:
+        if installed("small"):
+            emit("log", text=f"{reason} Otomatis beralih ke model 'small'.")
+            name = "small"
+        else:
+            raise RuntimeError(reason)
     if not installed(name):
         raise RuntimeError(f"Model offline '{MODELS[name]['label']}' belum diunduh. Buka Pengaturan > Transkrip.")
+    cloud = hp.is_cloud_cpu()
+    if cloud:
+        resource_manager.require_ram(1700, f"Whisper {name} int8")
     emit("log", text="Memuat model transkrip offline...")
-    with resource_manager.acquire("gpu_compute", f"whisper:{name}", evict_llm=prefer_gpu, timeout_s=300.0):
-        model, device, compute = _get_model(name, prefer_gpu=prefer_gpu)
+    timeout_s = 3600.0 if cloud else 300.0
+    with resource_manager.acquire_heavy(f"whisper:{name}", prefer_slot="gpu_compute", evict_llm=prefer_gpu, timeout_s=timeout_s):
+        model, device, compute = _get_model(name, prefer_gpu=(prefer_gpu and not cloud))
         audio = load_audio(src, job)
-        emit("log", text=f"Transkrip offline ({name}) berjalan di {'GPU CUDA' if device == 'cuda' else 'CPU'} ({compute}, batched)")
+        mode_tag = "sequential" if cloud else "batched"
+        emit("log", text=f"Transkrip offline ({name}) berjalan di {'GPU CUDA' if device == 'cuda' else 'CPU'} ({compute}, {mode_tag})")
         try:
             segs, info = _run_transcribe_iter(model, audio, language, device)
             words, segments = _collect_segments(segs, duration, device, job, emit)
@@ -243,6 +322,8 @@ def transcribe_offline(src, duration, name, language, job, emit, prefer_gpu: boo
             model, device, compute = _get_model(name, prefer_gpu=False)
             segs, info = _run_transcribe_iter(model, audio, language, device)
             words, segments = _collect_segments(segs, duration, device, job, emit)
+        with _model_lock:
+            _model["last_used"] = time.time()
     if not words:
         raise RuntimeError("Transkrip kosong: tidak ada ucapan yang terdeteksi di video ini.")
     return {"engine": f"faster-whisper:{name}:{device}", "words": words, "segments": segments, "language": info.language}

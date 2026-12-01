@@ -1,21 +1,44 @@
-"""ResourceManager: Lease lock untuk mencegah kontensi VRAM 6 GB & RAM 12 GB.
+"""ResourceManager: Lease lock untuk mencegah kontensi VRAM/GPU, CPU berat, dan RAM.
 
-Menjamin beban GPU berat (Whisper CUDA, Qwen3-4B llama-server, NVENC encode)
-dan ONNX cutout tidak saling bertabrakan / OOM secara bersamaan.
+Menjamin beban GPU berat (Whisper CUDA, Qwen3-4B llama-server, NVENC encode),
+beban CPU berat pada profil cloud-cpu (Whisper CPU, libx264, tracking, cutout),
+serta unduhan paralel tidak saling bertabrakan atau memicu OOM killer.
 """
 from contextlib import contextmanager
 import threading
 import time
 
+import hardware_profile as hp
+
 SLOTS = {
     "gpu_compute": 1,  # Eksklusif: Whisper GPU / NVENC / Offline LLM
+    "cpu_heavy": 1,    # Eksklusif: 1 pekerjaan CPU berat pada satu waktu (cloud-cpu)
     "onnx_cutout": 1,  # Eksklusif: sesi onnxruntime CPU
-    "download": 2,     # Maks 2 unduhan paralel
+    "download": 2,     # Maks 2 unduhan paralel (1 pada cloud-cpu)
 }
 
 _lock = threading.Lock()
 _cond = threading.Condition(_lock)
 _active: dict[str, list[dict]] = {k: [] for k in SLOTS}
+
+
+def slot_capacity(slot: str) -> int:
+    if slot not in SLOTS:
+        raise ValueError(f"Slot resource tidak dikenal: {slot}")
+    if slot == "download":
+        return int(hp.defaults().get("download_concurrency", SLOTS["download"]))
+    return SLOTS[slot]
+
+
+def require_ram(min_mb: int, purpose: str) -> int:
+    """Gagal cepat dengan pesan jelas jika RAM tersedia kurang dari kebutuhan tahap berat."""
+    have = hp.available_ram_mb()
+    if have > 0 and have < min_mb:
+        raise RuntimeError(
+            f"RAM tersedia {have} MB, {purpose} butuh sekitar {min_mb} MB. "
+            "Tutup aplikasi lain, tambahkan swap, atau pakai transkrip online (YouTube VTT / Groq)."
+        )
+    return have
 
 
 def _evict_offline_llm_if_needed(slot: str, owner: str, evict_llm: bool):
@@ -32,9 +55,7 @@ def _evict_offline_llm_if_needed(slot: str, owner: str, evict_llm: bool):
 @contextmanager
 def acquire(slot: str, owner: str, *, evict_llm: bool = False, timeout_s: float = 300.0):
     """Ambil lease slot resource secara thread-safe dengan timeout jelas."""
-    if slot not in SLOTS:
-        raise ValueError(f"Slot resource tidak dikenal: {slot}")
-    cap = SLOTS[slot]
+    cap = slot_capacity(slot)
     entry = {"owner": owner, "since": time.time(), "thread": threading.current_thread().name}
     deadline = time.time() + max(0.5, float(timeout_s))
     with _cond:
@@ -55,18 +76,26 @@ def acquire(slot: str, owner: str, *, evict_llm: bool = False, timeout_s: float 
             _cond.notify_all()
 
 
+@contextmanager
+def acquire_heavy(owner: str, *, prefer_slot: str = "gpu_compute", evict_llm: bool = False, timeout_s: float = 300.0):
+    """Ambil slot berat sesuai profil aktif: 'cpu_heavy' pada cloud-cpu, atau prefer_slot pada desktop."""
+    slot = "cpu_heavy" if hp.defaults().get("use_cpu_heavy_slot") else prefer_slot
+    with acquire(slot, owner, evict_llm=(evict_llm and slot == "gpu_compute"), timeout_s=timeout_s) as lease:
+        yield lease
+
+
 def snapshot() -> dict:
     """Laporan real-time penggunaan resource untuk telemetry API & UI."""
     now_ = time.time()
     with _lock:
         return {
             slot: {
-                "capacity": cap,
+                "capacity": slot_capacity(slot),
                 "in_use": len(_active[slot]),
                 "holders": [
                     {"owner": x["owner"], "elapsed_s": round(now_ - x["since"], 1)}
                     for x in _active[slot]
                 ],
             }
-            for slot, cap in SLOTS.items()
+            for slot in SLOTS
         }

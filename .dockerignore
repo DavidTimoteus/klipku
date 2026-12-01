@@ -5,3 +5,7 @@
 !backend/requirements.txt
 !ui/
 !ui/**
+!themes/
+!themes/**
+!version.json
+!assets.lock.json

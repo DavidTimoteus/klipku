@@ -279,8 +279,26 @@ DEFAULT_SETTINGS = {
 }
 
 
-def get_settings() -> dict:
+def _profile_setting_defaults() -> dict:
+    """Default pengaturan menyesuaikan profil hardware aktif (cloud-cpu -> 720p, ass_v2, online)."""
+    import hardware_profile as hp
     out = dict(DEFAULT_SETTINGS)
+    if hp.is_cloud_cpu():
+        d = hp.defaults()
+        out.update({
+            "resolution": d["resolution"],
+            "subtitle_engine": d["subtitle_engine"],
+            "transcribe_mode": d["transcribe_mode"],
+            "whisper_model": d["whisper_model"],
+            "gpu_encode": False,
+            "whisper_gpu": False,
+            "fallback_order": [p for p in DEFAULT_SETTINGS["fallback_order"] if p != "offline_ai"],
+        })
+    return out
+
+
+def get_settings() -> dict:
+    out = _profile_setting_defaults()
     for r in all_("SELECT key, value FROM settings"):
         out[r["key"]] = json.loads(r["value"])
     return out

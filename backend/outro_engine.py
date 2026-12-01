@@ -90,19 +90,27 @@ def validate_outro_file(path: Path) -> dict:
 def _build_preview_proxy_if_needed(dst: Path):
     """Buat proxy H.264 ringan untuk .mov/.m4v agar pasti tampil di <video> Chromium Electron."""
     import subprocess
+    import hardware_profile as hp
+    import resource_manager
     from config import NO_WINDOW
     proxy = DATA / PREVIEW_PROXY
     proxy.unlink(missing_ok=True)
     if dst.suffix.lower() not in (".mov", ".m4v"):
         return
+    cmd = [
+        str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y", "-i", str(dst),
+        "-vf", "scale='min(720,iw)':-2:flags=fast_bilinear,format=yuv420p",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
+    ]
+    if hp.is_cloud_cpu():
+        cmd.extend(["-threads", str(hp.thread_limit())])
+    cmd.extend(["-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(proxy)])
     try:
-        subprocess.run(
-            [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y", "-i", str(dst),
-             "-vf", "scale='min(720,iw)':-2:flags=fast_bilinear,format=yuv420p",
-             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
-             "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(proxy)],
-            capture_output=True, timeout=30, creationflags=NO_WINDOW,
-        )
+        if hp.is_cloud_cpu():
+            with resource_manager.acquire("cpu_heavy", "outro_proxy", timeout_s=120.0):
+                subprocess.run(cmd, capture_output=True, timeout=45, creationflags=NO_WINDOW)
+        else:
+            subprocess.run(cmd, capture_output=True, timeout=30, creationflags=NO_WINDOW)
     except Exception:  # noqa: BLE001
         proxy.unlink(missing_ok=True)
 

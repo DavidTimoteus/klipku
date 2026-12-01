@@ -3,12 +3,27 @@ from fractions import Fraction
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import threading
 import time
 
+import hardware_profile as hp
 from config import FFPROBE, NO_WINDOW
+
+
+def _maybe_nice_cmd(str_args: list[str]) -> list[str]:
+    """Pada POSIX + cloud-cpu, jalankan ffmpeg dengan prioritas nice -n 10 agar UI responsif."""
+    if os.name == "nt" or not str_args:
+        return str_args
+    nice_lvl = int(hp.defaults().get("ffmpeg_nice", 0))
+    if nice_lvl <= 0:
+        return str_args
+    exe_name = os.path.basename(str_args[0]).lower()
+    if exe_name == "ffmpeg" and shutil.which("nice"):
+        return ["nice", "-n", str(nice_lvl), *str_args]
+    return str_args
 
 
 def kill_process_tree(proc: subprocess.Popen | None):
@@ -62,8 +77,9 @@ class Job:
         with self._lock:
             self.check()
             extra = {"start_new_session": True} if os.name != "nt" else {}
+            cmd = _maybe_nice_cmd([str(a) for a in args])
             self._proc = subprocess.Popen(
-                [str(a) for a in args],
+                cmd,
                 stdout=subprocess.PIPE,
                 stderr=stderr,
                 stdin=subprocess.DEVNULL,

@@ -215,3 +215,38 @@ Buka [http://127.0.0.1:8765](http://127.0.0.1:8765). Port hanya dipublikasikan d
 - Tempel URL atau pilih file video dari browser. Setelah render, gunakan **Unduh MP4** di kartu klip.
 - Masukkan API key di **Pengaturan**. Key dari UI tersimpan di memori sampai container dimulai ulang. Untuk memuat key pada setiap start, ekspor `KLIPKU_GROQ_API_KEY`, `KLIPKU_GEMINI_API_KEY`, atau `KLIPKU_OPENROUTER_API_KEY` yang diperlukan sebelum menjalankan Compose. Mode transkrip offline tetap memakai API key provider untuk memilih momen.
 - Riwayat, model offline, dan klip tersimpan di volume Docker `klipku-data`. Hentikan layanan dengan `docker compose down`. Untuk memperbarui paket di image, jalankan `docker compose build --pull --no-cache`, lalu `docker compose up -d`.
+
+### Deployment VM Ubuntu 24.04 CPU-Only (Profil `Cloud CPU Hemat`)
+
+Untuk VM cloud tanpa GPU dengan kuota CPU kecil (mis. 1,5 core) dan RAM terbatas, Klipku menyediakan profil **`KLIPKU_PROFILE=cloud-cpu`** (aktif otomatis di `Dockerfile`/`compose.yaml`):
+- Default render **720p**, `libx264 -preset veryfast -crf 23 -threads 2`, subtitle **`ass_v2`** (cepat), tracking **4 fps / 480 px**.
+- Transkrip mengutamakan **YouTube VTT Fast-Track → Groq online**; Whisper lokal hanya model `small` int8 tanpa `BatchedInferencePipeline` (+ auto-unload idle 180 dtk), dan LLM offline Qwen3-4B dinonaktifkan.
+- Slot eksklusif `cpu_heavy` memastikan hanya 1 pekerjaan berat berjalan dalam satu waktu, dengan guard RAM (`require_ram`) sebelum transkrip/render.
+
+1. **Cek RAM & tambah swap 4 GB di VM:**
+   ```bash
+   free -h
+   sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+   ```
+   Pastikan `MemAvailable` minimal **≥2,5 GB** bila ingin memakai Whisper lokal (atau ≥1 GB bila hanya memakai transkrip VTT/Groq).
+2. **Siapkan `.env` aman & jalankan container:**
+   ```bash
+   cat > .env <<'EOF'
+   KLIPKU_GROQ_API_KEY=isi_key_groq
+   KLIPKU_GEMINI_API_KEY=isi_key_gemini
+   EOF
+   chmod 600 .env
+   docker compose up -d --build
+   ```
+3. **Akses aman dari laptop via SSH tunnel (jangan buka port 8765 ke internet):**
+   ```bash
+   ssh -N -L 8765:127.0.0.1:8765 user@IP_VM
+   ```
+   Lalu buka `http://127.0.0.1:8765` di browser laptop. Jika YouTube memblokir IP datacenter (*"confirm you're not a bot"*), unggah file video langsung dari UI atau unggah `cookies.txt` (akun sekunder) di **Pengaturan → Cookies YouTube**.
+4. **Alternatif tanpa Docker (`venv + systemd`):**
+   Pasang `python3-venv ffmpeg fonts-dejavu-core`, buat venv lalu `pip install -r backend/requirements.txt`, jalankan `KLIPKU_PROFILE=cloud-cpu python web.py` di unit systemd dengan `User=klipku`, `CPUQuota=150%`, `MemoryMax=3G`, `Nice=5`.
+5. **Benchmark nyata di VM (B1–B5):**
+   ```bash
+   python scripts/benchmark_cloud_cpu.py --out docs/benchmarks/ubuntu-cloud-cpu.md
+   ```

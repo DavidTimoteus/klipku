@@ -115,6 +115,15 @@ def _friendly_download_error(raw: str, cookies_mode: str, cookies_browser: str) 
     ):
         return _friendly_browser_cookie_error(msg, cookies_browser)
     if any(k in low for k in ("sign in to confirm you're not a bot", "sign in to confirm you’re not a bot", "confirm you're not a bot")):
+        import config
+        import hardware_profile as hp
+        if config.WEB or hp.is_cloud_cpu():
+            extra = (
+                " Pastikan file cookies.txt masih baru (ekspor ulang saat login YouTube dari browser laptop)."
+                if cookies_mode == "file"
+                else " Unggah file video langsung lewat UI atau tambahkan file cookies.txt di Pengaturan → Cookies YouTube."
+            )
+            return "IP server diblokir YouTube (verifikasi anti-bot)." + extra
         extra = (
             " Pastikan file cookies.txt masih baru (ekspor ulang saat login YouTube)."
             if cookies_mode == "file"

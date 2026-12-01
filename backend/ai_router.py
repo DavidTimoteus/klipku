@@ -197,11 +197,14 @@ def get_fallback_chain(primary: str, settings: dict | None = None) -> list[str]:
     """Bangun urutan provider [primary, fallback1, ...] dengan penghormatan mode local_only."""
     st = settings if settings is not None else db.get_settings()
     local_only = bool(st.get("local_only", False))
-    chain = [primary] if primary in PROVIDERS else []
+    import hardware_profile as hp
+    cloud = hp.is_cloud_cpu()
+    default_order = [p for p in DEFAULT_FALLBACK_ORDER if not (cloud and p == "offline_ai")]
+    chain = [primary] if (primary in PROVIDERS and not (cloud and primary == "offline_ai")) else []
     if st.get("fallback_enabled", True):
-        order = list(st.get("fallback_order") or DEFAULT_FALLBACK_ORDER) + list(DEFAULT_FALLBACK_ORDER)
+        order = list(st.get("fallback_order") or default_order) + default_order
         for p in order:
-            if p in PROVIDERS and p not in chain:
+            if p in PROVIDERS and p not in chain and not (cloud and p == "offline_ai"):
                 chain.append(p)
     if local_only:
         chain = [p for p in chain if is_local_url(get_base_url(p, st))]

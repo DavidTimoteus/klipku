@@ -1,5 +1,6 @@
 """Entrypoint web lokal untuk container (single-user local only), dengan origin & cookie hardening."""
 
+import ipaddress
 import os
 from pathlib import Path
 import secrets
@@ -7,12 +8,18 @@ import shutil
 from tempfile import mkdtemp
 from urllib.parse import unquote, urlparse
 
-from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
-from starlette.concurrency import run_in_threadpool
-from starlette.middleware.trustedhost import TrustedHostMiddleware
+# Pasang batas thread BLAS/OpenMP/OpenCV sedini mungkin sebelum NumPy/OpenCV/ONNX ter-import
+import hardware_profile as hp
+
+hp.apply_thread_env()
+hp.apply_cv2_threads()
+
+from fastapi import FastAPI, Header, HTTPException, Request  # noqa: E402
+from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
+from starlette.concurrency import run_in_threadpool  # noqa: E402
+from starlette.middleware.trustedhost import TrustedHostMiddleware  # noqa: E402
 
 os.environ["KLIPKU_WEB"] = "1"
 os.environ["KLIPKU_TOKEN"] = secrets.token_urlsafe(32)
@@ -22,11 +29,26 @@ import server  # noqa: E402
 
 WEB_SECRET = os.environ.get("KLIPKU_WEB_SECRET", "").strip()
 ALLOW_REMOTE = os.environ.get("KLIPKU_WEB_ALLOW_REMOTE", "0") == "1"
+ALLOW_DOCKER_BRIDGE = os.environ.get("KLIPKU_WEB_DOCKER_BRIDGE", "0") == "1"
 LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 
 app = FastAPI(lifespan=server.app.router.lifespan_context, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 UPLOADS = config.DATA / "uploads"
+
+
+def _is_allowed_client_ip(client_host: str) -> bool:
+    if not client_host or client_host in LOOPBACK_CLIENTS:
+        return True
+    if ALLOW_REMOTE:
+        return True
+    if ALLOW_DOCKER_BRIDGE:
+        try:
+            ip = ipaddress.ip_address(client_host)
+            return ip.is_loopback or ip.is_private
+        except ValueError:
+            return False
+    return False
 
 
 def _is_same_origin_local(request: Request) -> bool:
@@ -39,9 +61,16 @@ def _is_same_origin_local(request: Request) -> bool:
         if host not in ("127.0.0.1", "localhost", "::1"):
             return False
     client_host = (request.client.host if request.client else "") or ""
-    if not ALLOW_REMOTE and client_host and client_host not in LOOPBACK_CLIENTS:
+    if not _is_allowed_client_ip(client_host):
         return False
     return True
+
+
+@app.get("/livez")
+def livez():
+    """Healthcheck ringan untuk Docker/systemd (tanpa auth, tanpa spawn subprocess)."""
+    prof = hp.current()
+    return {"ok": True, "profile": prof["name"], "threads": prof["threads"]}
 
 
 def _check_web_secret(request: Request):
