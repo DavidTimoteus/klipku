@@ -31,10 +31,13 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-# Arahkan ENGINE ke instalasi lokal (untuk ffmpeg/ffprobe/fonts) jika belum di-set
-_INSTALLED_ENGINE = Path(r"C:\Users\dtimo\AppData\Local\Programs\Klipku\resources\engine")
-if _INSTALLED_ENGINE.is_dir() and "KLIPKU_ENGINE" not in os.environ:
-    os.environ["KLIPKU_ENGINE"] = str(_INSTALLED_ENGINE)
+# Auto-discover engine portabel tanpa hardcode path mesin pengembang
+if "KLIPKU_ENGINE" not in os.environ:
+    _py_eng = Path(sys.executable).resolve().parent.parent
+    for _cand in (ROOT / "engine", _py_eng, Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Klipku" / "resources" / "engine"):
+        if (_cand / "bin").is_dir():
+            os.environ["KLIPKU_ENGINE"] = str(_cand)
+            break
 os.environ.setdefault("KLIPKU_TOKEN", "test-secret-token-123456")
 
 import config  # noqa: E402

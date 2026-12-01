@@ -384,75 +384,187 @@ def _score_candidate(c: dict, units, idxs, lo: float, hi: float, total_dur: floa
     }
 
 
-def detect(transcript, total_dur, clip_count, clip_duration, provider, model, key, job, emit,
-           heatmap=None, prompt=None, compile_mode=False, exclude_ranges=None,
-           max_overlap_ratio=0.05, max_overlap_s=2.0):
-    if not ai_router.has_any_route(provider, key):
-        raise RuntimeError(f"API key {PROVIDERS[provider]['label']} belum diisi dan tidak ada jalur fallback aktif. Buka Pengaturan.")
-    units = build_units(transcript["words"])
-    total_words = len(transcript.get("words") or [])
-    win_limit = ai_router.window_words_for(provider)
-    wins = windows(units, limit=win_limit)
-    emit("log", text=f"AI {PROVIDERS[provider]['label']} ({model}): {len(wins)} bagian transkrip (maks {win_limit} kata/bagian)")
-    prompt = (prompt or "").strip()[:300]
-    if compile_mode:
-        return _detect_compile(units, wins, total_dur, clip_duration, provider, model, key, job, emit, heatmap, prompt,
-                               exclude_ranges=exclude_ranges, max_overlap_ratio=max_overlap_ratio, max_overlap_s=max_overlap_s)
+JUMPCUT_SYSTEM = """Kamu editor klip pendek profesional (gaya TikTok/Reels Smart Jump-Cut).
+Tugasmu: dari transkrip bernomor [id] (mm:ss), buat beberapa klip pendek viral di mana SETIAP klip tersusun dari 2 sampai 5 potongan scene singkat terbaik yang boleh LONCAT melewati bagian sepi/garing (mis. scene 1 di [12..14], lalu loncat ke scene 2 di [20..23]), dan boleh menaruh scene klimaks/punchline di urutan pertama!
+Abaikan total baris bertanda [TERKUNCI].
+Balas HANYA JSON valid:
+{"clips":[{"segments":[{"start":12,"end":14,"note":"hook"},{"start":20,"end":23,"note":"reaksi"}],"hook":90,"flow":88,"value":92,"title":"Judul singkat maks 60 huruf","reason":"Alasan 1 kalimat"}]}"""
 
+
+def _collect_jumpcut_segments(segs_in: list, units: list[dict], lo_idx: int, hi_idx: int, total_dur: float,
+                              exclude_ranges, max_ratio: float, max_ov_s: float) -> list[dict]:
+    segs: list[dict] = []
+    for sp in segs_in[:8]:
+        try:
+            a, b = int(sp["start"]), int(sp["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if a < lo_idx or a > hi_idx:
+            continue
+        b = max(a, min(b, hi_idx))
+        s = max(0.0, units[a]["s"] - 0.15)
+        e = min(total_dur, units[b]["e"] + 0.25)
+        e = min(total_dur, s + 2.0) if (e - s < 1.2) else e
+        if e - s < 0.8:
+            continue
+        if exclude_ranges and moment_filter.is_blocked(s, e, exclude_ranges, max_ratio=max_ratio, max_overlap_s=max_ov_s):
+            continue
+        segs.append({"s": round(s, 3), "e": round(e, 3), "note": (sp.get("note") or units[a]["text"])[:60].strip()})
+    return segs
+
+
+def _parse_jumpcut_clip(raw_c: dict, units: list[dict], idxs: list[int], total_dur: float,
+                        heatmap, exclude_ranges, max_ratio: float, max_ov_s: float) -> dict | None:
+    segs_in = raw_c.get("segments")
+    if not isinstance(segs_in, list) or not segs_in:
+        return None
+    segs = _collect_jumpcut_segments(segs_in, units, idxs[0], idxs[-1], total_dur, exclude_ranges, max_ratio, max_ov_s)
+    if not segs:
+        return None
+    hook = max(0, min(100, int(raw_c.get("hook", 75) or 75)))
+    flow = max(0, min(100, int(raw_c.get("flow", 75) or 75)))
+    val = max(0, min(100, int(raw_c.get("value", 75) or 75)))
+    heat = max((_heat_max(heatmap, x["s"], x["e"]) for x in segs), default=0.0) if heatmap else 0.0
+    base_tot = round(hook * 0.4 + flow * 0.25 + val * 0.35)
+    total = min(100, round(base_tot * 0.85 + heat * 100 * 0.15)) if heat >= 0.60 else base_tot
+    return {
+        "start_s": min(x["s"] for x in segs),
+        "end_s": max(x["e"] for x in segs),
+        "peak_s": segs[0]["s"],
+        "heat_score": round(heat * 100),
+        "score_hook": hook, "score_flow": flow, "score_value": val, "score_total": total,
+        "hook_title": (raw_c.get("title") or segs[0]["note"])[:80].strip(),
+        "reason": (raw_c.get("reason") or "Smart Jump-Cut multi-scene")[:300],
+        "segments": segs,
+    }
+
+
+def _jumpcut_window_candidates(idxs, units, total_dur, per_win, lo, hi, provider, model, key, job, emit,
+                               heatmap, prompt, exclude_ranges, max_overlap_ratio, max_overlap_s) -> list[dict]:
+    lines, free_n = moment_filter.build_masked_transcript_lines(
+        idxs, units, exclude_ranges, lambda i: f"[{i}] ({fmt_time(units[i]['s'])}) {units[i]['text']}",
+    )
+    if free_n == 0:
+        return []
+    focus = f"FOKUS MOMEN YANG DIMINTA: {prompt}\n" if prompt else ""
+    user = (f"{focus}Buat maksimal {per_win} klip Smart Jump-Cut (total durasi tiap klip {lo}-{hi} detik, "
+            f"tiap klip 2-5 potongan scene yang boleh loncat membuang jeda). "
+            f"Nomor baris valid: {idxs[0]} sampai {idxs[-1]}.\n\nTRANSKRIP:\n{lines}")
+    data = _chat_json(provider, model, key, JUMPCUT_SYSTEM, user, job, task_type="compile", emit=emit)
+    out = []
+    for c in data.get("clips") or []:
+        item = _parse_jumpcut_clip(c, units, idxs, total_dur, heatmap, exclude_ranges, max_overlap_ratio, max_overlap_s)
+        if item is not None:
+            out.append(item)
+    return out
+
+
+def _detect_jump_cut(units, wins, total_dur, clip_count, clip_duration, provider, model, key, job, emit, heatmap,
+                     prompt, exclude_ranges=None, max_overlap_ratio=0.05, max_overlap_s=2.0):
     lo, hi = DURATIONS.get(clip_duration, DURATIONS["30-60"])
-    mult = 2.2 if exclude_ranges else 1.5
-    per_win = max(2, math.ceil(clip_count * mult / max(1, len(wins))) + 1)
+    per_win = max(2, math.ceil(clip_count * 1.8 / max(1, len(wins))) + 1)
+    cands = []
+    for wi, idxs in enumerate(wins):
+        if exclude_ranges and not moment_filter.window_has_free_span(idxs, units, exclude_ranges, 4.0):
+            continue
+        emit("progress", stage="detect", pct=round(wi * 100 / len(wins), 1), detail="AI merangkai potongan Smart Jump-Cut")
+        try:
+            cands.extend(_jumpcut_window_candidates(
+                idxs, units, total_dur, per_win, lo, hi, provider, model, key, job, emit,
+                heatmap, prompt, exclude_ranges, max_overlap_ratio, max_overlap_s,
+            ))
+        except (AuthError, Cancelled):
+            raise
+        except Exception:  # noqa: BLE001
+            continue
+    emit("progress", stage="detect", pct=100)
+    chosen = moment_filter.filter_fresh_candidates(cands, exclude_ranges, clip_count, max_ratio=max_overlap_ratio, max_overlap_s=max_overlap_s)
+    if not chosen:
+        raise RuntimeError("AI tidak menemukan rangkaian Smart Jump-Cut baru. Coba ubah deskripsi momen atau mode potongan.")
+    return chosen
+
+
+def _detect_single_window(idxs, units, lo, hi, per_win, total_dur, heatmap, prompt, exclude_ranges,
+                          sys_prompt, provider, model, key, total_words, job, emit) -> list[dict]:
+    def fmt_line(i):
+        u = units[i]
+        hv = _heat_max(heatmap, u["s"], u["e"]) if heatmap else 0.0
+        tag = f" [MOST REPLAYED {round(hv * 100)}%]" if hv >= 0.65 else ""
+        return f"[{i}] ({fmt_time(u['s'])}){tag} {u['text']}"
+
+    lines, free_n = moment_filter.build_masked_transcript_lines(idxs, units, exclude_ranges, fmt_line)
+    if free_n == 0:
+        return []
+    focus_line = f"FOKUS MOMEN YANG DIMINTA: {prompt}\n" if prompt else ""
+    user = (f"{focus_line}Durasi tiap klip harus {lo}-{hi} detik. Pilih maksimal {per_win} klip terbaik dari bagian ini.\n"
+            f"Nomor baris valid: {idxs[0]} sampai {idxs[-1]}.\n\nTRANSKRIP:\n{lines}")
+    data = _chat_json(provider, model, key, sys_prompt, user, job, task_type="detect", word_count=total_words, emit=emit)
+    out = []
+    for c in data.get("clips", []):
+        item = _score_candidate(c, units, idxs, lo, hi, total_dur, heatmap, exclude_ranges)
+        if item is not None:
+            out.append(item)
+    return out
+
+
+def _raise_empty_detect(failed: list[str], total_wins: int, exclude_ranges, total_dur: float) -> None:
+    if failed and len(failed) == total_wins:
+        raise RuntimeError(f"Semua bagian transkrip gagal dibaca AI. Error terakhir: {failed[-1]} Coba lagi, atau ganti model/provider di Pengaturan.")
+    if exclude_ranges:
+        cov = moment_filter.coverage_stats(exclude_ranges, total_dur, len(exclude_ranges), 0)
+        raise RuntimeError(f"Tidak ada momen baru yang memenuhi batas overlap ({cov['covered_pct']}% video sudah terlindungi). Ubah topik, perpendek durasi, atau matikan filter anti-duplikat.")
+    raise RuntimeError("AI tidak menemukan momen yang cocok. Coba durasi klip lain, deskripsi lain, atau model lain.")
+
+
+def _run_single_detect(units, wins, total_dur, clip_count, clip_duration, provider, model, key,
+                       total_words, job, emit, heatmap, prompt, exclude_ranges, max_overlap_ratio, max_overlap_s):
+    lo, hi = DURATIONS.get(clip_duration, DURATIONS["30-60"])
+    per_win = max(2, math.ceil(clip_count * (2.2 if exclude_ranges else 1.5) / max(1, len(wins))) + 1)
     sys_prompt = _build_sys_prompt(prompt, exclude_ranges)
     cands, failed = [], []
     for wi, idxs in enumerate(wins):
         if exclude_ranges and not moment_filter.window_has_free_span(idxs, units, exclude_ranges, lo * 0.65):
             emit("log", text=f"Bagian {wi + 1}/{len(wins)} dilewati (semua momen sudah pernah diklip).")
             continue
-
-        def fmt_line(i):
-            u = units[i]
-            hv = _heat_max(heatmap, u["s"], u["e"]) if heatmap else 0.0
-            tag = f" [MOST REPLAYED {round(hv * 100)}%]" if hv >= 0.65 else ""
-            return f"[{i}] ({fmt_time(u['s'])}){tag} {u['text']}"
-
-        lines, free_n = moment_filter.build_masked_transcript_lines(idxs, units, exclude_ranges, fmt_line)
-        if free_n == 0:
-            continue
-        focus_line = f"FOKUS MOMEN YANG DIMINTA: {prompt}\n" if prompt else ""
-        user = (
-            f"{focus_line}Durasi tiap klip harus {lo}-{hi} detik. Pilih maksimal {per_win} klip terbaik dari bagian ini.\n"
-            f"Nomor baris valid: {idxs[0]} sampai {idxs[-1]}.\n\nTRANSKRIP:\n{lines}"
-        )
         emit("progress", stage="detect", pct=round(wi * 100 / len(wins), 1),
              detail=f"AI membaca transkrip bagian {wi + 1} dari {len(wins)}" if len(wins) > 1 else None)
         try:
-            data = _chat_json(provider, model, key, sys_prompt, user, job,
-                              task_type="detect", word_count=total_words, emit=emit)
+            cands.extend(_detect_single_window(
+                idxs, units, lo, hi, per_win, total_dur, heatmap, prompt, exclude_ranges,
+                sys_prompt, provider, model, key, total_words, job, emit,
+            ))
         except (AuthError, Cancelled):
             raise
         except Exception as e:  # noqa: BLE001
             failed.append(str(e))
             emit("log", text=f"Bagian {wi + 1} dari {len(wins)} dilewati: {e}")
-            continue
-        for c in data.get("clips", []):
-            item = _score_candidate(c, units, idxs, lo, hi, total_dur, heatmap, exclude_ranges)
-            if item is not None:
-                cands.append(item)
-
     emit("progress", stage="detect", pct=100)
-    chosen = moment_filter.filter_fresh_candidates(
-        cands, exclude_ranges, clip_count, max_ratio=max_overlap_ratio, max_overlap_s=max_overlap_s
-    )
+    chosen = moment_filter.filter_fresh_candidates(cands, exclude_ranges, clip_count, max_ratio=max_overlap_ratio, max_overlap_s=max_overlap_s)
     if not chosen:
-        if failed and len(failed) == len(wins):
-            raise RuntimeError(f"Semua bagian transkrip gagal dibaca AI. Error terakhir: {failed[-1]} "
-                               "Coba lagi, atau ganti model/provider di Pengaturan.")
-        if exclude_ranges:
-            raise RuntimeError("Tidak ada momen baru yang belum pernah diklip pada video ini. Coba ubah topik, perpendek durasi, atau matikan filter anti-duplikat.")
-        raise RuntimeError("AI tidak menemukan momen yang cocok. Coba durasi klip lain, deskripsi lain, atau model lain.")
+        _raise_empty_detect(failed, len(wins), exclude_ranges, total_dur)
     if failed:
         emit("log", text=f"{len(failed)} dari {len(wins)} bagian transkrip dilewati karena error AI.")
     return chosen
+
+
+def detect(transcript, total_dur, clip_count, clip_duration, provider, model, key, job, emit,
+           heatmap=None, prompt=None, compile_mode=False, exclude_ranges=None,
+           max_overlap_ratio=0.05, max_overlap_s=2.0, clip_style: str = "single"):
+    ensure_ai_route(provider, key)
+    units = build_units(transcript["words"])
+    total_words = len(transcript.get("words") or [])
+    win_limit = ai_router.window_words_for(provider)
+    wins = windows(units, limit=win_limit)
+    emit("log", text=f"AI {PROVIDERS[provider]['label']} ({model}): {len(wins)} bagian transkrip (maks {win_limit} kata/bagian)")
+    prompt = (prompt or "").strip()[:500]
+    if compile_mode or clip_style == "compile":
+        return _detect_compile(units, wins, total_dur, clip_duration, provider, model, key, job, emit, heatmap, prompt,
+                               exclude_ranges=exclude_ranges, max_overlap_ratio=max_overlap_ratio, max_overlap_s=max_overlap_s)
+    if clip_style == "jump_cut":
+        return _detect_jump_cut(units, wins, total_dur, clip_count, clip_duration, provider, model, key, job, emit, heatmap, prompt,
+                                exclude_ranges=exclude_ranges, max_overlap_ratio=max_overlap_ratio, max_overlap_s=max_overlap_s)
+    return _run_single_detect(units, wins, total_dur, clip_count, clip_duration, provider, model, key,
+                              total_words, job, emit, heatmap, prompt, exclude_ranges, max_overlap_ratio, max_overlap_s)
 
 
 TITLE_SYSTEM = """Kamu copywriter video pendek. Buat judul hook untuk klip dari transkripnya.

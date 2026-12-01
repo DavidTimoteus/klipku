@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "assets": {
+    "silueta_onnx": {
+      "id": "silueta-v0.0.0",
+      "filename": "silueta.onnx",
+      "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx",
+      "sha256": "75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb",
+      "size_bytes": 44173029,
+      "runtime": "onnxruntime",
+      "license": "MIT (rembg/IS-Net)"
+    },
+    "yunet_face_onnx": {
+      "id": "yunet-2023mar",
+      "filename": "face_detection_yunet_2023mar.onnx",
+      "url": "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "size_bytes": 232589,
+      "runtime": "opencv-dnn",
+      "license": "MIT (OpenCV Zoo)"
+    }
+  }
+}

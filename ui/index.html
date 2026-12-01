@@ -183,7 +183,7 @@
           </select>
         </div>
         <div>
-          <label class="lbl" for="create-speaker-mode">Pemisah CC (Streamer vs Karakter Game)</label>
+          <label class="lbl" for="create-speaker-mode">Pemisah CC Streamer vs Game (Eksperimental)</label>
           <select id="create-speaker-mode">
             <option value="off" selected>Gabung Biasa (Semua suara)</option>
             <option value="dual_style">Pisahkan Warna (🎤 Emas vs 🎮 Cyan)</option>
@@ -196,17 +196,46 @@
 
     <div class="block">
       <div class="row between wrap" style="margin-bottom:10px">
-        <h2 style="margin:0"><span class="num">4</span>Pemilihan Momen (Auto AI atau Timestamp Manual)</h2>
+        <h2 style="margin:0"><span class="num">4</span>Pemilihan Momen (Prompt AI atau Timestamp Manual)</h2>
         <div class="seg" id="create-clip-mode" role="radiogroup" aria-label="Mode Pemotongan Klip">
-          <button type="button" data-v="ai" class="on">Auto AI</button>
+          <button type="button" data-v="ai" class="on">Auto AI (Prompt)</button>
           <button type="button" data-v="manual">Klip Manual (Timestamp)</button>
         </div>
       </div>
       <div class="prompt-box" id="create-ai-box">
-        <input id="prompt" type="text" maxlength="300" placeholder="Opsional: kumpulan momen lucu, tips penting, atau topik spesifik" autocomplete="off" aria-label="Fokus momen AI">
+        <label class="lbl" for="prompt">Instruksi / Prompt AI (opsional — boleh pakai bahasa sehari-hari)</label>
+        <input id="prompt" type="text" maxlength="500" placeholder="Contoh: carilah moment viral lucu windah ngamuk yang disukai, plot twist, atau debat panas" autocomplete="off" aria-label="Fokus momen AI">
+        <div class="prompt-chips mt-s" id="prompt-chips">
+          <button type="button" class="ghost xs" data-pchip="carilah momen paling lucu, ngamuk, atau reaksi spontan yang viral">🔥 Lucu &amp; Reaksi</button>
+          <button type="button" class="ghost xs" data-pchip="ambil bagian plot twist paling mengejutkan dan bikin penasaran">⚡ Plot Twist</button>
+          <button type="button" class="ghost xs" data-pchip="ambil tips, insight, atau pelajaran paling daging dan bermanfaat">💡 Tips Daging</button>
+        </div>
+        <div class="grid2 tight mt-s">
+          <div>
+            <label class="lbl" for="create-clip-style">Gaya Potongan AI</label>
+            <select id="create-clip-style">
+              <option value="single" selected>1 Rentang Utuh per Klip (Standar)</option>
+              <option value="jump_cut">Smart Jump-Cut (Loncat Scene / Buang Jeda)</option>
+              <option value="compile">Gabung Jadi 1 Video Kompilasi</option>
+            </select>
+          </div>
+          <div>
+            <label class="lbl" for="create-scene-tr">Transisi Antar Scene / Potongan</label>
+            <select id="create-scene-tr">
+              <option value="cut" selected>Potong Langsung (Hard Cut)</option>
+              <option value="fade">Cross Dissolve (Halus)</option>
+              <option value="fadeblack">Flash Hitam (Sinematik)</option>
+              <option value="fadewhite">Flash Putih Cepat (Hype)</option>
+              <option value="slideleft">Geser Kiri (Slide)</option>
+              <option value="smoothup">Naik Halus (Smooth Up)</option>
+              <option value="zoomin">Zoom Punch</option>
+              <option value="wipeleft">Clean Wipe</option>
+            </select>
+          </div>
+        </div>
         <div class="row between mt-s wrap">
-          <label class="switch" title="AI kumpulkan semua potongan singkat yang cocok sepanjang video lalu gabungkan jadi 1 klip kompilasi utuh"><input id="compile-mode" type="checkbox"><span class="sw"></span>Gabung jadi 1 klip (Kompilasi)</label>
-          <span class="hint" id="compile-hint">Kosongkan untuk cari momen viral otomatis seperti biasa.</span>
+          <label class="switch hidden" title="AI kumpulkan semua potongan singkat yang cocok sepanjang video lalu gabungkan jadi 1 klip kompilasi utuh"><input id="compile-mode" type="checkbox"><span class="sw"></span>Gabung jadi 1 klip (Kompilasi)</label>
+          <span class="hint" id="compile-hint">Kosongkan prompt untuk cari momen viral otomatis, atau ketik perintah spesifik ke AI.</span>
         </div>
       </div>
       <div class="prompt-box hidden" id="create-manual-box">
@@ -234,7 +263,7 @@
             <option value="br">Posisi: Kanan Bawah</option>
             <option value="bl">Posisi: Kiri Bawah</option>
           </select>
-          <label class="ghost sm file-btn">Upload Logo PNG/JPG<input type="file" id="cwm-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+          <label class="file-btn">📁 Upload Logo PNG/JPG<input type="file" id="cwm-file" accept="image/png,image/jpeg,image/webp" hidden></label>
           <img id="cwm-prev" class="wm-mini-prev hidden" alt="Preview Logo">
         </div>
         <div class="row wrap mt-s">
@@ -294,7 +323,10 @@
     <button class="back" id="back">← History</button>
     <div class="row between head">
       <div class="min0">
-        <h1 id="s-title" class="clamp1">Sesi</h1>
+        <div class="row wrap" style="gap:8px">
+          <h1 id="s-title" class="clamp1">Sesi</h1>
+          <span id="s-softdel-pill" class="softdel-pill hidden" title="Klip dihapus dari tampilan tetapi tetap terkunci anti-duplikat oleh AI"></span>
+        </div>
         <p class="hint" id="s-meta"></p>
       </div>
       <div class="row wrap">
@@ -302,6 +334,7 @@
         <button class="ghost sm" id="s-add-manual" type="button">+ Tambah Klip Manual</button>
         <button class="ghost desktop-only" id="s-folder" type="button">Buka folder hasil</button>
         <button class="ghost" id="s-render" type="button">Render ulang semua</button>
+        <button class="danger sm" id="s-clear-temp" type="button" title="Hard Delete: hapus permanen semua klip aktif + soft-deleted dan file sementara sesi ini">🧹 Clear Temp</button>
       </div>
     </div>
 
@@ -314,7 +347,7 @@
         <button type="button" class="ghost xs" id="rd-close">Tutup</button>
       </div>
       <div class="mt-s">
-        <input id="rd-prompt" maxlength="300" placeholder="Fokus topik baru (opsional, mis. momen paling lucu, debat panas, tips penting)" aria-label="Fokus topik baru">
+        <input id="rd-prompt" maxlength="500" placeholder="Prompt AI (opsional, mis. carilah moment viral lucu windah ngamuk yang disukai)" aria-label="Fokus topik baru">
       </div>
       <div class="grid4 tight mt-s">
         <div>
@@ -332,6 +365,27 @@
           </select>
         </div>
         <div>
+          <label class="lbl" for="rd-clip-style">Gaya potongan</label>
+          <select id="rd-clip-style">
+            <option value="single" selected>1 Rentang Utuh</option>
+            <option value="jump_cut">Smart Jump-Cut (Loncat)</option>
+            <option value="compile">1 Kompilasi</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl" for="rd-scene-tr">Transisi antar scene</label>
+          <select id="rd-scene-tr">
+            <option value="cut" selected>Hard Cut</option>
+            <option value="fade">Cross Dissolve</option>
+            <option value="fadeblack">Flash Hitam</option>
+            <option value="fadewhite">Flash Putih</option>
+            <option value="slideleft">Slide Kiri</option>
+            <option value="smoothup">Smooth Up</option>
+            <option value="zoomin">Zoom Punch</option>
+            <option value="wipeleft">Clean Wipe</option>
+          </select>
+        </div>
+        <div>
           <label class="lbl" for="rd-format">Format video</label>
           <select id="rd-format">
             <option value="">Ikut format sesi</option>
@@ -343,7 +397,7 @@
           </select>
         </div>
         <div>
-          <label class="lbl" for="rd-speaker-mode">Pemisah CC</label>
+          <label class="lbl" for="rd-speaker-mode">Pemisah CC (Eksperimental)</label>
           <select id="rd-speaker-mode">
             <option value="">Ikut pengaturan sesi</option>
             <option value="off">Gabung Biasa</option>
@@ -665,8 +719,27 @@
           <div id="ed-segs-box" class="hidden">
             <div class="seg-list" id="ed-segs-list"></div>
             <div class="row between mt-s wrap">
-              <span class="hint">Klik ▶ untuk lompat, atau atur awal/akhir tiap potongan.</span>
+              <span class="hint">Klik ▶ untuk lompat, ↑/↓ untuk ubah urutan scene, atau atur awal/akhir tiap potongan.</span>
               <button type="button" class="ghost sm" id="ed-seg-add">+ Tambah 5 dtk di posisi video</button>
+            </div>
+          </div>
+          <div class="sub-box mt-s" id="ed-scene-tr-box">
+            <div class="row between wrap">
+              <span class="lbl" style="margin:0">Transisi Antar Scene / Potongan (Multi-Scene &amp; Hook)</span>
+            </div>
+            <div class="row wrap mt-s">
+              <select id="ed-scene-tr" class="sm-sel" title="Efek transisi antar potongan scene">
+                <option value="cut">Potong Langsung (Hard Cut)</option>
+                <option value="fade">Cross Dissolve (Halus)</option>
+                <option value="fadeblack">Flash Hitam (Sinematik)</option>
+                <option value="fadewhite">Flash Putih Cepat (Hype)</option>
+                <option value="slideleft">Geser Kiri (Slide)</option>
+                <option value="smoothup">Naik Halus (Smooth Up)</option>
+                <option value="zoomin">Zoom Punch</option>
+                <option value="wipeleft">Clean Wipe</option>
+              </select>
+              <label class="row" style="gap:6px;font-size:12px">Durasi <input type="number" id="ed-scene-tr-s" min="0.15" max="0.80" step="0.05" value="0.35" style="width:66px"> dtk</label>
+              <span class="hint">Offset subtitle otomatis menyesuaikan durasi transisi.</span>
             </div>
           </div>
         </div>
@@ -709,7 +782,7 @@
           </div>
           <div class="sub-box" id="ed-speaker-box">
             <div class="row between wrap">
-              <span class="lbl" style="margin:0">🎤 vs 🎮 Pemisah Suara (Streamer vs Karakter Game)</span>
+              <span class="lbl" style="margin:0">🎤 vs 🎮 Pemisah Suara Streamer vs Karakter Game (Eksperimental)</span>
               <button type="button" class="primary xs" id="ed-sp-detect">⚡ Deteksi Streamer vs Game</button>
             </div>
             <div class="row wrap mt-s">
@@ -719,13 +792,49 @@
                 <option value="streamer_only">Hanya Streamer (Buang Sub Game)</option>
                 <option value="game_only">Hanya Karakter Game</option>
               </select>
-              <span id="ed-sp-status" class="hint">Klik Deteksi untuk memisahkan omongan streamer dari dialog karakter game secara otomatis.</span>
+              <span id="ed-sp-status" class="hint">Opsional: klik Deteksi untuk memisahkan ucapan streamer dari dialog karakter game secara otomatis.</span>
             </div>
           </div>
           <div class="sub-box" id="ed-sub-pos-box">
             <div class="row between wrap">
-              <span class="lbl" style="margin:0">Posisi &amp; Ukuran Subtitle (atau seret langsung di preview video)</span>
-              <button type="button" class="ghost xs" id="ed-sub-pos-reset">Reset Tengah</button>
+              <span class="lbl" style="margin:0">Susunan Baris &amp; Posisi Subtitle (atau seret langsung di preview video)</span>
+              <button type="button" class="ghost xs" id="ed-sub-pos-reset">Reset Default</button>
+            </div>
+            <div class="row wrap mt-s" id="ed-sub-layout-presets">
+              <button type="button" class="preset-pill" data-sub-preset="1x1">1 Kata / Baris</button>
+              <button type="button" class="preset-pill" data-sub-preset="1x2">2 Kata / 1 Baris</button>
+              <button type="button" class="preset-pill" data-sub-preset="1x3">3 Kata / 1 Baris</button>
+              <button type="button" class="preset-pill" data-sub-preset="2x2">2 Baris (2–3 Kata)</button>
+            </div>
+            <div class="grid4 tight mt-s">
+              <div>
+                <label class="lbl" for="ed-sub-lines">Jumlah Baris</label>
+                <select id="ed-sub-lines" class="sm-sel">
+                  <option value="1">1 Baris</option>
+                  <option value="2">2 Baris (Bertumpuk)</option>
+                </select>
+              </div>
+              <div>
+                <label class="lbl" for="ed-sub-wpl">Kata per Baris</label>
+                <select id="ed-sub-wpl" class="sm-sel">
+                  <option value="0">Auto (Ikut Animasi)</option>
+                  <option value="1">1 Kata</option>
+                  <option value="2">2 Kata</option>
+                  <option value="3">3 Kata</option>
+                </select>
+              </div>
+              <div>
+                <label class="lbl" for="ed-sub-align">Rata Teks</label>
+                <select id="ed-sub-align" class="sm-sel">
+                  <option value="center">Tengah</option>
+                  <option value="left">Rata Kiri</option>
+                  <option value="right">Rata Kanan</option>
+                </select>
+              </div>
+              <div>
+                <label class="lbl" for="ed-sub-linegap">Jarak Baris</label>
+                <input type="range" id="ed-sub-linegap" min="0.7" max="1.6" step="0.1" value="1.0">
+              </div>
             </div>
             <div class="row wrap mt-s">
               <label class="row" style="gap:6px;font-size:12px">Posisi X <input type="range" id="ed-sub-x" min="10" max="90" value="50" style="width:90px"></label>
@@ -771,13 +880,20 @@
               <button class="ghost sm" id="ed-reset" type="button">Reset semua</button>
             </div>
           </div>
-          <p class="hint">Klik kata di bawah untuk lompat &amp; ubah warna/hero khusus posisi kata itu (langsung tampil live di video preview).</p>
+          <p class="hint"><b>Klik</b> = pilih kata &amp; lompat video · <b>2× Klik</b> (atau ketik di kotak bawah) = ubah teks · <b>Mode Pilih Banyak / Seret / Shift+Klik</b> = pilih banyak kata sekaligus.</p>
           <div id="ed-word-style-bar" class="word-inspector">
-            <div class="row between wrap">
-              <b id="ed-ws-label" style="font-size:12.5px">Pilih kata di bawah untuk mengatur warna</b>
-              <button type="button" class="ghost xs" id="ed-ws-clear" title="Kembalikan warna kata ini ke default">Reset kata</button>
+            <div class="row between wrap" style="gap:8px">
+              <div class="row wrap" style="gap:8px;flex:1;min-width:200px">
+                <b id="ed-ws-label" style="font-size:12.5px">Pilih kata di bawah</b>
+                <input id="ed-ws-text" type="text" maxlength="60" placeholder="Edit ejaan kata aktif…" style="max-width:190px;padding:4px 8px;font-size:12.5px" disabled>
+              </div>
+              <div class="row wrap" style="gap:6px">
+                <button type="button" class="ghost xs" id="ed-ws-break" title="Paksa kata ini memulai baris baru (↵) di subtitle">↵ Baris Baru</button>
+                <button type="button" class="danger xs" id="ed-ws-del-one" title="Hapus kata aktif ini saja">🗑 Hapus Kata</button>
+                <button type="button" class="ghost xs" id="ed-ws-clear" title="Kembalikan teks, warna, & baris kata ini ke default">Reset kata</button>
+              </div>
             </div>
-            <div class="row wrap">
+            <div class="row wrap" style="gap:6px;align-items:center">
               <button type="button" class="ghost xs" data-ws-role="hero" title="Jadikan Hero (Emas 80px Kapital)">★ Hero</button>
               <button type="button" class="ghost xs" data-ws-role="accent" title="Warna Accent">Accent</button>
               <button type="button" class="ghost xs" data-ws-role="danger" title="Warna Danger/Merah">Danger</button>
@@ -787,31 +903,33 @@
               <button type="button" class="swatch-btn" data-ws-swatch="#3DFF8A" style="background:#3DFF8A" title="Hijau Neon"></button>
               <button type="button" class="swatch-btn" data-ws-swatch="#FF3B30" style="background:#FF3B30" title="Merah"></button>
               <button type="button" class="swatch-btn" data-ws-swatch="#FF55D4" style="background:#FF55D4" title="Pink"></button>
-              <label class="row" style="gap:5px;cursor:pointer;font-size:12px"><input type="checkbox" id="ed-ws-upper"> <span>KAPITAL</span></label>
+              <input type="checkbox" id="ed-ws-upper" class="hidden">
+              <button type="button" class="ghost xs toggle-pill" id="ed-ws-upper-btn" title="Ubah kata ini menjadi HURUF BESAR">AA KAPITAL</button>
             </div>
-            <div class="row wrap" id="ed-ws-time-row">
-              <span class="hint" style="font-size:11.5px">Timing kata (dtk):</span>
-              <input type="number" id="ed-wt-s" step="0.05" min="0" placeholder="Mulai" style="width:76px;padding:4px 6px;font-size:12px">
+            <div class="row wrap" id="ed-ws-time-row" style="gap:6px;align-items:center">
+              <span class="hint" style="font-size:11.5px">Timing (dtk):</span>
+              <input type="number" id="ed-wt-s" step="0.05" min="0" placeholder="Mulai" style="width:74px;padding:4px 6px;font-size:12px">
               <span class="hint">→</span>
-              <input type="number" id="ed-wt-e" step="0.05" min="0" placeholder="Akhir" style="width:76px;padding:4px 6px;font-size:12px">
+              <input type="number" id="ed-wt-e" step="0.05" min="0" placeholder="Akhir" style="width:74px;padding:4px 6px;font-size:12px">
               <button type="button" class="ghost xs" data-wt-nudge="-0.1">-0.1s</button>
               <button type="button" class="ghost xs" data-wt-nudge="-0.05">-0.05s</button>
               <button type="button" class="ghost xs" data-wt-nudge="0.05">+0.05s</button>
               <button type="button" class="ghost xs" data-wt-nudge="0.1">+0.1s</button>
               <button type="button" class="ghost xs" id="ed-wt-now" title="Set waktu mulai kata ke posisi video saat ini">Dari Video</button>
+              <span class="hint">|</span>
               <button type="button" class="ghost xs" id="ed-wt-shift-m" title="Geser semua kata -100ms">Semua -0.1s</button>
               <button type="button" class="ghost xs" id="ed-wt-shift-p" title="Geser semua kata +100ms">Semua +0.1s</button>
             </div>
           </div>
           <div class="bulk-bar" id="ed-bulk-bar">
-            <div class="row wrap">
-              <button type="button" class="ghost xs" id="ed-bulk-toggle" title="Aktifkan untuk memilih banyak kata sekaligus (Shift+Klik untuk pilih rentang)">☑ Pilih Banyak</button>
+            <div class="row wrap" style="gap:6px">
+              <button type="button" class="ghost xs" id="ed-bulk-toggle" title="Aktifkan lalu klik atau seret melintasi kata untuk memilih banyak">☑ Mode Pilih Banyak</button>
               <button type="button" class="ghost xs" id="ed-bulk-sentence" title="Pilih seluruh kata dalam 1 kalimat di sekitar kata aktif">Pilih 1 Kalimat</button>
               <button type="button" class="ghost xs" id="ed-bulk-all">Semua</button>
               <button type="button" class="ghost xs" id="ed-bulk-clear">Batal</button>
-              <span class="hint" id="ed-bulk-count">0 dipilih</span>
+              <span class="bulk-badge" id="ed-bulk-count">0 dipilih</span>
             </div>
-            <div class="row wrap">
+            <div class="row wrap" style="gap:6px">
               <button type="button" class="danger xs" id="ed-bulk-del" title="Hapus semua kata yang dipilih sekaligus (bisa Ctrl+Z)">🗑 Hapus Terpilih</button>
               <button type="button" class="ghost xs" id="ed-bulk-restore" title="Kembalikan teks asli untuk kata yang dipilih">↩ Pulihkan</button>
               <button type="button" class="ghost xs" id="ed-bulk-sp-streamer" title="Tandai sebagai ucapan Streamer">🎤 Streamer</button>
@@ -889,7 +1007,7 @@
               </div>
               <div class="row wrap">
                 <label class="row" style="gap:6px;font-size:12.5px"><span>Warna Aksen:</span><input type="color" id="th-color" class="color-mini" value="#FFE100"></label>
-                <label class="ghost xs file-btn">Upload Foto Wajah Sendiri<input type="file" id="th-face-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+                <label class="file-btn xs">📁 Upload Foto Wajah Sendiri<input type="file" id="th-face-file" accept="image/png,image/jpeg,image/webp" hidden></label>
                 <button type="button" class="ghost xs hidden" id="th-face-clear">Hapus Foto Wajah</button>
               </div>
               <div class="row wrap mt-s">
@@ -929,7 +1047,7 @@
               <option value="bl">Kiri Bawah</option>
               <option value="custom">Posisi Bebas (Drag di Preview)</option>
             </select>
-            <label class="ghost sm file-btn">Upload Logo Slot #<span id="ewm-slot-lbl">1</span><input type="file" id="ewm-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+            <label class="file-btn">📁 Upload Logo Slot #<span id="ewm-slot-lbl">1</span><input type="file" id="ewm-file" accept="image/png,image/jpeg,image/webp" hidden></label>
             <button type="button" class="ghost xs hidden" id="ewm-del-slot">Hapus Slot</button>
             <img id="ewm-prev" class="wm-mini-prev hidden" alt="Preview Watermark">
           </div>
@@ -950,18 +1068,18 @@
             <label class="switch"><input type="checkbox" id="ed-outro-on"><span class="sw"></span>Sisipkan Outro di Akhir Klip</label>
           </div>
           <div class="outro-grid mt-s">
-            <div class="outro-preview-box" id="outro-preview-box">
-              <video id="outro-prev-vid" class="hidden" controls muted playsinline></video>
+            <div class="outro-preview-box" id="outro-preview-box" title="Preview live outro (klik saat kosong untuk pilih file)">
+              <video id="outro-prev-vid" class="hidden" controls muted playsinline preload="auto"></video>
               <img id="outro-prev-img" class="hidden" alt="Preview Outro">
-              <span id="outro-prev-empty" class="hint">Preview outro muncul di sini setelah upload atau klik Preview Card.</span>
+              <span id="outro-prev-empty" class="hint">Klik <b>📁 Pilih File Outro</b> atau <b>Preview Auto-Card</b> untuk melihat hasil.</span>
             </div>
-            <div>
+            <div style="min-width:0">
               <div class="grid2 tight">
                 <div>
                   <label class="lbl" for="outro-mode">Sumber Outro</label>
                   <select id="outro-mode" class="sm-sel">
-                    <option value="auto_card">Auto-Outro Card (Teks CTA + Logo)</option>
-                    <option value="media">File Upload (MP4/MOV/M4V/WEBM/WEBP/PNG)</option>
+                    <option value="auto_card">Auto-Outro Card (CTA + Logo)</option>
+                    <option value="media">File Upload (Video / Gambar)</option>
                   </select>
                 </div>
                 <div>
@@ -975,6 +1093,8 @@
                     <option value="wipeleft">Clean Wipe</option>
                   </select>
                 </div>
+              </div>
+              <div class="grid2 tight mt-s" id="outro-card-fields">
                 <div>
                   <label class="lbl" for="outro-title">Teks CTA Auto-Card</label>
                   <input id="outro-title" placeholder="FOLLOW &amp; SUBSCRIBE!" maxlength="40">
@@ -985,13 +1105,13 @@
                 </div>
               </div>
               <div class="row wrap mt-s">
-                <label class="row" style="gap:6px;font-size:12px">Durasi Card <input type="number" id="outro-dur" min="1.2" max="8" step="0.5" value="2.5" style="width:64px"> dtk</label>
+                <label class="row" style="gap:6px;font-size:12px" id="outro-dur-wrap">Durasi Card <input type="number" id="outro-dur" min="1.2" max="8" step="0.5" value="2.5" style="width:64px"> dtk</label>
                 <label class="row" style="gap:6px;font-size:12px">Transisi <input type="number" id="outro-tdur" min="0.3" max="1.2" step="0.1" value="0.6" style="width:64px"> dtk</label>
               </div>
-              <div class="row wrap mt-s">
-                <label class="ghost sm file-btn">Upload Outro (MP4/MOV/M4V/WEBM/WEBP/PNG)<input type="file" id="outro-file" accept=".mp4,.mov,.m4v,.webm,.png,.jpg,.jpeg,.webp,video/mp4,video/quicktime,video/x-m4v,video/webm,image/png,image/jpeg,image/webp" hidden></label>
-                <button type="button" class="ghost xs" id="outro-card-prev-btn">Preview Auto-Card</button>
-                <button type="button" class="ghost xs hidden" id="outro-del">Hapus File</button>
+              <div class="row wrap mt-s" style="gap:8px">
+                <label class="file-btn primary-outline" id="outro-upload-lbl">📁 Pilih File Outro (MP4/MOV/M4V/WEBM/WEBP/PNG)<input type="file" id="outro-file" accept=".mp4,.mov,.m4v,.webm,.png,.jpg,.jpeg,.webp,video/mp4,video/quicktime,video/x-m4v,video/webm,image/png,image/jpeg,image/webp" hidden></label>
+                <button type="button" class="ghost sm" id="outro-card-prev-btn">🖼 Preview Auto-Card</button>
+                <button type="button" class="danger xs hidden" id="outro-del">🗑 Hapus File</button>
               </div>
               <div class="row between wrap mt-s">
                 <span id="outro-media-st" class="hint"></span>

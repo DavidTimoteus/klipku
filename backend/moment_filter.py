@@ -5,12 +5,36 @@ Layer 2: Exclude-Aware boundary clamping (fit_duration berhenti sebelum rentang 
 Layer 3: Strict deterministic post-filter (tolak irisan >= 5% atau >= 2.0 detik)
 Layer 4: Cross-session video identity matching (video YouTube / file sumber sama di History)
 """
+import hashlib
 import json
 import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_FP_CHUNK = 1024 * 1024  # 1 MiB awal + 1 MiB akhir
+
+
+def local_file_fingerprint(source_path: str | None) -> str | None:
+    """Sidik jari cepat file lokal (ukuran + SHA-256 1 MiB awal & akhir) kebal rename/pindah folder."""
+    raw = (source_path or "").strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    try:
+        if not p.is_file():
+            return None
+        size = p.stat().st_size
+        h = hashlib.sha256()
+        h.update(str(size).encode("ascii"))
+        with open(p, "rb") as f:
+            h.update(f.read(_FP_CHUNK))
+            if size > _FP_CHUNK:
+                f.seek(max(0, size - _FP_CHUNK))
+                h.update(f.read(_FP_CHUNK))
+        return f"fp:{size}:{h.hexdigest()[:24]}"
+    except OSError:
+        return None
 
 
 def fmt_mmss(sec: float) -> str:

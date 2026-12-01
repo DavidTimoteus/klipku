@@ -105,6 +105,9 @@ CREATE TABLE clips (
   transcript_rev INTEGER NOT NULL DEFAULT 1,
   word_speakers TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_speakers)),
   speaker_sub_mode TEXT NOT NULL DEFAULT 'off',
+  deleted_at    TEXT,
+  scene_transition TEXT NOT NULL DEFAULT 'cut',
+  scene_transition_s REAL NOT NULL DEFAULT 0.35,
   format_options TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(format_options)),
   gaming_split  REAL NOT NULL DEFAULT 0.40 CHECK (gaming_split BETWEEN 0.25 AND 0.60), -- tinggi bagian muka
   gaming_crop   TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(gaming_crop)), -- {"mode":"auto|manual","facecam":[x,y,w,h],"gameplay":[x,y,w,h]}

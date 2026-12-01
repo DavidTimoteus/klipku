@@ -440,7 +440,8 @@ def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: i
                    sub_theme: str, overrides: dict, word_styles: dict, cap_pos, style, censor_on: bool,
                    preview: bool, preview_t, motion_preset: str = "kacaunk_duo_alt",
                    word_timings: dict | None = None, sub_pos: dict | None = None,
-                   word_speakers: dict | None = None, speaker_sub_mode: str = "off"):
+                   word_speakers: dict | None = None, speaker_sub_mode: str = "off",
+                   seg_offsets: list[float] | None = None):
     import subtitle_v2
     roi = {} if not preview else None
     ov_path, beep_windows = subtitle_v2.build_gloss_overlay_concat(
@@ -448,7 +449,7 @@ def _gloss_overlay(graph: str, base_label: str, next_idx: int, words, segs, W: i
         positions=cap_pos, style_pos_y=float((style or {}).get("position_y", 0.70)),
         censor_enabled=censor_on, preview_t=(preview_t if preview else None),
         motion_preset=motion_preset, word_timings=word_timings, sub_pos=sub_pos, roi_out=roi,
-        word_speakers=word_speakers, speaker_sub_mode=speaker_sub_mode,
+        word_speakers=word_speakers, speaker_sub_mode=speaker_sub_mode, seg_offsets=seg_offsets,
     )
     ox, oy = (int(roi.get("x", 0)), int(roi.get("y", 0))) if roi else (0, 0)
     is_concat = ov_path.suffix.lower() == ".txt"
@@ -495,7 +496,8 @@ def _overlay_config(clip: dict, wm: dict, st_global: dict) -> dict:
     }
 
 
-def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=False, preview_t=None):
+def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=False, preview_t=None,
+                  seg_offsets: list[float] | None = None):
     import subtitle_v2
     import vfx_polish
 
@@ -517,7 +519,10 @@ def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_
                              subs_ass, cfg["censor_on"], preview)
         base_label = out_lbl
         if subs_ass and cfg["censor_on"]:
-            _, beep_windows, _ = subtitle_v2.collect_words(words, segs, cfg["overrides"], 3, subtitle_v2.load_theme(cfg["sub_theme"]), True)
+            _, beep_windows, _ = subtitle_v2.collect_words(
+                words, segs, cfg["overrides"], 3, subtitle_v2.load_theme(cfg["sub_theme"]), True,
+                seg_offsets=seg_offsets,
+            )
 
     if cfg["use_gloss"]:
         graph, gloss_in, beep_windows = _gloss_overlay(graph, base_label, next_idx, words, segs, W, H, work,
@@ -526,7 +531,8 @@ def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_
                                                        motion_preset=cfg["sub_motion"],
                                                        word_timings=cfg["word_timings"], sub_pos=cfg["sub_pos"],
                                                        word_speakers=cfg["word_speakers"],
-                                                       speaker_sub_mode=cfg["speaker_sub_mode"])
+                                                       speaker_sub_mode=cfg["speaker_sub_mode"],
+                                                       seg_offsets=seg_offsets)
         extra_inputs.extend(gloss_in)
     elif not cfg["need_ass"]:
         graph += f";[{base_label}]null[v]"
@@ -590,26 +596,67 @@ def _apply_audio_post(graph: str, audio_map: str, beep_windows: list[tuple[float
     return graph, (cur_in if changed else audio_map)
 
 
-def _prepare_segment_inputs(src: Path, segs: list[tuple[float, float]]) -> tuple[list, str, str, int, str]:
+SCENE_TRANSITIONS = {"cut", "fade", "fadeblack", "fadewhite", "slideleft", "smoothup", "zoomin", "wipeleft"}
+
+
+def segment_timeline_offsets(segs: list[tuple[float, float]], transition: str = "cut",
+                             trans_s: float = 0.35) -> tuple[list[float], float, float]:
+    """Hitung offset mulai tiap segmen, total durasi output, & durasi xfade efektif (kompensasi overlap subtitle)."""
+    if not segs:
+        return [], 0.0, 0.0
+    durs = [max(0.2, se - ss) for ss, se in segs]
+    tr = (transition or "cut").strip().lower()
+    use_xf = len(segs) >= 2 and tr in SCENE_TRANSITIONS and tr != "cut"
+    td = round(max(0.10, min(float(trans_s or 0.35), 0.80, min(durs) * 0.35)), 3) if use_xf else 0.0
+    offsets = [0.0]
+    for k in range(1, len(segs)):
+        offsets.append(round(max(0.0, offsets[-1] + durs[k - 1] - td), 4))
+    total = round(offsets[-1] + durs[-1], 4)
+    return offsets, total, td
+
+
+def _build_xfade_prefix(n: int, tr: str, td: float, offsets: list[float]) -> str:
+    pre = []
+    for k in range(n):
+        pre.append(f"[{k}:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p[sv{k}]")
+        pre.append(f"[{k}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[sa{k}]")
+    chain, cur_v, cur_a = [], "sv0", "sa0"
+    for k in range(1, n):
+        nv = "rawv" if k == n - 1 else f"xv{k}"
+        na = "aout" if k == n - 1 else f"xa{k}"
+        chain.append(f"[{cur_v}][sv{k}]xfade=transition={tr}:duration={td:.3f}:offset={offsets[k]:.3f}[{nv}]")
+        chain.append(f"[{cur_a}][sa{k}]acrossfade=d={td:.3f}:c1=tri:c2=tri[{na}]")
+        cur_v, cur_a = nv, na
+    return ";".join(pre + chain) + ";"
+
+
+def _build_concat_prefix(segs: list[tuple[float, float]]) -> str:
+    pre, concat_in, n = [], [], len(segs)
+    for k, (ss, se) in enumerate(segs):
+        d = max(0.2, se - ss)
+        pre.append(f"[{k}:v]setpts=PTS-STARTPTS[sv{k}]")
+        af = ["asetpts=PTS-STARTPTS"]
+        if d > 0.08 and k > 0:
+            af.append("afade=t=in:st=0:d=0.02")
+        if d > 0.08 and k < n - 1:
+            af.append(f"afade=t=out:st={max(0.0, d - 0.02):.3f}:d=0.02")
+        pre.append(f"[{k}:a:0]{','.join(af)}[sa{k}]")
+        concat_in.append(f"[sv{k}][sa{k}]")
+    return ";".join(pre) + ";" + "".join(concat_in) + f"concat=n={n}:v=1:a=1[rawv][aout];"
+
+
+def _prepare_segment_inputs(src: Path, segs: list[tuple[float, float]],
+                            transition: str = "cut", trans_s: float = 0.35) -> tuple[list, str, str, int, str]:
     if len(segs) < 2:
         ss, se = segs[0]
         return ["-ss", f"{ss:.3f}", "-t", f"{max(0.2, se - ss):.3f}", "-i", src], "", "0:a:0", 1, "0:v"
-    input_args, pre, concat_in = [], [], []
-    n = len(segs)
-    for k, (ss, se) in enumerate(segs):
-        d = max(0.2, se - ss)
-        input_args.extend(["-ss", f"{ss:.3f}", "-t", f"{d:.3f}", "-i", src])
-        pre.append(f"[{k}:v]setpts=PTS-STARTPTS[sv{k}]")
-        af = ["asetpts=PTS-STARTPTS"]
-        if d > 0.08:
-            if k > 0:
-                af.append("afade=t=in:st=0:d=0.02")
-            if k < n - 1:
-                af.append(f"afade=t=out:st={max(0.0, d - 0.02):.3f}:d=0.02")
-        pre.append(f"[{k}:a:0]{','.join(af)}[sa{k}]")
-        concat_in.append(f"[sv{k}][sa{k}]")
-    prefix = ";".join(pre) + ";" + "".join(concat_in) + f"concat=n={n}:v=1:a=1[rawv][aout];"
-    return input_args, prefix, "[aout]", n, "rawv"
+    offsets, _, td = segment_timeline_offsets(segs, transition, trans_s)
+    tr = (transition or "cut").strip().lower()
+    input_args = []
+    for ss, se in segs:
+        input_args.extend(["-ss", f"{ss:.3f}", "-t", f"{max(0.2, se - ss):.3f}", "-i", src])
+    prefix = _build_xfade_prefix(len(segs), tr, td, offsets) if (td > 0.0 and tr in SCENE_TRANSITIONS and tr != "cut") else _build_concat_prefix(segs)
+    return input_args, prefix, "[aout]", len(segs), "rawv"
 
 
 def _post_render_extras(src: Path, clip: dict, out_path: Path, work: Path, job, W: int, H: int,
@@ -643,12 +690,10 @@ def _ensure_clip_word_speakers(src: Path, clip: dict, words, segs, st_global: di
         return clip
     try:
         import db
-        import keys
         import speaker_classifier
-        prov = st_global.get("provider") or "gemini"
+        # Audit §5: Dilarang memanggil LLM diam-diam saat background render; gunakan akustik lokal cepat.
         res = speaker_classifier.classify_clip_speakers(
-            src, segs, words, use_llm=True, provider=prov, model=st_global.get("model"),
-            key=keys.get(prov), job=job,
+            src, segs, words, use_llm=False, job=job,
         )
         ws_map = res.get("word_speakers") or {}
         if ws_map:
@@ -672,9 +717,11 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
     segs = clip_segments(clip, source_dur)
     clip = _ensure_clip_word_speakers(src, clip, words, segs, st_global, job)
     framing = _json_obj(clip.get("format_options")).get(fmt)
-    dur = sum(max(0.0, e - s) for s, e in segs)
+    scene_tr = (clip.get("scene_transition") or "cut").strip().lower()
+    scene_tr_s = float(clip.get("scene_transition_s") or 0.35)
+    seg_offsets, dur, _ = segment_timeline_offsets(segs, scene_tr, scene_tr_s)
 
-    input_args, prefix, audio_map, wm_idx, base_in = _prepare_segment_inputs(src, segs)
+    input_args, prefix, audio_map, wm_idx, base_in = _prepare_segment_inputs(src, segs, scene_tr, scene_tr_s)
     pip_extra: list = []
     if facecam_pip.is_pip_mode(fmt, gc):
         graph, pip_extra, wm_idx = _build_pip_video_graph(src_w, src_h, W, H, gc, analysis, base_in, wm_idx, work)
@@ -684,7 +731,9 @@ def render_clip(src: Path, src_w, src_h, clip: dict, words, out_path: Path, work
         graph, cap_pos = video_graph(fmt, src_w, src_h, W, H, clip.get("gaming_split", 0.40), analysis, gc, framing)
         graph = prefix + graph.replace("[0:v]", f"[{base_in}]scale={src_w}:{src_h},setsar=1,", 1)
 
-    graph, extra_inputs, beep_windows = overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs)
+    graph, extra_inputs, beep_windows = overlay_graph(
+        graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs, seg_offsets=seg_offsets
+    )
     extra_inputs = [*pip_extra, *extra_inputs]
     sfx_idx = None
     if _clip_flag(clip, st_global, "vfx_sfx_hits", False):
@@ -714,13 +763,16 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
     gc = _json_obj(clip.get("gaming_crop"))
     split = clip.get("gaming_split", 0.40)
     segs = clip_segments(clip, source_dur)
-    remaining = timestamp = max(0.0, min(timestamp, sum(e - s for s, e in segs) - 0.05))
+    seg_offsets, tot_dur, _ = segment_timeline_offsets(
+        segs, clip.get("scene_transition") or "cut", float(clip.get("scene_transition_s") or 0.35)
+    )
+    timestamp = max(0.0, min(timestamp, max(0.05, tot_dur - 0.05)))
     source_time = segs[0][0]
-    for ss, se in segs:
-        if remaining < se - ss:
-            source_time = ss + remaining
+    for si, (ss, se) in enumerate(segs):
+        off_s = seg_offsets[si]
+        if timestamp <= off_s + (se - ss) or si == len(segs) - 1:
+            source_time = ss + max(0.0, min(se - ss, timestamp - off_s))
             break
-        remaining -= se - ss
 
     import facecam_pip
     framing = _json_obj(clip.get("format_options")).get(fmt)
@@ -738,7 +790,10 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
             shot = next((s for s in shots if timestamp < s["e"]), shots[-1])
             graph = segments_graph([shot], W, H)
         graph = graph.replace("[0:v]", f"[0:v]{source},", 1)
-    graph, extra, _ = overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=True, preview_t=timestamp)
+    graph, extra, _ = overlay_graph(
+        graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs,
+        preview=True, preview_t=timestamp, seg_offsets=seg_offsets,
+    )
     extra = [*pip_extra, *extra]
     out = work / "preview.jpg"
     job.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-ss", f"{source_time:.6f}", "-i", src, *extra,

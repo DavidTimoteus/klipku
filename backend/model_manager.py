@@ -4,13 +4,35 @@ Menghilangkan hardcode path mesin lokal (X:\\KlipkuModels) sambil tetap mendetek
 instalasi lokal lama sebagai fallback sekunder bila direktori tersebut ada di disk.
 """
 import hashlib
+import json
 import secrets
 import threading
 from pathlib import Path
 
 from config import LEGACY_MODELS_DIR, MODELS_DIR, YUNET
 
-SILUETA_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx"
+_LOCK_FILE = Path(__file__).resolve().parent.parent / "assets.lock.json"
+
+
+def _load_asset_lock() -> dict:
+    try:
+        if _LOCK_FILE.is_file():
+            return (json.loads(_LOCK_FILE.read_text(encoding="utf-8")) or {}).get("assets") or {}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+_ASSET_LOCK = _load_asset_lock()
+SILUETA_URL = (_ASSET_LOCK.get("silueta_onnx") or {}).get(
+    "url", "https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx"
+)
+SILUETA_SHA256 = (_ASSET_LOCK.get("silueta_onnx") or {}).get(
+    "sha256", "75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb"
+)
+YUNET_SHA256 = (_ASSET_LOCK.get("yunet_face_onnx") or {}).get(
+    "sha256", "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+)
 SILUETA_MIN_BYTES = 20 * 1024 * 1024
 SILUETA_MAX_BYTES = 80 * 1024 * 1024
 
@@ -104,8 +126,8 @@ def _download_silueta_bytes(url: str, tmp: Path) -> int:
     return total
 
 
-def install_silueta_sync(url: str = SILUETA_URL, expected_sha256: str | None = None) -> dict:
-    """Unduh & verifikasi model silueta.onnx ke folder portabel %APPDATA%\\Klipku\\models\\rembg."""
+def install_silueta_sync(url: str = SILUETA_URL, expected_sha256: str | None = SILUETA_SHA256) -> dict:
+    """Unduh & verifikasi SHA-256 model silueta.onnx ke folder portabel %APPDATA%\\Klipku\\models\\rembg."""
     dest = MODELS_DIR / "rembg" / "silueta.onnx"
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".onnx.part")

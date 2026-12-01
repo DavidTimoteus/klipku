@@ -354,10 +354,12 @@ $('run').onclick = async () => {
           pip_border: '#FFE100',
         }
       : {};
+    const clipStyleSel = ($('create-clip-style') && $('create-clip-style').value) || (compile ? 'compile' : 'single');
+    const isCompile = clipStyleSel === 'compile' || compile;
     const options = {
       url: url || null,
       file_path: url || isWeb ? null : filePath,
-      clip_count: isManualMode ? manualClips.length : (compile ? 1 : Math.max(1, Math.min(10, parseInt($('count').value, 10) || 5))),
+      clip_count: isManualMode ? manualClips.length : (isCompile ? 1 : Math.max(1, Math.min(10, parseInt($('count').value, 10) || 5))),
       clip_duration: durChoice.get(),
       format: fmtChoice.get(),
       resolution: $('res').value,
@@ -371,7 +373,10 @@ $('run').onclick = async () => {
       title_overlay: $('title-ov').checked,
       hook_clip_on: $('hook-clip').checked,
       prompt: isManualMode ? null : ($('prompt').value.trim() || null),
-      compile_mode: isManualMode ? false : compile,
+      compile_mode: isManualMode ? false : isCompile,
+      clip_style: isManualMode ? 'single' : clipStyleSel,
+      scene_transition: ($('create-scene-tr') && $('create-scene-tr').value) || 'cut',
+      scene_transition_s: 0.35,
       manual_clips: isManualMode ? manualClips : null,
       gaming_crop: createGc,
       speaker_sub_mode: ($('create-speaker-mode') && $('create-speaker-mode').value) || 'off',
@@ -498,6 +503,16 @@ async function renderSession() {
   $('s-meta').textContent = [s.width && `${s.width}×${s.height}`, s.duration_s && fmtDur(s.duration_s),
     s.created_at && s.created_at.replace('T', ' ').slice(0, 16)].filter(Boolean).join(' · ');
   const running = RUNNING.includes(s.stage);
+  const softDelN = Number(s.soft_deleted_count || 0);
+  if ($('s-softdel-pill')) {
+    $('s-softdel-pill').classList.toggle('hidden', softDelN <= 0);
+    $('s-softdel-pill').textContent = `🔒 ${softDelN} klip dihapus · terkunci anti-duplikat`;
+  }
+  if ($('s-clear-temp')) {
+    $('s-clear-temp').disabled = running || (!s.clips.length && softDelN <= 0);
+    $('s-clear-temp').dataset.activeCount = String(s.clips.length);
+    $('s-clear-temp').dataset.softCount = String(softDelN);
+  }
   $('s-render').disabled = running || !s.clips.length;
   if ($('s-redetect-btn')) {
     const canRd = Boolean(s.can_redetect) && !running;
@@ -567,7 +582,50 @@ function clipCard(c, running) {
       el('button', { class: 'primary sm', disabled: running, onclick: () => openEditor(c.id) }, 'Edit'),
       c.output_path && isWeb ? el('a', { class: 'ghost sm', href: media(`/clips/${c.id}/video`), download: c.output_path.split('/').pop() }, 'Unduh MP4') : null,
       c.output_path && !isWeb ? el('button', { class: 'ghost sm', onclick: () => K.showItem(c.output_path) }, 'Tampilkan file') : null,
-      (c.status === 'failed' || c.status === 'pending') ? el('button', { class: 'ghost sm', disabled: running, onclick: () => rerenderClip(c) }, c.status === 'pending' ? 'Render klip' : 'Render ulang') : null));
+      (c.status === 'failed' || c.status === 'pending') ? el('button', { class: 'ghost sm', disabled: running, onclick: () => rerenderClip(c) }, c.status === 'pending' ? 'Render klip' : 'Render ulang') : null,
+      el('button', {
+        class: 'ghost sm clip-del-btn', disabled: running,
+        title: 'Hapus klip dari tampilan (momen tetap dikunci anti-duplikat agar AI tidak memilihnya lagi)',
+        onclick: () => softDeleteClip(c),
+      }, '🗑')));
+}
+
+async function softDeleteClip(c) {
+  const ok = confirm(
+    `Hapus Klip #${c.rank} ("${c.hook_title}") dari tampilan?\n\n` +
+    `• File render klip ini akan dibersihkan.\n` +
+    `• Timestamp momennya TETAP dikunci di sistem agar AI tidak memilih momen yang sama lagi.\n` +
+    `• Untuk menghapus permanen semua klip & mereset kunci, gunakan tombol "🧹 Clear Temp".`
+  );
+  if (!ok) return;
+  try {
+    await api(`/clips/${c.id}`, { method: 'DELETE' });
+    toast(`Klip #${c.rank} dihapus dari tampilan (tetap terkunci anti-duplikat).`);
+    await renderSession();
+  } catch (e) { toast(e.message, true); }
+}
+
+if ($('s-clear-temp')) {
+  $('s-clear-temp').onclick = async () => {
+    if (!current) return;
+    const actN = Number($('s-clear-temp').dataset.activeCount || 0);
+    const softN = Number($('s-clear-temp').dataset.softCount || 0);
+    const ok = confirm(
+      `🧹 CLEAR TEMP (Hard Delete Permanen)\n\n` +
+      `Ini akan MENGHAPUS TOTAL:\n` +
+      `• ${actN} klip aktif + ${softN} klip soft-deleted di sesi ini\n` +
+      `• Semua file render & file sementara sesi ini\n` +
+      `• Kunci anti-duplikat sesi ini akan direset ke 0%\n\n` +
+      `(Video sumber & transkrip tetap disimpan agar bisa langsung cari momen ulang tanpa download.)\n\nLanjutkan Clear Temp?`
+    );
+    if (!ok) return;
+    try {
+      const r = await api(`/sessions/${current}/clear-temp`, { method: 'POST', body: { include_source: false } });
+      const mb = ((r.freed_bytes || 0) / (1024 * 1024)).toFixed(1);
+      toast(`Clear Temp selesai: ${r.deleted_clips} klip (termasuk ${r.deleted_soft} soft-deleted) dihapus permanen · ${mb} MB dibebaskan.`);
+      await renderSession();
+    } catch (e) { toast(e.message, true); }
+  };
 }
 
 async function rerenderClip(c) {
@@ -1105,15 +1163,26 @@ const ED = {
   start_s: 0, end_s: 30, segments: [], curSeg: 0, timeline: [], peak: null, wordsVersion: 0, wordsTimer: null,
 };
 
-function groupWords(ws, maxWords) {
+function groupWords(ws, maxWords, breaks = null, maxLines = 1) {
+  const br = breaks instanceof Set ? breaks : new Set((breaks || []).map(String));
   const groups = [];
   let cur = [];
+  let usedLine2 = false;
   ws.forEach((w, i) => {
     cur.push(w);
     const nxt = ws[i + 1];
-    if (cur.length >= maxWords || /[.,?!…;:]$/.test(w.t) || (nxt && nxt.s - w.e > 0.5) || !nxt) {
+    const nxtBreak = Boolean(nxt && br.has(String(nxt.i)));
+    if (nxtBreak && maxLines >= 2 && !usedLine2 && cur.length < maxWords) {
+      nxt._breakBefore = true;
+      usedLine2 = true;
+      return;
+    }
+    if (nxt) nxt._breakBefore = false;
+    const spChange = Boolean(nxt && ED.speakerSubMode && ED.speakerSubMode !== 'off' && ((ED.wordSpeakers?.[String(w.i)] || w.sp || 'streamer') !== (ED.wordSpeakers?.[String(nxt.i)] || nxt.sp || 'streamer')));
+    if (cur.length >= maxWords || spChange || nxtBreak || /[.,?!…;:]$/.test(w.t) || (nxt && nxt.s - w.e > 0.5) || !nxt) {
       groups.push(cur);
       cur = [];
+      usedLine2 = false;
     }
   });
   return groups;
@@ -1547,6 +1616,16 @@ function edRenderDurUi() {
           el('button', { type: 'button', class: 'ghost xs', title: 'Majukan awal 2 detik', onclick: () => adjust('s', 2) }, '+2s'),
           el('button', { type: 'button', class: 'ghost xs', title: 'Pendekkan akhir 2 detik', onclick: () => adjust('e', -2) }, 'Akhir −2s'),
           el('button', { type: 'button', class: 'ghost xs', title: 'Perpanjang akhir 2 detik', onclick: () => adjust('e', 2) }, '+2s'),
+          el('button', { type: 'button', class: 'ghost xs', title: 'Pindah scene lebih awal', disabled: idx === 0, onclick: () => {
+            if (idx <= 0) return;
+            const tmp = ED.segments[idx - 1]; ED.segments[idx - 1] = ED.segments[idx]; ED.segments[idx] = tmp;
+            edOnRangeUpdated(idx - 1);
+          } }, '↑'),
+          el('button', { type: 'button', class: 'ghost xs', title: 'Pindah scene lebih akhir', disabled: idx === ED.segments.length - 1, onclick: () => {
+            if (idx >= ED.segments.length - 1) return;
+            const tmp = ED.segments[idx + 1]; ED.segments[idx + 1] = ED.segments[idx]; ED.segments[idx] = tmp;
+            edOnRangeUpdated(idx + 1);
+          } }, '↓'),
           el('button', { type: 'button', class: 'ghost xs', title: 'Hapus potongan ini', disabled: ED.segments.length <= 1, onclick: () => {
             if (ED.segments.length <= 1) return;
             ED.segments.splice(idx, 1);
@@ -1634,6 +1713,10 @@ async function openEditor(cid) {
   ED.wordStyles = JSON.parse(r.clip.word_styles || '{}');
   ED.wordTimings = JSON.parse(r.clip.word_timings || '{}');
   ED.subPos = JSON.parse(r.clip.sub_pos || '{}');
+  ED.sceneTransition = r.clip.scene_transition || 'cut';
+  ED.sceneTransitionS = Number(r.clip.scene_transition_s || 0.35);
+  if ($('ed-scene-tr')) $('ed-scene-tr').value = ED.sceneTransition;
+  if ($('ed-scene-tr-s')) $('ed-scene-tr-s').value = ED.sceneTransitionS;
   ED.outroOn = r.clip.outro_on != null ? Boolean(r.clip.outro_on) : Boolean(settingsCache && settingsCache.settings && settingsCache.settings.outro && settingsCache.settings.outro.enabled);
   ED.dirty = false;
   if ($('ed-dirty-badge')) $('ed-dirty-badge').classList.add('hidden');
@@ -1875,8 +1958,23 @@ function drawOverlay() {
     const useV2 = (ED.subEngine || 'gloss_v2') !== 'classic';
     const motion = ED.subMotion || 'kacaunk_duo_alt';
     const isDuo = useV2 && ['kacaunk_duo_alt', 'kacaunk_duo_progressive', 'kacaunk_duo_swap'].includes(motion);
-    const maxW = isDuo ? 2 : Math.max(1, st.words_per_line || 3);
-    const groups = groupWords(edActiveWords().filter(w => w.seg === ED.curSeg), maxW);
+    const maxLines = Math.max(1, Math.min(2, Number(sp.lines || 1)));
+    const userWpl = Math.max(0, Math.min(4, Number(sp.words_per_line || 0)));
+    const effWpl = maxLines === 2 ? (userWpl > 0 ? userWpl : 2) : (userWpl > 0 ? userWpl : (isDuo ? 2 : Math.max(1, st.words_per_line || 3)));
+    const maxW = effWpl * maxLines;
+    const align = ['left', 'center', 'right'].includes(sp.align) ? sp.align : 'center';
+    const lineGap = Math.max(0.6, Math.min(1.8, Number(sp.line_gap || 1.0)));
+    const brSet = new Set((sp.breaks || []).map(String));
+    const spMode = ED.speakerSubMode || 'off';
+    const segWords = edActiveWords().filter((w) => {
+      if (w.seg !== ED.curSeg) return false;
+      const wsp = (ED.wordSpeakers && ED.wordSpeakers[String(w.i)]) || w.sp || 'streamer';
+      if (wsp === 'hide') return false;
+      if (spMode === 'streamer_only' && wsp === 'game') return false;
+      if (spMode === 'game_only' && wsp !== 'game') return false;
+      return true;
+    });
+    const groups = groupWords(segWords, maxW, brSet, maxLines);
     for (let gi = 0; gi < groups.length; gi++) {
       const g = groups[gi];
       const nxt = gi + 1 < groups.length ? groups[gi + 1][0].s : (ED.timeline[ED.curSeg + 1]?.offset ?? dur);
@@ -1884,7 +1982,15 @@ function drawOverlay() {
       if (t < g[0].s || t >= hold) continue;
       let active = 0;
       for (let k = 0; k < g.length; k++) if (t >= g[k].s) active = k;
-      const line = el('span');
+      // Pisah chunk ke 1 atau 2 baris persis seperti motion_v3._split_sprites_into_rows
+      let rows = [g.map((w, k) => ({ w, k }))];
+      if (maxLines >= 2 && g.length >= 2) {
+        const brIdx = g.findIndex((w, k) => k > 0 && (w._breakBefore || brSet.has(String(w.i))));
+        const cut = brIdx > 0 ? brIdx : (effWpl >= 1 && g.length > effWpl ? effWpl : Math.ceil(g.length / 2));
+        rows = [g.slice(0, cut).map((w, k) => ({ w, k })), g.slice(cut).map((w, j) => ({ w, k: cut + j }))].filter((r) => r.length);
+      }
+      const line = el('div', { class: `cap-block align-${align}` });
+      line.style.gap = `${Math.round(4 * lineGap)}px`;
       if (useV2) {
         ensureKanitFont();
         const th = V2_THEMES[ED.subTheme || 'kacaunk'] || V2_THEMES.kacaunk;
@@ -1894,63 +2000,63 @@ function drawOverlay() {
         line.style.fontFamily = th.font;
         line.style.fontStyle = th.italic ? 'italic' : 'normal';
         line.style.fontSize = `${basePx}px`;
-        line.style.display = 'inline-block';
         line.style.opacity = String(Math.min(1, chunkP * 1.4));
         line.style.transform = `translateY(${((1 - chunkEase) * 10).toFixed(1)}px) scale(${(0.94 + 0.06 * chunkEase).toFixed(3)})`;
-        g.forEach((w, k) => {
-          if ((motion === 'word_pop' || motion === 'kacaunk_duo_progressive') && k > active) return;
-          const ws = (ED.wordStyles || {})[String(w.i)] || {};
-          const role = ws.role || '';
-          const isAct = k === active;
-          const isHero = role === 'hero';
-          const isSwapYellow = motion === 'kacaunk_duo_swap' ? ((k + gi) % 2 === 0) : isAct;
-          let stops = th[role] || (isSwapYellow ? th.active : th.settled);
-          if (ws.color) stops = [ws.color, ws.color, ws.color];
-          const upper = ws.uppercase !== undefined ? Boolean(ws.uppercase) : (isHero || role === 'danger');
-          const txt = upper ? w.t.toUpperCase() : w.t;
-          const sw = Math.max(2, (isHero ? 7 : 6) * (land ? 0.72 * H / 1080 : H / 1920));
-          const glowCol = ws.color || stops[1];
-          let tf = '';
-          let extraCls = 'gloss-w';
-          let pillBg = '';
-          if (isAct) {
-            const wp = Math.min(1, Math.max(0, (t - w.s) / 0.22));
-            const decay = 1 - (wp * wp * wp * (wp * (6 * wp - 15) + 10));
-            const sign = k % 2 === 0 ? 1 : -1;
-            let sc = 1.0, dy = 0, rot = 0;
-            if (motion === 'bounce_karaoke') {
-              const arc = Math.sin(Math.PI * Math.min(1, wp * 1.15));
-              sc = 1.0 + 0.14 * arc + 0.04;
-              dy = -14 * arc;
-              rot = sign * 2.8 * arc;
-            } else if (motion === 'word_pop') {
-              const u = wp - 1;
-              const bo = 1 + 3.1 * u * u * u + 2.1 * u * u;
-              sc = 0.65 + 0.42 * bo;
-              dy = (1 - wp) * 10;
-              rot = sign * 2.2 * decay;
-            } else if (motion === 'glow_pill') {
-              sc = 1.0 + 0.05 * Math.sin(Math.PI * wp);
-              extraCls += ' pill-active';
-              pillBg = `background:${glowCol}dd;box-shadow:0 0 16px ${glowCol}aa;`;
-            } else {
-              const u = wp - 1;
-              const bo = 1 + 2.55 * u * u * u + 1.55 * u * u;
-              sc = 0.84 + (isHero && motion === 'hero_punch' ? 0.30 : 0.21) * bo;
-              dy = -9 * decay;
-              rot = sign * 3.1 * decay;
+        rows.forEach((rowItems) => {
+          const rowEl = el('div', { class: 'cap-row' });
+          rowItems.forEach(({ w, k }) => {
+            if ((motion === 'word_pop' || motion === 'kacaunk_duo_progressive') && k > active) return;
+            const ws = (ED.wordStyles || {})[String(w.i)] || {};
+            const wsp = (ED.wordSpeakers && ED.wordSpeakers[String(w.i)]) || w.sp || 'streamer';
+            const role = ws.role || '';
+            const isAct = k === active;
+            const isHero = role === 'hero';
+            const isGameDual = spMode === 'dual_style' && wsp === 'game' && !role && !ws.color;
+            const isSwapYellow = motion === 'kacaunk_duo_swap' ? ((k + gi) % 2 === 0) : isAct;
+            let stops = isGameDual ? (isAct ? ['#B5F4FF', '#45E0FF', '#12B5E5'] : ['#D6F7FF', '#8EEBFF', '#57D4F5']) : (th[role] || (isSwapYellow ? th.active : th.settled));
+            if (ws.color) stops = [ws.color, ws.color, ws.color];
+            const upper = ws.uppercase !== undefined ? Boolean(ws.uppercase) : (isHero || role === 'danger');
+            const txt = upper ? w.t.toUpperCase() : w.t;
+            const sw = Math.max(2, (isHero ? 7 : 6) * (land ? 0.72 * H / 1080 : H / 1920));
+            const glowCol = ws.color || stops[1];
+            let tf = '';
+            let extraCls = 'gloss-w';
+            let pillBg = '';
+            if (isAct) {
+              const wp = Math.min(1, Math.max(0, (t - w.s) / 0.22));
+              const decay = 1 - (wp * wp * wp * (wp * (6 * wp - 15) + 10));
+              const sign = k % 2 === 0 ? 1 : -1;
+              let sc = 1.0, dy = 0, rot = 0;
+              if (motion === 'bounce_karaoke') {
+                const arc = Math.sin(Math.PI * Math.min(1, wp * 1.15));
+                sc = 1.0 + 0.14 * arc + 0.04; dy = -14 * arc; rot = sign * 2.8 * arc;
+              } else if (motion === 'word_pop') {
+                const u = wp - 1; const bo = 1 + 3.1 * u * u * u + 2.1 * u * u;
+                sc = 0.65 + 0.42 * bo; dy = (1 - wp) * 10; rot = sign * 2.2 * decay;
+              } else if (motion === 'glow_pill') {
+                sc = 1.0 + 0.05 * Math.sin(Math.PI * wp); extraCls += ' pill-active';
+                pillBg = `background:${glowCol}dd;box-shadow:0 0 16px ${glowCol}aa;`;
+              } else {
+                const u = wp - 1; const bo = 1 + 2.55 * u * u * u + 1.55 * u * u;
+                sc = 0.84 + (isHero && motion === 'hero_punch' ? 0.30 : 0.21) * bo; dy = -9 * decay; rot = sign * 3.1 * decay;
+              }
+              tf = `transform:translateY(${dy.toFixed(1)}px) scale(${sc.toFixed(3)}) rotate(${rot.toFixed(2)}deg);`;
             }
-            tf = `transform:translateY(${dy.toFixed(1)}px) scale(${sc.toFixed(3)}) rotate(${rot.toFixed(2)}deg);`;
-          }
-          const wWrap = el('span', { class: extraCls, style: `${isHero ? 'font-size:1.12em;' : ''}${pillBg}${tf}` },
-            el('span', { class: 'gw-stroke', 'aria-hidden': 'true', style: `-webkit-text-stroke:${sw * 2}px ${th.stroke}` }, txt),
-            el('span', { class: 'gw-fill', style: `background-image:linear-gradient(180deg,${stops.join(',')});filter:${(isSwapYellow || isHero || ws.color) ? `drop-shadow(0 0 8px ${glowCol}99)` : 'drop-shadow(0 2px 4px rgba(0,0,0,0.75))'}` }, txt));
-          line.append(wWrap, k < g.length - 1 ? ' ' : '');
+            const wWrap = el('span', { class: extraCls, style: `${isHero ? 'font-size:1.12em;' : (isGameDual ? 'font-size:0.86em;' : '')}${pillBg}${tf}` },
+              el('span', { class: 'gw-stroke', 'aria-hidden': 'true', style: `-webkit-text-stroke:${sw * 2}px ${th.stroke}` }, txt),
+              el('span', { class: 'gw-fill', style: `background-image:linear-gradient(180deg,${stops.join(',')});filter:${(isSwapYellow || isHero || ws.color || isGameDual) ? `drop-shadow(0 0 8px ${glowCol}99)` : 'drop-shadow(0 2px 4px rgba(0,0,0,0.75))'}` }, txt));
+            rowEl.append(wWrap);
+          });
+          if (rowEl.childNodes.length) line.append(rowEl);
         });
       } else {
-        g.forEach((w, k) => {
-          const txt = st.uppercase ? w.t.toUpperCase() : w.t;
-          line.append(el('span', { style: `color:${k === active ? st.highlight_color : st.color}` }, txt), k < g.length - 1 ? ' ' : '');
+        rows.forEach((rowItems) => {
+          const rowEl = el('div', { class: 'cap-row' });
+          rowItems.forEach(({ w, k }) => {
+            const txt = st.uppercase ? w.t.toUpperCase() : w.t;
+            rowEl.append(el('span', { style: `color:${k === active ? st.highlight_color : st.color}` }, txt));
+          });
+          line.append(rowEl);
         });
         Object.assign(line.style, {
           fontFamily: `"${st.font_family}"`, fontSize: `${px}px`, fontWeight: st.bold ? '700' : '400',
@@ -1980,8 +2086,8 @@ function drawOverlay() {
   }
   $('ed-seek').value = t.toFixed(2);
   $('ed-time').textContent = `${fmtDur(t)} / ${fmtDur(dur)}`;
-  document.querySelectorAll('#ed-words input').forEach((inp) => {
-    inp.classList.toggle('now', t >= Number(inp.dataset.s) && t < Number(inp.dataset.e));
+  document.querySelectorAll('#ed-words .wchip').forEach((chip) => {
+    chip.classList.toggle('now', t >= Number(chip.dataset.s) && t < Number(chip.dataset.e));
   });
   if (edIsCompiled()) {
     document.querySelectorAll('#ed-segs-list .seg-item').forEach((row, i) => {
@@ -2043,16 +2149,34 @@ function _wsPreviewColor(ws) {
 
 function _syncWordStyleBar() {
   const lbl = $('ed-ws-label');
+  const txtInp = $('ed-ws-text');
+  const upChk = $('ed-ws-upper');
+  const upBtn = $('ed-ws-upper-btn');
+  const brBtn = $('ed-ws-break');
   if (!lbl) return;
   if (ED.selectedWordIdx == null) {
     lbl.textContent = 'Pilih kata di bawah:';
+    if (txtInp) { txtInp.value = ''; txtInp.disabled = true; }
+    if (upChk) upChk.checked = false;
+    if (upBtn) upBtn.classList.remove('on');
+    if (brBtn) brBtn.classList.remove('on');
     return;
   }
-  const w = (ED.words || []).find((x) => String(x.i) === String(ED.selectedWordIdx));
-  const ws = (ED.wordStyles || {})[String(ED.selectedWordIdx)] || {};
-  lbl.textContent = `Kata #${ED.selectedWordIdx}: "${(ED.overrides[ED.selectedWordIdx] ?? (w && w.orig) ?? '')}"${ws.role ? ` [${ws.role}]` : ''}`;
+  const key = String(ED.selectedWordIdx);
+  const w = (ED.words || []).find((x) => String(x.i) === key);
+  const ws = (ED.wordStyles || {})[key] || {};
+  const curText = ED.overrides[key] ?? (w && w.orig) ?? '';
+  lbl.textContent = `Kata aktif: "${curText || '(dihapus)'}"${ws.role ? ` [${ws.role}]` : ''}`;
+  if (txtInp) {
+    txtInp.disabled = false;
+    if (document.activeElement !== txtInp) txtInp.value = curText;
+  }
   if ($('ed-ws-color') && _wsPreviewColor(ws)) $('ed-ws-color').value = _wsPreviewColor(ws);
-  if ($('ed-ws-upper')) $('ed-ws-upper').checked = Boolean(ws.uppercase || ws.role === 'hero' || ws.role === 'danger');
+  const isUp = Boolean(ws.uppercase || ws.role === 'hero' || ws.role === 'danger');
+  if (upChk) upChk.checked = isUp;
+  if (upBtn) upBtn.classList.toggle('on', isUp);
+  const hasBr = Array.isArray(ED.subPos && ED.subPos.breaks) && ED.subPos.breaks.map(String).includes(key);
+  if (brBtn) brBtn.classList.toggle('on', hasBr);
   if (typeof window.syncV5WordTimingBar === 'function') window.syncV5WordTimingBar(w);
 }
 
@@ -2060,9 +2184,16 @@ function _applyWordStyle(patch) {
   if (ED.selectedWordIdx == null) return toast('Klik salah satu kata di transkrip dulu.', true);
   const k = String(ED.selectedWordIdx);
   ED.wordStyles = ED.wordStyles || {};
-  if (patch === null) delete ED.wordStyles[k];
-  else ED.wordStyles[k] = { ...(ED.wordStyles[k] || {}), ...patch };
-  renderWords();
+  if (patch === null) {
+    delete ED.wordStyles[k];
+    delete ED.overrides[k];
+    if (ED.subPos && Array.isArray(ED.subPos.breaks)) {
+      ED.subPos.breaks = ED.subPos.breaks.filter((x) => String(x) !== k);
+    }
+  } else {
+    ED.wordStyles[k] = { ...(ED.wordStyles[k] || {}), ...patch };
+  }
+  patchWordChips([k]);
   _syncWordStyleBar();
   drawOverlay();
 }
@@ -2078,10 +2209,56 @@ if ($('ed-sub-theme')) $('ed-sub-theme').onchange = () => { ED.subTheme = $('ed-
 if ($('ed-sub-motion')) $('ed-sub-motion').onchange = () => { ED.subMotion = $('ed-sub-motion').value; drawOverlay(); };
 if ($('ed-vfx-flash')) $('ed-vfx-flash').onchange = () => { ED.vfxFlash = $('ed-vfx-flash').checked; };
 if ($('ed-vfx-sfx')) $('ed-vfx-sfx').onchange = () => { ED.vfxSfx = $('ed-vfx-sfx').checked; };
+if ($('ed-scene-tr')) $('ed-scene-tr').onchange = () => { ED.sceneTransition = $('ed-scene-tr').value || 'cut'; };
+if ($('ed-scene-tr-s')) $('ed-scene-tr-s').oninput = () => { ED.sceneTransitionS = Math.max(0.15, Math.min(0.80, Number($('ed-scene-tr-s').value) || 0.35)); };
 document.querySelectorAll('[data-ws-role]').forEach((b) => { b.onclick = () => _applyWordStyle({ role: b.dataset.wsRole, color: undefined }); });
 document.querySelectorAll('[data-ws-swatch]').forEach((b) => { b.onclick = () => _applyWordStyle({ role: 'custom', color: b.dataset.wsSwatch }); });
 if ($('ed-ws-color')) $('ed-ws-color').oninput = () => _applyWordStyle({ role: 'custom', color: $('ed-ws-color').value });
 if ($('ed-ws-upper')) $('ed-ws-upper').onchange = () => _applyWordStyle({ uppercase: $('ed-ws-upper').checked });
+if ($('ed-ws-upper-btn')) {
+  $('ed-ws-upper-btn').onclick = () => {
+    if (ED.selectedWordIdx == null) return toast('Klik salah satu kata di transkrip dulu.', true);
+    const next = !$('ed-ws-upper').checked;
+    $('ed-ws-upper').checked = next;
+    _applyWordStyle({ uppercase: next });
+  };
+}
+if ($('ed-ws-text')) {
+  $('ed-ws-text').oninput = () => {
+    if (ED.selectedWordIdx == null) return;
+    const k = String(ED.selectedWordIdx);
+    const w = (ED.words || []).find((x) => String(x.i) === k);
+    const v = $('ed-ws-text').value;
+    if (w && v === w.orig) delete ED.overrides[k];
+    else ED.overrides[k] = v;
+    patchWordChips([k]);
+    drawOverlay();
+  };
+}
+if ($('ed-ws-del-one')) {
+  $('ed-ws-del-one').onclick = () => {
+    if (ED.selectedWordIdx == null) return toast('Klik salah satu kata di transkrip dulu.', true);
+    const k = String(ED.selectedWordIdx);
+    ED.overrides[k] = '';
+    patchWordChips([k]);
+    _syncWordStyleBar();
+    drawOverlay();
+  };
+}
+if ($('ed-ws-break')) {
+  $('ed-ws-break').onclick = () => {
+    if (ED.selectedWordIdx == null) return toast('Klik salah satu kata di transkrip dulu.', true);
+    const k = String(ED.selectedWordIdx);
+    ED.subPos = ED.subPos || {};
+    const cur = new Set((ED.subPos.breaks || []).map(String));
+    if (cur.has(k)) cur.delete(k);
+    else cur.add(k);
+    ED.subPos.breaks = [...cur];
+    patchWordChips([k]);
+    _syncWordStyleBar();
+    drawOverlay();
+  };
+}
 if ($('ed-ws-clear')) $('ed-ws-clear').onclick = () => _applyWordStyle(null);
 
 let _thBlobUrl = null;
@@ -2183,53 +2360,83 @@ async function _runThumbnailVariants() {
 }
 if ($('th-variants-btn')) $('th-variants-btn').onclick = _runThumbnailVariants;
 
-function renderWords() {
+function _paintChip(btn, w) {
+  const key = String(w.i);
+  const val = ED.overrides[key] ?? w.orig;
+  const ws = (ED.wordStyles || {})[key];
+  const sp = (ED.wordSpeakers || {})[key] || w.sp || 'streamer';
+  const col = _wsPreviewColor(ws);
+  const breaks = (ED.subPos && Array.isArray(ED.subPos.breaks)) ? ED.subPos.breaks : [];
+  btn.textContent = val.trim() === '' ? w.orig : val;
+  btn.style.borderBottom = col ? `3px solid ${col}` : '';
+  btn.classList.toggle('edited', val.trim() !== '' && val !== w.orig);
+  btn.classList.toggle('deleted', val.trim() === '');
+  btn.classList.toggle('is-active', ED.selectedWordIdx != null && String(ED.selectedWordIdx) === key);
+  btn.classList.toggle('bulk-sel', Boolean(window._bulkSelected && window._bulkSelected.has(key)));
+  btn.classList.toggle('has-break', breaks.map(String).includes(key));
+  const showSp = Boolean(ED.speakerSubMode && ED.speakerSubMode !== 'off');
+  btn.classList.toggle('sp-game', showSp && sp === 'game');
+  btn.classList.toggle('sp-streamer', showSp && sp !== 'game');
+}
+
+function patchWordChips(keys = null) {
   const box = $('ed-words');
-  box.innerHTML = '';
-  for (const w of ED.words) {
-    const val = ED.overrides[w.i] ?? w.orig;
-    const ws = (ED.wordStyles || {})[String(w.i)];
-    const sp = (ED.wordSpeakers || {})[String(w.i)] || w.sp || 'streamer';
-    const col = _wsPreviewColor(ws);
-    const inp = el('input', { value: val, placeholder: w.orig, 'data-i': w.i, 'data-s': w.s, 'data-e': w.e, 'aria-label': `Kata ${w.orig}`, title: `Asli: ${w.orig} · Speaker: ${sp === 'game' ? 'Karakter Game' : 'Streamer'}${ws ? ' · Warna khusus aktif' : ''}` });
-    if (col) inp.style.borderBottom = `3px solid ${col}`;
-    if (ED.speakerSubMode && ED.speakerSubMode !== 'off') {
-      inp.classList.add(sp === 'game' ? 'sp-game' : 'sp-streamer');
-    }
-    if (window._bulkSelected && window._bulkSelected.has(String(w.i))) inp.classList.add('bulk-sel');
-    if (String(ED.selectedWordIdx) === String(w.i)) inp.style.outline = '2px solid #FFE100';
-    inp.addEventListener('mousedown', (ev) => {
-      if (typeof window._onWordChipMouseDown === 'function') window._onWordChipMouseDown(ev, w, inp);
-    });
-    const fit = () => { inp.style.width = `calc(${Math.max(3, (inp.value || w.orig).length + 1)}ch + 14px)`; };
-    const mark = () => {
-      const v = inp.value;
-      inp.classList.toggle('edited', v.trim() !== '' && v !== w.orig);
-      inp.classList.toggle('deleted', v.trim() === '');
-    };
-    inp.addEventListener('focus', () => {
-      ED.selectedWordIdx = w.i;
-      _syncWordStyleBar();
-      if (w.seg != null) ED.curSeg = w.seg;
-      $('ed-video').currentTime = w.src_s;
-    });
-    inp.addEventListener('input', () => {
-      if (inp.value === w.orig) delete ED.overrides[w.i];
-      else ED.overrides[w.i] = inp.value;
-      fit(); mark();
-      for (const copy of box.querySelectorAll(`input[data-i="${w.i}"]`)) {
-        copy.value = inp.value;
-        copy.style.width = inp.style.width;
-        copy.classList.toggle('edited', inp.classList.contains('edited'));
-        copy.classList.toggle('deleted', inp.classList.contains('deleted'));
+  if (!box) return;
+  const byKey = new Map((ED.words || []).map((w) => [String(w.i), w]));
+  if (Array.isArray(keys)) {
+    const kset = new Set(keys.map(String));
+    box.querySelectorAll('.wchip').forEach((btn) => {
+      if (kset.has(btn.dataset.i)) {
+        const w = byKey.get(btn.dataset.i);
+        if (w) _paintChip(btn, w);
       }
-      drawOverlay();
     });
-    fit(); mark();
-    box.append(inp);
+    return;
+  }
+  box.querySelectorAll('.wchip').forEach((btn) => {
+    const w = byKey.get(btn.dataset.i);
+    if (w) _paintChip(btn, w);
+  });
+}
+window.patchWordChips = patchWordChips;
+
+function selectWordByPos(pos, { seek = true } = {}) {
+  const list = ED.words || [];
+  if (pos < 0 || pos >= list.length) return;
+  const prevKey = ED.selectedWordIdx != null ? String(ED.selectedWordIdx) : null;
+  const w = list[pos];
+  ED.selectedWordIdx = w.i;
+  patchWordChips(prevKey ? [prevKey, String(w.i)] : [String(w.i)]);
+  _syncWordStyleBar();
+  if (seek) {
+    if (w.seg != null) ED.curSeg = w.seg;
+    $('ed-video').currentTime = w.src_s;
   }
 }
-$('ed-reset').onclick = () => { ED.overrides = {}; ED.wordStyles = {}; ED.selectedWordIdx = null; renderWords(); _syncWordStyleBar(); drawOverlay(); };
+window.selectWordByPos = selectWordByPos;
+
+function renderWords() {
+  const box = $('ed-words');
+  if (!box) return;
+  const frag = document.createDocumentFragment();
+  (ED.words || []).forEach((w, pos) => {
+    const btn = el('button', {
+      type: 'button', class: 'wchip',
+      'data-pos': String(pos), 'data-i': String(w.i), 'data-s': String(w.s), 'data-e': String(w.e),
+      'aria-label': `Kata ${w.orig}`,
+      title: `Asli: ${w.orig} · Klik = pilih · 2× klik = edit teks`,
+    });
+    _paintChip(btn, w);
+    frag.append(btn);
+  });
+  box.replaceChildren(frag);
+}
+$('ed-reset').onclick = () => {
+  ED.overrides = {}; ED.wordStyles = {}; ED.selectedWordIdx = null;
+  if (ED.subPos && ED.subPos.breaks) ED.subPos.breaks = [];
+  if (window._bulkSelected) window._bulkSelected.clear();
+  renderWords(); _syncWordStyleBar(); drawOverlay();
+};
 $('ed-tr-btn').onclick = async () => {
   if (!ED.clip) return;
   const lang = $('ed-tr-lang').value;
@@ -2406,6 +2613,8 @@ function edPayload() {
     word_speakers: ED.wordSpeakers || {}, speaker_sub_mode: ED.speakerSubMode || 'off',
     sub_pos: ED.subPos || {},
     outro_on: Boolean(ED.outroOn),
+    scene_transition: ED.sceneTransition || 'cut',
+    scene_transition_s: Number(ED.sceneTransitionS || 0.35),
     subtitle_engine: ED.subEngine || 'gloss_v2',
     subtitle_theme: ED.subTheme || 'kacaunk', subtitle_motion: ED.subMotion || 'kacaunk_duo_alt',
     vfx_peak_flash: Boolean(ED.vfxFlash), vfx_sfx_hits: Boolean(ED.vfxSfx),
@@ -2953,11 +3162,12 @@ async function init() {
     document.querySelectorAll('.desktop-only').forEach((node) => node.classList.add('hidden'));
     $('web-keys-note').classList.remove('hidden');
   }
-  try { B = await K.backendInfo(); } catch (e) { toast(e.message, true); return; }
+  try { B = await K.backendInfo(); window.B = B; } catch (e) { toast(e.message, true); return; }
   if (K.onBackendRestarted) {
     K.onBackendRestarted((info) => {
       if (info && info.url && info.token) {
         B = info;
+        window.B = B;
         toast('Backend terhubung ulang dengan port & token baru.');
       }
     });

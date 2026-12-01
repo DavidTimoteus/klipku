@@ -77,25 +77,35 @@ _CLIP_MIGRATIONS = (
     ("transcript_rev", "ALTER TABLE clips ADD COLUMN transcript_rev INTEGER NOT NULL DEFAULT 1"),
     ("word_speakers", "ALTER TABLE clips ADD COLUMN word_speakers TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(word_speakers))"),
     ("speaker_sub_mode", "ALTER TABLE clips ADD COLUMN speaker_sub_mode TEXT NOT NULL DEFAULT 'off'"),
+    ("deleted_at", "ALTER TABLE clips ADD COLUMN deleted_at TEXT"),
+    ("scene_transition", "ALTER TABLE clips ADD COLUMN scene_transition TEXT NOT NULL DEFAULT 'cut'"),
+    ("scene_transition_s", "ALTER TABLE clips ADD COLUMN scene_transition_s REAL NOT NULL DEFAULT 0.35"),
 )
 
-SCHEMA_VERSION = "2026.12.v5_master_2"
+SCHEMA_VERSION = "2026.12.v6_unified"
 
 
 def backup_db_before_migration(db_path: Path | None = None) -> Path | None:
-    """Buat snapshot backup otomatis sebelum migrasi skema berjalan (simpan maks 3 snapshot terbaru)."""
+    """Buat snapshot backup otomatis WAL-safe via SQLite Online Backup API (simpan maks 3 snapshot terbaru)."""
     src = Path(db_path) if db_path is not None else DB_PATH
     if not src.is_file() or src.stat().st_size == 0:
         return None
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dst = src.with_name(f"{src.name}.bak.{stamp}")
     try:
-        shutil.copy2(src, dst)
+        src_c = sqlite3.connect(src, timeout=15)
+        dst_c = sqlite3.connect(dst, timeout=15)
+        try:
+            src_c.backup(dst_c)
+        finally:
+            dst_c.close()
+            src_c.close()
         baks = sorted(src.parent.glob(f"{src.name}.bak.*"))
         for old in baks[:-3]:
             old.unlink(missing_ok=True)
         return dst
-    except OSError:
+    except (OSError, sqlite3.Error):
+        dst.unlink(missing_ok=True)
         return None
 
 

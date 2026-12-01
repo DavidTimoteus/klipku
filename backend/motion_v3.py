@@ -108,16 +108,12 @@ def spring_ease(t: float, omega: float = 14.5, zeta: float = 0.56) -> float:
     return 1.0 - env * (math.cos(wd * u) + (zeta * omega / wd) * math.sin(wd * u))
 
 
-def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: int, y_px: int,
-                          word_gap: int, pad_x: int, center_x_frac: float = 0.5) -> list[dict]:
-    """Hitung pusat (cx, cy) float tetap untuk tiap kata dalam chunk (zero-jitter + dukungan custom X/Y)."""
-    max_line_w = max(200, width - pad_x * 2)
-    rows: list[list[tuple[int, Image.Image]]] = []
-    cur_row: list[tuple[int, Image.Image]] = []
-    cur_w = 0
+def _wrap_single_line_rows(base_sprites: list[Image.Image], max_line_w: int, word_gap: int,
+                           breaks: set[int]) -> list[list[tuple[int, Image.Image]]]:
+    rows, cur_row, cur_w = [], [], 0
     for idx, img in enumerate(base_sprites):
         add_w = img.width + (word_gap if cur_row else 0)
-        if cur_row and cur_w + add_w > max_line_w:
+        if cur_row and (idx in breaks or cur_w + add_w > max_line_w):
             rows.append(cur_row)
             cur_row, cur_w = [(idx, img)], img.width
         else:
@@ -125,16 +121,52 @@ def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: i
             cur_w += add_w
     if cur_row:
         rows.append(cur_row)
+    return rows
 
+
+def _split_sprites_into_rows(base_sprites: list[Image.Image], max_line_w: int, word_gap: int,
+                             max_lines: int = 1, words_per_line: int = 0,
+                             line_breaks: set[int] | None = None) -> list[list[tuple[int, Image.Image]]]:
+    n = len(base_sprites)
+    if n == 0:
+        return []
+    breaks = {i for i in (line_breaks or set()) if 0 < i < n}
+    if max_lines >= 2 and n >= 2:
+        cut = min(breaks) if breaks else (
+            min(n - 1, words_per_line) if (words_per_line >= 1 and n > words_per_line) else math.ceil(n / 2)
+        )
+        return [r for r in ([(i, base_sprites[i]) for i in range(cut)], [(i, base_sprites[i]) for i in range(cut, n)]) if r]
+    return _wrap_single_line_rows(base_sprites, max_line_w, word_gap, breaks)
+
+
+def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: int, y_px: int,
+                          word_gap: int, pad_x: int, center_x_frac: float = 0.5, *,
+                          max_lines: int = 1, words_per_line: int = 0,
+                          line_breaks: set[int] | None = None, line_gap: float = 1.0,
+                          align: str = "center") -> list[dict]:
+    """Hitung pusat (cx, cy) float tetap untuk tiap kata dalam chunk (1/2 baris, align, line_gap, & custom X/Y)."""
+    max_line_w = max(200, width - pad_x * 2)
+    rows = _split_sprites_into_rows(base_sprites, max_line_w, word_gap, max_lines, words_per_line, line_breaks)
+    if not rows:
+        return []
     row_hs = [max(im.height for _, im in r) for r in rows]
-    total_h = sum(row_hs)
+    gap_factor = max(0.6, min(1.8, float(line_gap or 1.0)))
+    row_gap = max(0, round((sum(row_hs) / len(row_hs)) * 0.10 * gap_factor)) if len(rows) > 1 else 0
+    total_h = sum(row_hs) + row_gap * (len(rows) - 1)
     cur_y = max(28, min(height - total_h - 28, y_px - total_h // 2))
     target_cx = max(0.08, min(0.92, float(center_x_frac))) * width
+    row_ws = [sum(im.width for _, im in r) + word_gap * (len(r) - 1) for r in rows]
+    block_w = max(row_ws)
 
     anchors: list[dict] = [{} for _ in base_sprites]
-    for row, rh in zip(rows, row_hs):
-        rw = sum(im.width for _, im in row) + word_gap * (len(row) - 1)
-        cx_left = max(pad_x, min(width - pad_x - rw, int(round(target_cx - rw / 2.0))))
+    for row, rh, rw in zip(rows, row_hs, row_ws):
+        if align == "left":
+            raw_left = target_cx - block_w / 2.0
+        elif align == "right":
+            raw_left = target_cx + block_w / 2.0 - rw
+        else:
+            raw_left = target_cx - rw / 2.0
+        cx_left = max(pad_x, min(width - pad_x - rw, int(round(raw_left))))
         for idx, im in row:
             cy_top = cur_y + (rh - im.height) // 2
             anchors[idx] = {
@@ -144,7 +176,7 @@ def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: i
                 "h": im.height,
             }
             cx_left += im.width + word_gap
-        cur_y += rh
+        cur_y += rh + row_gap
     return anchors
 
 

@@ -192,15 +192,40 @@ def resolve_word_visual(w: dict, is_active: bool, theme: dict, word_styles: dict
     }
 
 
-def _group_words_local(words: list[dict], max_words: int) -> list[list[dict]]:
-    groups, cur = [], []
+def _resolve_layout_cfg(sub_pos: dict | None, preset: str, theme_default: int) -> dict:
+    import motion_v3
+    sp = sub_pos or {}
+    lines = max(1, min(2, int(sp.get("lines") or 1)))
+    wpl = max(0, min(4, int(sp.get("words_per_line") or 0)))
+    if lines == 2:
+        eff_wpl = wpl if wpl > 0 else 2
+        max_words = eff_wpl * 2
+    else:
+        eff_wpl = wpl if wpl > 0 else motion_v3.preset_max_words(preset, theme_default)
+        max_words = eff_wpl
+    align = sp.get("align") if sp.get("align") in ("left", "center", "right") else "center"
+    line_gap = max(0.6, min(1.8, float(sp.get("line_gap") or 1.0)))
+    raw_br = sp.get("breaks") or []
+    breaks = {str(x) for x in raw_br} if isinstance(raw_br, (list, tuple, set)) else set()
+    return {"lines": lines, "wpl": eff_wpl, "max_words": max_words, "align": align, "line_gap": line_gap, "breaks": breaks}
+
+
+def _group_words_local(words: list[dict], max_words: int, breaks: set[str] | None = None, max_lines: int = 1) -> list[list[dict]]:
+    br = breaks or set()
+    groups, cur, used_line2 = [], [], False
     for i, w in enumerate(words):
         cur.append(w)
         nxt = words[i + 1] if i + 1 < len(words) else None
+        nxt_break = nxt is not None and str(nxt.get("orig_idx")) in br
+        if nxt_break and max_lines >= 2 and not used_line2 and len(cur) < max_words:
+            nxt["break_before"] = True
+            used_line2 = True
+            continue
         sp_change = nxt is not None and (w.get("speaker") or "streamer") != (nxt.get("speaker") or "streamer")
-        if len(cur) >= max_words or sp_change or re.search(r"[.,?!…;:]$", w["t"]) or (nxt is not None and nxt["s"] - w["e"] > 0.5) or nxt is None:
+        if (len(cur) >= max_words or sp_change or nxt_break or re.search(r"[.,?!…;:]$", w["t"])
+                or (nxt is not None and nxt["s"] - w["e"] > 0.5) or nxt is None):
             groups.append(cur)
-            cur = []
+            cur, used_line2 = [], False
     return groups
 
 
@@ -244,26 +269,32 @@ def _collect_segment_words(words, seg_s: float, seg_e: float, offset: float, ove
 
 
 def collect_words(words, segs, overrides, max_words, theme, censor_enabled=True, word_timings=None,
-                  word_speakers=None, speaker_sub_mode: str = "off"):
-    """Kumpulkan kata per segmen dengan orig_idx, word_timings, & filter speaker, lalu kelompokkan ke chunk."""
+                  word_speakers=None, speaker_sub_mode: str = "off", *,
+                  breaks: set[str] | None = None, max_lines: int = 1, seg_offsets: list[float] | None = None):
+    """Kumpulkan kata per segmen dengan orig_idx, word_timings, filter speaker, & kompensasi offset transisi."""
     overrides = overrides or {}
     all_beeps: list[tuple[float, float]] = []
     chunks_out = []
     offset = 0.0
-    total_dur = sum(max(0.0, se - ss) for ss, se in segs)
-    for seg_s, seg_e in segs:
-        sel = _collect_segment_words(words, seg_s, seg_e, offset, overrides, word_timings, total_dur,
+    total_dur = (
+        max(0.0, seg_offsets[-1] + (segs[-1][1] - segs[-1][0]))
+        if (seg_offsets and len(seg_offsets) == len(segs) and segs)
+        else sum(max(0.0, se - ss) for ss, se in segs)
+    )
+    for si, (seg_s, seg_e) in enumerate(segs):
+        cur_off = float(seg_offsets[si]) if (seg_offsets and si < len(seg_offsets)) else offset
+        sel = _collect_segment_words(words, seg_s, seg_e, cur_off, overrides, word_timings, total_dur,
                                      word_speakers=word_speakers, speaker_sub_mode=speaker_sub_mode)
         sel, beeps = apply_editorial(sel, theme, censor_enabled=censor_enabled)
         all_beeps.extend(beeps)
-        groups = _group_words_local(sel, max_words)
-        seg_end_out = offset + max(0.0, seg_e - seg_s)
+        groups = _group_words_local(sel, max_words, breaks=breaks, max_lines=max_lines)
+        seg_end_out = cur_off + max(0.0, seg_e - seg_s)
         for gi, g in enumerate(groups):
             nxt_s = groups[gi + 1][0]["s"] if gi + 1 < len(groups) else seg_end_out
             hold = min(nxt_s, g[-1]["e"] + min(2.0, theme["timing"]["lingerFrames"] / 30.0), seg_end_out)
             chunks_out.append((g, hold))
         offset = seg_end_out
-    return chunks_out, all_beeps, offset
+    return chunks_out, all_beeps, total_dur
 
 
 def _load_font(theme: dict, px: int) -> ImageFont.FreeTypeFont:
@@ -373,7 +404,15 @@ def _prepare_chunk_sprites(group: list[dict], width: int, height: int, y_px: int
         active_sprites.append(_crop_tight(_render_gloss_word_rgba(w["t"], v_act, theme, scale_f, apply_static_pop=False)))
         hero_flags.append(bool(v_act["is_hero"]))
     cx_frac = float(sp["x"]) if sp.get("x") is not None else 0.5
-    anchors = motion_v3.compute_chunk_anchors(settled_sprites, width, height, y_px, word_gap, pad_x, center_x_frac=cx_frac)
+    max_lines = max(1, min(2, int(sp.get("lines") or 1)))
+    wpl = max(0, min(4, int(sp.get("words_per_line") or 0)))
+    line_gap = max(0.6, min(1.8, float(sp.get("line_gap") or 1.0)))
+    align = sp.get("align") if sp.get("align") in ("left", "center", "right") else "center"
+    local_breaks = {idx for idx, w in enumerate(group) if w.get("break_before")}
+    anchors = motion_v3.compute_chunk_anchors(
+        settled_sprites, width, height, y_px, word_gap, pad_x, center_x_frac=cx_frac,
+        max_lines=max_lines, words_per_line=wpl, line_breaks=local_breaks, line_gap=line_gap, align=align,
+    )
     accent_hex = (theme["gloss"].get("active") or {}).get("stops", ["#FFE100", "#FFE100", "#FFE100"])[1]
     return anchors, settled_sprites, active_sprites, hero_flags, scale_f, _hex_rgb(accent_hex)
 
@@ -455,15 +494,17 @@ def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id:
                                overrides=None, word_styles=None, positions=None,
                                style_pos_y=0.70, censor_enabled=True, preview_t: float | None = None,
                                motion_preset: str = "kacaunk_duo_alt", word_timings=None, sub_pos=None,
-                               roi_out: dict | None = None, word_speakers=None, speaker_sub_mode: str = "off"):
+                               roi_out: dict | None = None, word_speakers=None, speaker_sub_mode: str = "off",
+                               seg_offsets: list[float] | None = None):
     """Bangun overlay 30fps sub-pixel lossless MOV (qtrle) atau 1 PNG preview untuk mode gloss_v2."""
     import motion_v3
     theme = load_theme(theme_id)
     preset = motion_preset if motion_preset in motion_v3.MOTION_PRESETS else "kacaunk_duo_alt"
-    max_w = motion_v3.preset_max_words(preset, int(theme["timing"].get("maxWordsPerChunk", 4)))
+    lcfg = _resolve_layout_cfg(sub_pos, preset, int(theme["timing"].get("maxWordsPerChunk", 4)))
     chunks, beeps, total_dur = collect_words(
-        words, segs, overrides, max_w, theme, censor_enabled=censor_enabled,
+        words, segs, overrides, lcfg["max_words"], theme, censor_enabled=censor_enabled,
         word_timings=word_timings, word_speakers=word_speakers, speaker_sub_mode=speaker_sub_mode,
+        breaks=lcfg["breaks"], max_lines=lcfg["lines"], seg_offsets=seg_offsets,
     )
 
     ov_dir = work / ("sub_v2_prev" if preview_t is not None else "sub_v2")

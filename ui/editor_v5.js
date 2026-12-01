@@ -128,7 +128,7 @@
   }
   attachStageInteraction();
 
-  // ---------- 2. Subtitle Manual Position & Scale Sliders ----------
+  // ---------- 2. Subtitle Manual Position, Scale, & 1/2-Line Layout Controls ----------
   function syncSubPosSliders() {
     const sp = ED.subPos || {};
     if ($('ed-sub-x')) $('ed-sub-x').value = Math.round((sp.x != null ? sp.x : 0.5) * 100);
@@ -136,25 +136,45 @@
     const sc = Math.round((sp.scale != null ? sp.scale : 1.0) * 100);
     if ($('ed-sub-scale')) $('ed-sub-scale').value = sc;
     if ($('ed-sub-scale-val')) $('ed-sub-scale-val').textContent = `${sc}%`;
+    const lines = Number(sp.lines || 1);
+    const wpl = Number(sp.words_per_line || 0);
+    if ($('ed-sub-lines')) $('ed-sub-lines').value = String(lines);
+    if ($('ed-sub-wpl')) $('ed-sub-wpl').value = String(wpl);
+    if ($('ed-sub-align')) $('ed-sub-align').value = sp.align || 'center';
+    if ($('ed-sub-linegap')) $('ed-sub-linegap').value = String(sp.line_gap != null ? sp.line_gap : 1.0);
+    const curPreset = `${lines}x${wpl}`;
+    document.querySelectorAll('#ed-sub-layout-presets [data-sub-preset]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.subPreset === curPreset);
+    });
   }
-  if ($('ed-sub-x')) $('ed-sub-x').oninput = () => { ED.subPos = { ...(ED.subPos || {}), x: Number($('ed-sub-x').value) / 100 }; markDirty(); drawOverlay(); };
-  if ($('ed-sub-y')) $('ed-sub-y').oninput = () => { ED.subPos = { ...(ED.subPos || {}), y: Number($('ed-sub-y').value) / 100 }; markDirty(); drawOverlay(); };
-  if ($('ed-sub-scale')) {
-    $('ed-sub-scale').oninput = () => {
-      const v = Number($('ed-sub-scale').value);
-      ED.subPos = { ...(ED.subPos || {}), scale: v / 100 };
-      if ($('ed-sub-scale-val')) $('ed-sub-scale-val').textContent = `${v}%`;
-      markDirty();
-      drawOverlay();
+  function _setSubPos(patch) {
+    ED.subPos = { ...(ED.subPos || {}), ...patch };
+    syncSubPosSliders();
+    markDirty();
+    drawOverlay();
+  }
+  if ($('ed-sub-x')) $('ed-sub-x').oninput = () => _setSubPos({ x: Number($('ed-sub-x').value) / 100 });
+  if ($('ed-sub-y')) $('ed-sub-y').oninput = () => _setSubPos({ y: Number($('ed-sub-y').value) / 100 });
+  if ($('ed-sub-scale')) $('ed-sub-scale').oninput = () => _setSubPos({ scale: Number($('ed-sub-scale').value) / 100 });
+  if ($('ed-sub-lines')) $('ed-sub-lines').onchange = () => _setSubPos({ lines: Number($('ed-sub-lines').value) || 1 });
+  if ($('ed-sub-wpl')) $('ed-sub-wpl').onchange = () => _setSubPos({ words_per_line: Number($('ed-sub-wpl').value) || 0 });
+  if ($('ed-sub-align')) $('ed-sub-align').onchange = () => _setSubPos({ align: $('ed-sub-align').value || 'center' });
+  if ($('ed-sub-linegap')) $('ed-sub-linegap').oninput = () => _setSubPos({ line_gap: Number($('ed-sub-linegap').value) || 1.0 });
+  document.querySelectorAll('#ed-sub-layout-presets [data-sub-preset]').forEach((btn) => {
+    btn.onclick = () => {
+      const [ln, wp] = btn.dataset.subPreset.split('x').map(Number);
+      _setSubPos({ lines: ln || 1, words_per_line: wp || 0 });
+      toast(`Susunan subtitle: ${btn.textContent} (langsung terlihat di preview).`);
     };
-  }
+  });
   if ($('ed-sub-pos-reset')) {
     $('ed-sub-pos-reset').onclick = () => {
       ED.subPos = {};
       syncSubPosSliders();
+      if (typeof window.patchWordChips === 'function') window.patchWordChips();
       markDirty();
       drawOverlay();
-      toast('Posisi subtitle dikembalikan ke tengah default.');
+      toast('Susunan & posisi subtitle dikembalikan ke default.');
     };
   }
 
@@ -176,7 +196,7 @@
     ED.wordTimings = ED.wordTimings || {};
     ED.wordTimings[String(w.i)] = { s, e };
     window.syncV5WordTimingBar(w);
-    renderWords();
+    if (typeof window.patchWordChips === 'function') window.patchWordChips([String(w.i)]);
     markDirty();
     drawOverlay();
   }
@@ -222,7 +242,7 @@
     });
     const sel = (ED.words || []).find((x) => String(x.i) === String(ED.selectedWordIdx));
     if (sel) window.syncV5WordTimingBar(sel);
-    renderWords();
+    if (typeof window.patchWordChips === 'function') window.patchWordChips();
     markDirty();
     drawOverlay();
     toast(`Semua kata digeser ${delta > 0 ? '+' : ''}${Math.round(delta * 1000)}ms.`);
@@ -335,32 +355,55 @@
 
   // ---------- 7. Outro Video & Smooth Transition Panel + Live Preview ----------
   let _outroRev = 1;
+  function _getBackendRef() {
+    return window.B || (typeof B !== 'undefined' ? B : null);
+  }
+  function _syncOutroModeFields(mode) {
+    const isMedia = mode === 'media';
+    if ($('outro-card-fields')) $('outro-card-fields').classList.toggle('hidden', isMedia);
+    if ($('outro-dur-wrap')) $('outro-dur-wrap').classList.toggle('hidden', isMedia);
+  }
   function refreshOutroPreview(st) {
     const vid = $('outro-prev-vid');
     const img = $('outro-prev-img');
     const emp = $('outro-prev-empty');
-    if (!vid || !img || !emp || !window.B) return;
+    if (!vid || !img || !emp || !_getBackendRef()) return;
     const o = (st && st.outro) || {};
     const om = (st && st.outro_media) || {};
-    const mode = ($('outro-mode') && $('outro-mode').value) || o.mode || 'auto_card';
+    const mode = ($('outro-mode') && $('outro-mode').value) || o.mode || (om.has_media ? 'media' : 'auto_card');
+    _syncOutroModeFields(mode);
     if (mode === 'media' && om.has_media) {
       emp.classList.add('hidden');
       const url = `${media('/settings/outro-media/file')}&r=${_outroRev}`;
       if (om.media_kind === 'video') {
         img.classList.add('hidden');
         vid.classList.remove('hidden');
-        if (vid.dataset.src !== url) { vid.src = url; vid.dataset.src = url; }
+        vid.onerror = () => {
+          vid.classList.add('hidden');
+          emp.classList.remove('hidden');
+          emp.textContent = `Preview video "${om.media_name}" belum didukung browser, namun file tetap valid saat render.`;
+        };
+        if (vid.dataset.src !== url) {
+          vid.src = url;
+          vid.dataset.src = url;
+          try { vid.load(); } catch {}
+        }
       } else {
         vid.classList.add('hidden');
-        vid.pause();
+        try { vid.pause(); } catch {}
         img.classList.remove('hidden');
+        img.onerror = () => {
+          img.classList.add('hidden');
+          emp.classList.remove('hidden');
+          emp.textContent = 'Gagal memuat gambar outro.';
+        };
         img.src = url;
       }
       return;
     }
     if (mode === 'auto_card') {
       vid.classList.add('hidden');
-      vid.pause();
+      try { vid.pause(); } catch {}
       emp.classList.add('hidden');
       img.classList.remove('hidden');
       const t = encodeURIComponent(($('outro-title') && $('outro-title').value) || o.title || 'FOLLOW & SUBSCRIBE!');
@@ -371,7 +414,24 @@
     vid.classList.add('hidden');
     img.classList.add('hidden');
     emp.classList.remove('hidden');
+    emp.textContent = 'Klik 📁 Pilih File Outro untuk upload video/gambar, atau klik Preview Auto-Card.';
   }
+  if ($('outro-preview-box')) {
+    $('outro-preview-box').addEventListener('click', (ev) => {
+      if (ev.target && ev.target.tagName === 'VIDEO') return;
+      const emp = $('outro-prev-empty');
+      if (emp && !emp.classList.contains('hidden') && $('outro-file')) $('outro-file').click();
+    });
+  }
+  document.querySelectorAll('[data-tab="ed-tab-brand"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (settingsCache && settingsCache.settings) {
+        _outroRev += 1;
+        syncOutroUi(settingsCache.settings);
+        syncWmSlotUi();
+      }
+    });
+  });
 
   function syncOutroUi(st) {
     const o = (st && st.outro) || {};
@@ -517,12 +577,17 @@
       const btn = $('rd-submit');
       btn.disabled = true; btn.textContent = 'Memulai analisis AI…';
       try {
+        const rdStyle = $('rd-clip-style')?.value || ($('rd-compile')?.checked ? 'compile' : 'single');
+        const isComp = rdStyle === 'compile' || Boolean($('rd-compile')?.checked);
         const body = {
           prompt: ($('rd-prompt')?.value || '').trim(),
-          clip_count: $('rd-compile')?.checked ? 1 : Math.max(1, Math.min(10, Number($('rd-count')?.value || 3))),
+          clip_count: isComp ? 1 : Math.max(1, Math.min(10, Number($('rd-count')?.value || 3))),
           clip_duration: $('rd-duration')?.value || '30-60',
           format: $('rd-format')?.value || null,
-          compile_mode: Boolean($('rd-compile')?.checked),
+          compile_mode: isComp,
+          clip_style: rdStyle,
+          scene_transition: $('rd-scene-tr')?.value || 'cut',
+          scene_transition_s: 0.35,
           exclude_existing: Boolean($('rd-exclude')?.checked),
           exclude_other_sessions: Boolean($('rd-exclude-other')?.checked),
           subtitle_lang: $('rd-sub-lang')?.value || '',
@@ -572,43 +637,106 @@
     };
   }
 
-  // ---------- 14. Paket D1: Bulk Multi-Select & Hapus Kata Subtitle Sekaligus ----------
+  // ---------- 14. Paket D1: Zero-Lag Delegated Word Selection, Drag-Select & Bulk Delete ----------
   let _bulkMode = false;
-  let _lastBulkPos = -1;
+  let _lastAnchorPos = -1;
+  let _dragBulk = null;
   window._bulkSelected = new Set();
 
   function _syncBulkCounter() {
-    if ($('ed-bulk-count')) $('ed-bulk-count').textContent = `${window._bulkSelected.size} dipilih`;
+    const cnt = $('ed-bulk-count');
+    if (cnt) {
+      cnt.textContent = `${window._bulkSelected.size} dipilih`;
+      cnt.classList.toggle('has-sel', window._bulkSelected.size > 0);
+    }
     if ($('ed-bulk-toggle')) $('ed-bulk-toggle').classList.toggle('on', _bulkMode);
   }
   function _clearBulkSelection() {
+    const oldKeys = [...window._bulkSelected];
     window._bulkSelected.clear();
-    _lastBulkPos = -1;
     _syncBulkCounter();
+    if (oldKeys.length && typeof window.patchWordChips === 'function') window.patchWordChips(oldKeys);
   }
-  window._onWordChipMouseDown = function (ev, w) {
-    const wantsBulk = _bulkMode || ev.ctrlKey || ev.metaKey || (ev.shiftKey && _lastBulkPos >= 0);
-    if (!wantsBulk) return;
-    ev.preventDefault();
+  function _applyDragRange(targetPos) {
+    if (!_dragBulk) return;
     const list = ED.words || [];
-    const pos = list.findIndex((x) => String(x.i) === String(w.i));
-    if (ev.shiftKey && _lastBulkPos >= 0 && pos >= 0) {
-      const a = Math.min(_lastBulkPos, pos), b = Math.max(_lastBulkPos, pos);
-      for (let k = a; k <= b; k++) window._bulkSelected.add(String(list[k].i));
-    } else {
-      const key = String(w.i);
-      if (window._bulkSelected.has(key)) window._bulkSelected.delete(key);
-      else window._bulkSelected.add(key);
-      _lastBulkPos = pos;
+    const a = Math.min(_dragBulk.anchor, targetPos);
+    const b = Math.max(_dragBulk.anchor, targetPos);
+    const changed = new Set();
+    // Pulihkan snapshot sebelum drag agar geser balik tidak meninggalkan sisa pilihan
+    for (const k of window._bulkSelected) {
+      if (!_dragBulk.base.has(k)) { window._bulkSelected.delete(k); changed.add(k); }
+    }
+    for (const k of _dragBulk.base) {
+      if (!window._bulkSelected.has(k)) { window._bulkSelected.add(k); changed.add(k); }
+    }
+    for (let p = a; p <= b; p++) {
+      if (!list[p]) continue;
+      const k = String(list[p].i);
+      if (_dragBulk.action === 'add') { window._bulkSelected.add(k); changed.add(k); }
+      else { window._bulkSelected.delete(k); changed.add(k); }
     }
     _syncBulkCounter();
-    renderWords();
-  };
+    if (changed.size && typeof window.patchWordChips === 'function') window.patchWordChips([...changed]);
+  }
+  const wordsBox = $('ed-words');
+  if (wordsBox) {
+    wordsBox.addEventListener('pointerdown', (ev) => {
+      const chip = ev.target && ev.target.closest('.wchip');
+      if (!chip) return;
+      ev.preventDefault();
+      const pos = Number(chip.dataset.pos);
+      const key = String(chip.dataset.i);
+      const list = ED.words || [];
+      if (!Number.isInteger(pos) || pos < 0 || pos >= list.length) return;
+      if (ev.shiftKey && _lastAnchorPos >= 0) {
+        const a = Math.min(_lastAnchorPos, pos), b = Math.max(_lastAnchorPos, pos);
+        const changed = [];
+        for (let k = a; k <= b; k++) {
+          const idStr = String(list[k].i);
+          window._bulkSelected.add(idStr);
+          changed.push(idStr);
+        }
+        _syncBulkCounter();
+        if (typeof window.patchWordChips === 'function') window.patchWordChips(changed);
+        return;
+      }
+      if (_bulkMode || ev.ctrlKey || ev.metaKey) {
+        const willAdd = !window._bulkSelected.has(key);
+        _dragBulk = { anchor: pos, action: willAdd ? 'add' : 'remove', base: new Set(window._bulkSelected) };
+        if (willAdd) window._bulkSelected.add(key);
+        else window._bulkSelected.delete(key);
+        _lastAnchorPos = pos;
+        _syncBulkCounter();
+        if (typeof window.patchWordChips === 'function') window.patchWordChips([key]);
+        return;
+      }
+      _lastAnchorPos = pos;
+      if (typeof window.selectWordByPos === 'function') window.selectWordByPos(pos, { seek: true });
+    });
+    wordsBox.addEventListener('pointermove', (ev) => {
+      if (!_dragBulk || !(ev.buttons & 1)) return;
+      const elAt = document.elementFromPoint(ev.clientX, ev.clientY);
+      const chip = elAt && elAt.closest && elAt.closest('.wchip');
+      if (!chip || !wordsBox.contains(chip)) return;
+      const pos = Number(chip.dataset.pos);
+      if (Number.isInteger(pos)) _applyDragRange(pos);
+    });
+    wordsBox.addEventListener('dblclick', (ev) => {
+      const chip = ev.target && ev.target.closest('.wchip');
+      if (!chip) return;
+      const pos = Number(chip.dataset.pos);
+      if (typeof window.selectWordByPos === 'function') window.selectWordByPos(pos, { seek: false });
+      const inp = $('ed-ws-text');
+      if (inp) { inp.disabled = false; inp.focus(); inp.select(); }
+    });
+    window.addEventListener('pointerup', () => { _dragBulk = null; });
+  }
   if ($('ed-bulk-toggle')) {
     $('ed-bulk-toggle').onclick = () => {
       _bulkMode = !_bulkMode;
       _syncBulkCounter();
-      toast(_bulkMode ? 'Mode Pilih Banyak aktif: klik kata atau Shift+Klik untuk pilih rentang.' : 'Mode Pilih Banyak dimatikan.');
+      toast(_bulkMode ? 'Mode Pilih Banyak aktif: klik atau seret melintasi kata (Shift+Klik untuk rentang).' : 'Mode Pilih Banyak dimatikan.');
     };
   }
   if ($('ed-bulk-sentence')) {
@@ -616,14 +744,15 @@
       const list = ED.words || [];
       if (!list.length) return;
       let pos = list.findIndex((x) => String(x.i) === String(ED.selectedWordIdx));
-      if (pos < 0) pos = 0;
+      if (pos < 0) pos = _lastAnchorPos >= 0 ? _lastAnchorPos : 0;
       let a = pos, b = pos;
       while (a > 0 && !/[.?!…]$/.test(list[a - 1].orig || '') && (list[a].s - list[a - 1].e) <= 0.65) a--;
       while (b + 1 < list.length && !/[.?!…]$/.test(list[b].orig || '') && (list[b + 1].s - list[b].e) <= 0.65) b++;
-      for (let k = a; k <= b; k++) window._bulkSelected.add(String(list[k].i));
-      _lastBulkPos = b;
+      const changed = [];
+      for (let k = a; k <= b; k++) { const idStr = String(list[k].i); window._bulkSelected.add(idStr); changed.push(idStr); }
+      _lastAnchorPos = b;
       _syncBulkCounter();
-      renderWords();
+      if (typeof window.patchWordChips === 'function') window.patchWordChips(changed);
       toast(`${b - a + 1} kata dalam 1 kalimat dipilih.`);
     };
   }
@@ -631,53 +760,56 @@
     $('ed-bulk-all').onclick = () => {
       (ED.words || []).forEach((w) => window._bulkSelected.add(String(w.i)));
       _syncBulkCounter();
-      renderWords();
+      if (typeof window.patchWordChips === 'function') window.patchWordChips();
     };
   }
   if ($('ed-bulk-clear')) {
-    $('ed-bulk-clear').onclick = () => { _clearBulkSelection(); renderWords(); };
+    $('ed-bulk-clear').onclick = () => { _clearBulkSelection(); };
   }
   if ($('ed-bulk-del')) {
     $('ed-bulk-del').onclick = () => {
       if (!window._bulkSelected.size) return toast('Pilih minimal 1 kata dulu.', true);
       _pushUndoSnapshot();
-      const n = window._bulkSelected.size;
-      window._bulkSelected.forEach((k) => { ED.overrides[k] = ''; });
-      _clearBulkSelection();
+      const keys = [...window._bulkSelected];
+      keys.forEach((k) => { ED.overrides[k] = ''; });
+      window._bulkSelected.clear();
+      _syncBulkCounter();
       markDirty();
-      renderWords();
+      if (typeof window.patchWordChips === 'function') window.patchWordChips(keys);
       drawOverlay();
-      toast(`${n} kata dihapus sekaligus (tekan Ctrl+Z untuk Undo).`);
+      toast(`${keys.length} kata dihapus sekaligus (tekan Ctrl+Z untuk Undo).`);
     };
   }
   if ($('ed-bulk-restore')) {
     $('ed-bulk-restore').onclick = () => {
       if (!window._bulkSelected.size) return toast('Pilih kata yang ingin dipulihkan.', true);
       _pushUndoSnapshot();
-      const n = window._bulkSelected.size;
-      window._bulkSelected.forEach((k) => { delete ED.overrides[k]; });
-      _clearBulkSelection();
+      const keys = [...window._bulkSelected];
+      keys.forEach((k) => { delete ED.overrides[k]; });
+      window._bulkSelected.clear();
+      _syncBulkCounter();
       markDirty();
-      renderWords();
+      if (typeof window.patchWordChips === 'function') window.patchWordChips(keys);
       drawOverlay();
-      toast(`${n} kata dipulihkan ke teks asli.`);
+      toast(`${keys.length} kata dipulihkan ke teks asli.`);
     };
   }
   function _bulkTagSpeaker(role) {
     if (!window._bulkSelected.size) return toast('Pilih minimal 1 kata dulu.', true);
     _pushUndoSnapshot();
     ED.wordSpeakers = ED.wordSpeakers || {};
-    const n = window._bulkSelected.size;
-    window._bulkSelected.forEach((k) => { ED.wordSpeakers[k] = role; });
+    const keys = [...window._bulkSelected];
+    keys.forEach((k) => { ED.wordSpeakers[k] = role; });
     if (!ED.speakerSubMode || ED.speakerSubMode === 'off') {
       ED.speakerSubMode = 'dual_style';
       if ($('ed-speaker-mode')) $('ed-speaker-mode').value = 'dual_style';
     }
-    _clearBulkSelection();
+    window._bulkSelected.clear();
+    _syncBulkCounter();
     markDirty();
-    renderWords();
+    if (typeof window.patchWordChips === 'function') window.patchWordChips();
     drawOverlay();
-    toast(`${n} kata ditandai sebagai ${role === 'game' ? 'Karakter Game' : 'Streamer'}.`);
+    toast(`${keys.length} kata ditandai sebagai ${role === 'game' ? 'Karakter Game' : 'Streamer'}.`);
   }
   if ($('ed-bulk-sp-streamer')) $('ed-bulk-sp-streamer').onclick = () => _bulkTagSpeaker('streamer');
   if ($('ed-bulk-sp-game')) $('ed-bulk-sp-game').onclick = () => _bulkTagSpeaker('game');
@@ -707,7 +839,7 @@
     if ($('ewm-del-slot')) $('ewm-del-slot').classList.toggle('hidden', !sl.has_image);
     if ($('ewm-prev')) {
       $('ewm-prev').classList.toggle('hidden', !sl.has_image);
-      if (sl.has_image && window.B) $('ewm-prev').src = `${media(`/settings/watermark-image?slot=${_activeWmSlot}`)}&r=${Date.now()}`;
+      if (sl.has_image && _getBackendRef()) $('ewm-prev').src = `${media(`/settings/watermark-image?slot=${_activeWmSlot}`)}&r=${Date.now()}`;
     }
     document.querySelectorAll('#ewm-slot-tabs button').forEach((b) => {
       const id = Number(b.dataset.slot);
@@ -825,9 +957,10 @@
       if (p === 'gaming') {
         document.querySelector('#format button[data-v="gaming916"]')?.click();
         document.querySelector('#create-clip-mode button[data-v="ai"]')?.click();
-        if ($('create-speaker-mode')) $('create-speaker-mode').value = 'dual_style';
+        // Audit §5: Pemisah CC Streamer vs Game bersifat opt-in eksperimental, tidak dipaksa aktif otomatis
+        if ($('create-speaker-mode')) $('create-speaker-mode').value = 'off';
         if ($('create-sub-motion')) $('create-sub-motion').value = 'kacaunk_duo_alt';
-        toast('Preset Gaming / Streamer aktif (Gaming 9:16 + Kacaunk Duo + Pisah Sub Streamer/Game).');
+        toast('Preset Gaming / Streamer aktif (Gaming 9:16 + Kacaunk Duo).');
       } else if (p === 'podcast') {
         document.querySelector('#format button[data-v="face916"]')?.click();
         document.querySelector('#create-clip-mode button[data-v="ai"]')?.click();
@@ -840,6 +973,28 @@
       }
     };
   });
+
+  // Prompt example chips di blok 4 (+ Buat Klip)
+  document.querySelectorAll('#prompt-chips [data-pchip]').forEach((btn) => {
+    btn.onclick = () => {
+      if ($('prompt')) {
+        $('prompt').value = btn.dataset.pchip;
+        $('prompt').focus();
+        toast('Contoh prompt AI diisikan — silakan sesuaikan bebas!');
+      }
+    };
+  });
+  if ($('create-clip-style')) {
+    $('create-clip-style').onchange = () => {
+      const v = $('create-clip-style').value;
+      if ($('compile-mode')) $('compile-mode').checked = v === 'compile';
+      if ($('compile-hint')) {
+        $('compile-hint').textContent = v === 'jump_cut'
+          ? 'Smart Jump-Cut: AI memilih 2–5 scene terkuat per klip (boleh loncat jeda) dan menyambungnya dengan transisi pilihanmu.'
+          : (v === 'compile' ? 'Mode Kompilasi: AI gabungkan banyak momen terbaik sepanjang video menjadi 1 klip utuh.' : 'Kosongkan prompt untuk cari momen viral otomatis, atau ketik perintah spesifik ke AI.');
+      }
+    };
+  }
 
   function syncSetupReadiness(st) {
     if (!st) return;

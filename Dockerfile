@@ -12,13 +12,13 @@ COPY --from=deno /deno /app/engine/bin/deno
 RUN ln -s /usr/bin/ffmpeg /usr/bin/ffprobe /app/engine/bin/
 
 COPY backend/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt yt-dlp-ejs
+RUN pip install --no-cache-dir -r /tmp/requirements.txt "yt-dlp-ejs>=0.3.0,<1.0.0"
 
 COPY ui/fonts /app/engine/fonts
 RUN mkdir -p engine/models \
     && curl -fsSL --retry 3 https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx \
       -o engine/models/face_detection_yunet_2023mar.onnx \
-    && test "$(wc -c < engine/models/face_detection_yunet_2023mar.onnx)" -gt 100000 \
+    && echo "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  engine/models/face_detection_yunet_2023mar.onnx" | sha256sum -c - \
     && for font in poppins/Poppins-ExtraBold.ttf anton/Anton-Regular.ttf bebasneue/BebasNeue-Regular.ttf archivoblack/ArchivoBlack-Regular.ttf; do \
       curl -fsSL --retry 3 "https://raw.githubusercontent.com/google/fonts/main/ofl/$font" \
         -o "engine/fonts/${font##*/}" || exit 1; \

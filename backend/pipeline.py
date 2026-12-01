@@ -284,22 +284,128 @@ def add_manual_clip(session_id: str, start_s: float, end_s: float, title: str = 
     return db.one("SELECT * FROM clips WHERE id=?", (cid,))
 
 
+def _same_source_session(row_s: dict, ukey: str | None, pkey: str | None, fp_key: str | None) -> bool:
+    import moment_filter
+    ok_u, ok_p = moment_filter.normalize_video_key(row_s.get("source_url"), row_s.get("source_path"))
+    if (ukey and ok_u == ukey) or (pkey and ok_p == pkey):
+        return True
+    return bool(fp_key and not ok_u and moment_filter.local_file_fingerprint(row_s.get("source_path")) == fp_key)
+
+
 def collect_session_excluded_clips(session_id: str, include_other_sessions: bool = True) -> tuple[list[dict], int]:
-    """Kumpulkan semua klip sesi ini + (opsional) klip dari sesi lain dengan video sumber sama."""
+    """Kumpulkan semua klip sesi ini (termasuk soft-deleted) + klip dari sesi lain dengan video sumber sama."""
     import moment_filter
     s = db.one("SELECT id, source_url, source_path FROM sessions WHERE id=?", (session_id,))
     if not s:
         return [], 0
+    # Sengaja TIDAK memfilter deleted_at IS NULL agar klip soft-deleted tetap terkunci anti-duplikat!
     own = db.all_("SELECT * FROM clips WHERE session_id=? AND status != 'cancelled'", (session_id,))
     other_clips: list[dict] = []
     if include_other_sessions:
         ukey, pkey = moment_filter.normalize_video_key(s.get("source_url"), s.get("source_path"))
-        if ukey or pkey:
+        fp_key = None if ukey else moment_filter.local_file_fingerprint(s.get("source_path"))
+        if ukey or pkey or fp_key:
             for row_s in db.all_("SELECT id, source_url, source_path FROM sessions WHERE id != ?", (session_id,)):
-                ok_u, ok_p = moment_filter.normalize_video_key(row_s.get("source_url"), row_s.get("source_path"))
-                if (ukey and ok_u == ukey) or (pkey and ok_p == pkey):
+                if _same_source_session(row_s, ukey, pkey, fp_key):
                     other_clips.extend(db.all_("SELECT * FROM clips WHERE session_id=? AND status != 'cancelled'", (row_s["id"],)))
     return own + other_clips, len(other_clips)
+
+
+def soft_delete_clip(clip_id: str) -> dict:
+    """Soft-delete klip dari tampilan galeri (record & timestamp tetap dikunci untuk anti-duplikat AI)."""
+    c = db.one("SELECT id, session_id, output_path, thumb_path, deleted_at FROM clips WHERE id=?", (clip_id,))
+    if not c:
+        raise ValueError("Klip tidak ditemukan.")
+    sid = c["session_id"]
+    with _jobs_lock:
+        if sid in _jobs:
+            raise SessionBusy("Sesi masih dalam proses, tunggu selesai sebelum menghapus klip.")
+    if not c.get("deleted_at"):
+        db.update("clips", clip_id, {"deleted_at": db.now()})
+    for fp in (c.get("output_path"), c.get("thumb_path")):
+        if fp:
+            try:
+                Path(fp).unlink(missing_ok=True)
+            except OSError:
+                pass
+            if fp.endswith(".mp4"):
+                try:
+                    Path(fp).with_name(Path(fp).stem + "_thumbnail.png").unlink(missing_ok=True)
+                except OSError:
+                    pass
+    emit(sid, "clips")
+    row_cnt = db.one("SELECT COUNT(*) AS n FROM clips WHERE session_id=? AND deleted_at IS NOT NULL", (sid,))
+    return {"ok": True, "soft_deleted": True, "clip_id": clip_id, "soft_deleted_count": int((row_cnt or {}).get("n") or 0)}
+
+
+def _unlink_file_bytes(p: Path, keep_res: Path | None) -> int:
+    try:
+        if keep_res and p.resolve() == keep_res:
+            return 0
+        sz = p.stat().st_size
+        p.unlink(missing_ok=True)
+        return sz
+    except OSError:
+        return 0
+
+
+def _unlink_tree_bytes(target: Path, keep_file: Path | None = None) -> int:
+    if not target.exists():
+        return 0
+    keep_res = keep_file.resolve() if (keep_file and keep_file.exists()) else None
+    if target.is_file():
+        return _unlink_file_bytes(target, keep_res)
+    freed = 0
+    for p in sorted(target.rglob("*"), reverse=True):
+        if p.is_file():
+            freed += _unlink_file_bytes(p, keep_res)
+        elif p.is_dir():
+            try:
+                p.rmdir()
+            except OSError:
+                pass
+    try:
+        if not any(target.iterdir()):
+            target.rmdir()
+    except OSError:
+        pass
+    return freed
+
+
+def clear_session_temp(session_id: str, include_source: bool = False) -> dict:
+    """Hard delete permanen semua klip sesi (aktif + soft-deleted) & bersihkan file temp render."""
+    s = db.one("SELECT * FROM sessions WHERE id=?", (session_id,))
+    if not s:
+        raise ValueError("Sesi tidak ditemukan.")
+    with _jobs_lock:
+        if session_id in _jobs:
+            raise SessionBusy("Sesi masih dalam proses, tunggu selesai sebelum Clear Temp.")
+    all_clips = db.all_("SELECT id, output_path, thumb_path, deleted_at FROM clips WHERE session_id=?", (session_id,))
+    soft_n = sum(1 for c in all_clips if c.get("deleted_at"))
+    total_n = len(all_clips)
+    freed = 0
+    for c in all_clips:
+        for fp in (c.get("output_path"), c.get("thumb_path")):
+            if fp:
+                freed += _unlink_tree_bytes(Path(fp))
+    freed += _unlink_tree_bytes(result_dir(s))
+    src_p = Path(s["source_path"]) if s.get("source_path") else None
+    keep_p = None if include_source else src_p
+    freed += _unlink_tree_bytes(work_dir(session_id, s["output_dir"]), keep_file=keep_p)
+    db.exec_("DELETE FROM clips WHERE session_id=?", (session_id,))
+    if include_source:
+        if src_p:
+            freed += _unlink_tree_bytes(src_p)
+        db.exec_("DELETE FROM transcripts WHERE session_id=?", (session_id,))
+        db.update("sessions", session_id, {"source_path": None})
+    emit(session_id, "clips")
+    return {
+        "ok": True,
+        "deleted_clips": total_n,
+        "deleted_soft": soft_n,
+        "freed_bytes": freed,
+        "include_source": bool(include_source),
+    }
 
 
 def redetect_readiness(session_id: str) -> dict:
@@ -457,6 +563,94 @@ def _transcribe_smart(s: dict, src: Path, duration: float, work: Path, job, ev, 
     return tr
 
 
+def _insert_pipeline_clips(sid: str, found: list[dict], opts: dict) -> None:
+    db.exec_("DELETE FROM clips WHERE session_id=?", (sid,))
+    gc_json = json.dumps(opts.get("gaming_crop") or {})
+    sc_tr = opts.get("scene_transition") or "cut"
+    sc_trs = float(opts.get("scene_transition_s") or 0.35)
+    for rank, c in enumerate(found, 1):
+        db.exec_(
+            "INSERT INTO clips(id, session_id, rank, start_s, end_s, score_total, score_hook, score_flow, score_value, "
+            "heat_score, reason, hook_title, format, subtitle_on, gaming_split, resolution, status, caption_style_id, "
+            "subtitle_engine, subtitle_theme, subtitle_motion, gaming_crop, title_overlay, hook_clip_on, peak_s, segments, "
+            "speaker_sub_mode, scene_transition, scene_transition_s, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (db.new_id(), sid, rank, c["start_s"], c["end_s"], c["score_total"], c["score_hook"], c["score_flow"],
+             c["score_value"], c.get("heat_score", 0), c["reason"], c["hook_title"], opts["format"],
+             opts["subtitle_on"], opts["gaming_split"], opts["resolution"], "pending", opts["caption_style_id"],
+             opts.get("subtitle_engine"), opts.get("subtitle_theme"), opts.get("subtitle_motion"), gc_json,
+             opts["title_overlay"], opts.get("hook_clip_on", 0), c.get("peak_s"),
+             json.dumps(c.get("segments") or [], ensure_ascii=False), opts.get("speaker_sub_mode") or "off",
+             sc_tr, sc_trs, db.now(), db.now()),
+        )
+
+
+def _translate_pipeline_clips(sid: str, s: dict, words: list[dict], duration: float, sub_lang: str, job: Job) -> None:
+    from translate import TARGET_LANGUAGES, translate_clip_words
+    if sub_lang not in TARGET_LANGUAGES:
+        return
+    clip_rows = db.all_("SELECT * FROM clips WHERE session_id=? ORDER BY rank", (sid,))
+    log_line(sid, f"Menerjemahkan subtitle ke {TARGET_LANGUAGES[sub_lang]} ({len(clip_rows)} klip)")
+    for ci, crow in enumerate(clip_rows):
+        job.check()
+        progress(sid, "detect", round(90 + (ci / max(1, len(clip_rows))) * 10, 1),
+                 f"Menerjemahkan subtitle klip {ci + 1} dari {len(clip_rows)}", force=True)
+        try:
+            segs = clip_segments(crow, duration)
+            res_tr = translate_clip_words(
+                words, segs, sub_lang, s["provider"], s["model"], keys.get(s["provider"]), job, hook_title=crow["hook_title"],
+            )
+            upd = {}
+            if res_tr["overrides"]:
+                upd["caption_overrides"] = json.dumps(res_tr["overrides"], ensure_ascii=False)
+            if res_tr.get("hook_title"):
+                upd["hook_title"] = res_tr["hook_title"]
+            if upd:
+                db.update("clips", crow["id"], upd)
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log_line(sid, f"Klip {crow['rank']}: terjemahan subtitle dilewati ({e}), pakai teks asli.")
+
+
+def _fetch_pipeline_source(sid: str, s: dict, work: Path, opts: dict, job: Job, ev) -> tuple[Path, str, list]:
+    if s["source_type"] != "url":
+        src = Path(s["source_path"])
+        if not src.exists():
+            raise RuntimeError(f"File tidak ditemukan: {src}")
+        return src, s["title"], []
+    st_cur = db.get_settings()
+    ck_mode = st_cur.get("cookies_mode") or "off"
+    ck_browser = st_cur.get("cookies_browser") or "firefox"
+    if ck_mode == "file" and COOKIES_FILE.is_file():
+        log_line(sid, "Cookies YouTube: file cookies.txt")
+    elif ck_mode == "browser":
+        log_line(sid, f"Cookies YouTube: browser {ck_browser}")
+    got = download(
+        s["source_url"], work, opts["resolution"], job, ev, language=s.get("language"),
+        cookies_mode=ck_mode, cookies_browser=ck_browser, cookies_file=COOKIES_FILE,
+    )
+    return got["path"], got["title"], got.get("heatmap") or []
+
+
+def _detect_pipeline_moments(sid: str, s: dict, tr: dict, duration: float, heatmap: list, opts: dict, job: Job, ev) -> list[dict]:
+    manual_raw = opts.get("manual_clips") or []
+    if manual_raw:
+        found = _normalize_manual_clips(manual_raw, duration)
+        if not found:
+            raise RuntimeError("Rentang timestamp klip manual tidak valid atau di luar durasi video.")
+        log_line(sid, f"Mode Klip Manual: {len(found)} klip dari timestamp user (bypass AI detect)")
+        return found
+    prompt = (opts.get("prompt") or "").strip()[:500]
+    compile_mode = bool(opts.get("compile_mode"))
+    clip_style = opts.get("clip_style") or ("compile" if compile_mode else "single")
+    if prompt or compile_mode or clip_style != "single":
+        mode_lbl = "Mode kompilasi (1 klip)" if (compile_mode or clip_style == "compile") else ("Smart Jump-Cut" if clip_style == "jump_cut" else "Fokus momen")
+        log_line(sid, mode_lbl + (f": {prompt}" if prompt else ""))
+    return detect(tr, duration, s["clip_count"], s["clip_duration"], s["provider"], s["model"],
+                  keys.get(s["provider"]), job, ev, heatmap=heatmap, prompt=prompt, compile_mode=compile_mode, clip_style=clip_style)
+
+
 def _run_pipeline(sid, opts, job: Job):
     s = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
     work = work_dir(sid, s["output_dir"])
@@ -467,37 +661,16 @@ def _run_pipeline(sid, opts, job: Job):
         else:
             emit(sid, kind, **d)
 
-    # 1. fetch
     _stage(sid, "fetch")
-    heatmap = []
-    if s["source_type"] == "url":
-        st_cur = db.get_settings()
-        ck_mode = st_cur.get("cookies_mode") or "off"
-        ck_browser = st_cur.get("cookies_browser") or "firefox"
-        if ck_mode == "file" and COOKIES_FILE.is_file():
-            log_line(sid, "Cookies YouTube: file cookies.txt")
-        elif ck_mode == "browser":
-            log_line(sid, f"Cookies YouTube: browser {ck_browser}")
-        got = download(
-            s["source_url"], work, opts["resolution"], job, ev,
-            language=s.get("language"),
-            cookies_mode=ck_mode, cookies_browser=ck_browser, cookies_file=COOKIES_FILE,
-        )
-        src, title, heatmap = got["path"], got["title"], got.get("heatmap") or []
-    else:
-        src, title = Path(s["source_path"]), s["title"]
-        if not src.exists():
-            raise RuntimeError(f"File tidak ditemukan: {src}")
+    src, title, heatmap = _fetch_pipeline_source(sid, s, work, opts, job, ev)
     info = probe(src)
     db.update("sessions", sid, {
         "source_path": str(src), "title": title, "duration_s": info["duration"],
-        "width": info["width"], "height": info["height"], "fps": info["fps"],
-        "heatmap": json.dumps(heatmap),
+        "width": info["width"], "height": info["height"], "fps": info["fps"], "heatmap": json.dumps(heatmap),
     })
     log_line(sid, f"Video: {title} | {info['width']}x{info['height']} | {info['duration']:.0f} detik"
                   + (f" | Heatmap YouTube: {len(heatmap)} segmen" if heatmap else ""))
 
-    # 2. transcribe (cache -> YouTube VTT <c> fast-track -> Whisper GPU CUDA / Groq)
     _stage(sid, "transcribe")
     tr = _transcribe_smart(s, src, info["duration"], work, job, ev, sid)
     db.exec_("INSERT OR REPLACE INTO transcripts(session_id, engine, words, segments, created_at) VALUES(?,?,?,?,?)",
@@ -506,70 +679,14 @@ def _run_pipeline(sid, opts, job: Job):
         db.update("sessions", sid, {"language": tr["language"]})
     log_line(sid, f"Transkrip: {len(tr['words'])} kata ({tr['engine']})")
 
-    # 3. detect (atau bypass AI jika user memberi manual_clips timestamp)
     _stage(sid, "detect")
-    manual_raw = opts.get("manual_clips") or []
-    if manual_raw:
-        found = _normalize_manual_clips(manual_raw, info["duration"])
-        if not found:
-            raise RuntimeError("Rentang timestamp klip manual tidak valid atau di luar durasi video.")
-        log_line(sid, f"Mode Klip Manual: {len(found)} klip dari timestamp user (bypass AI detect)")
-    else:
-        prompt = (opts.get("prompt") or "").strip()
-        compile_mode = bool(opts.get("compile_mode"))
-        if prompt or compile_mode:
-            log_line(sid, ("Mode kompilasi (1 klip)" if compile_mode else "Fokus momen")
-                          + (f": {prompt}" if prompt else ""))
-        found = detect(tr, info["duration"], s["clip_count"], s["clip_duration"],
-                       s["provider"], s["model"], keys.get(s["provider"]), job, ev,
-                       heatmap=heatmap, prompt=prompt, compile_mode=compile_mode)
-    db.exec_("DELETE FROM clips WHERE session_id=?", (sid,))
-    gc_json = json.dumps(opts.get("gaming_crop") or {})
-    for rank, c in enumerate(found, 1):
-        db.exec_(
-            "INSERT INTO clips(id, session_id, rank, start_s, end_s, score_total, score_hook, score_flow, score_value, "
-            "heat_score, reason, hook_title, format, subtitle_on, gaming_split, resolution, status, caption_style_id, "
-            "subtitle_engine, subtitle_theme, subtitle_motion, gaming_crop, title_overlay, hook_clip_on, peak_s, segments, speaker_sub_mode, created_at, updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (db.new_id(), sid, rank, c["start_s"], c["end_s"], c["score_total"], c["score_hook"], c["score_flow"],
-             c["score_value"], c.get("heat_score", 0), c["reason"], c["hook_title"], opts["format"],
-             opts["subtitle_on"], opts["gaming_split"], opts["resolution"], "pending", opts["caption_style_id"],
-             opts.get("subtitle_engine"), opts.get("subtitle_theme"), opts.get("subtitle_motion"), gc_json,
-             opts["title_overlay"], opts.get("hook_clip_on", 0), c.get("peak_s"),
-             json.dumps(c.get("segments") or [], ensure_ascii=False), opts.get("speaker_sub_mode") or "off", db.now(), db.now()),
-        )
+    found = _detect_pipeline_moments(sid, s, tr, info["duration"], heatmap, opts, job, ev)
+    _insert_pipeline_clips(sid, found, opts)
     log_line(sid, f"Momen ditemukan: {len(found)}")
     sub_lang = (opts.get("subtitle_lang") or "").strip().lower()
     if sub_lang and opts.get("subtitle_on"):
-        from translate import TARGET_LANGUAGES, translate_clip_words
-        if sub_lang in TARGET_LANGUAGES:
-            clip_rows = db.all_("SELECT * FROM clips WHERE session_id=? ORDER BY rank", (sid,))
-            log_line(sid, f"Menerjemahkan subtitle ke {TARGET_LANGUAGES[sub_lang]} ({len(clip_rows)} klip)")
-            for ci, crow in enumerate(clip_rows):
-                job.check()
-                progress(sid, "detect", round(90 + (ci / max(1, len(clip_rows))) * 10, 1),
-                         f"Menerjemahkan subtitle klip {ci + 1} dari {len(clip_rows)}", force=True)
-                try:
-                    segs = clip_segments(crow, info["duration"])
-                    res_tr = translate_clip_words(
-                        tr["words"], segs, sub_lang,
-                        s["provider"], s["model"], keys.get(s["provider"]), job,
-                        hook_title=crow["hook_title"],
-                    )
-                    upd = {}
-                    if res_tr["overrides"]:
-                        upd["caption_overrides"] = json.dumps(res_tr["overrides"], ensure_ascii=False)
-                    if res_tr.get("hook_title"):
-                        upd["hook_title"] = res_tr["hook_title"]
-                    if upd:
-                        db.update("clips", crow["id"], upd)
-                except Cancelled:
-                    raise
-                except Exception as e:  # noqa: BLE001
-                    log_line(sid, f"Klip {crow['rank']}: terjemahan subtitle dilewati ({e}), pakai teks asli.")
+        _translate_pipeline_clips(sid, s, tr["words"], info["duration"], sub_lang, job)
     emit(sid, "clips")
-
-    # 4. render
     _run_render(sid, None, job, info)
 
 
@@ -588,14 +705,15 @@ def _insert_redetected_clips(sid: str, found: list[dict], opts: dict, st: dict, 
                 "INSERT INTO clips(id, session_id, rank, start_s, end_s, score_total, score_hook, score_flow, score_value, "
                 "heat_score, reason, hook_title, format, subtitle_on, gaming_split, resolution, status, caption_style_id, "
                 "subtitle_engine, subtitle_theme, subtitle_motion, gaming_crop, title_overlay, hook_clip_on, peak_s, segments, "
-                "transcript_rev, speaker_sub_mode, created_at, updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "transcript_rev, speaker_sub_mode, scene_transition, scene_transition_s, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (cid, sid, next_rank, c["start_s"], c["end_s"], c["score_total"], c["score_hook"], c["score_flow"],
                  c["score_value"], c.get("heat_score", 0), c["reason"], c["hook_title"], opts["format"],
                  opts["subtitle_on"], opts["gaming_split"], opts["resolution"], "pending", opts["caption_style_id"],
                  opts.get("subtitle_engine"), opts.get("subtitle_theme"), opts.get("subtitle_motion"), gc_json,
                  opts["title_overlay"], opts.get("hook_clip_on", 0), c.get("peak_s"),
-                 json.dumps(c.get("segments") or [], ensure_ascii=False), tr_rev, opts.get("speaker_sub_mode") or "off", now_ts, now_ts),
+                 json.dumps(c.get("segments") or [], ensure_ascii=False), tr_rev, opts.get("speaker_sub_mode") or "off",
+                 opts.get("scene_transition") or "cut", float(opts.get("scene_transition_s") or 0.35), now_ts, now_ts),
             )
             next_rank += 1
     return new_ids
@@ -616,6 +734,8 @@ def _build_redetect_opts(s: dict, params: dict, st: dict) -> dict:
         "title_overlay": base_opts.get("title_overlay", 0),
         "hook_clip_on": base_opts.get("hook_clip_on", 0),
         "speaker_sub_mode": params.get("speaker_sub_mode") or base_opts.get("speaker_sub_mode") or st.get("speaker_sub_mode") or "off",
+        "scene_transition": params.get("scene_transition") or base_opts.get("scene_transition") or "cut",
+        "scene_transition_s": float(params.get("scene_transition_s") or base_opts.get("scene_transition_s") or 0.35),
     }
 
 
@@ -676,8 +796,8 @@ def _run_redetect(sid: str, params: dict, job: Job):
     found = detect(
         tr, duration, int(params.get("clip_count") or 3), str(params.get("clip_duration") or "30-60"),
         prov, model, keys.get(prov), job, ev, heatmap=json.loads(s.get("heatmap") or "[]"),
-        prompt=(params.get("prompt") or "").strip()[:300], compile_mode=bool(params.get("compile_mode", False)),
-        exclude_ranges=exclude_ranges,
+        prompt=(params.get("prompt") or "").strip()[:500], compile_mode=bool(params.get("compile_mode", False)),
+        exclude_ranges=exclude_ranges, clip_style=str(params.get("clip_style") or "single"),
     )
     new_ids = _insert_redetected_clips(sid, found, opts, st, int(tr_row.get("rev") or 1))
     log_line(sid, f"Cari momen baru selesai: +{len(new_ids)} klip segar ditambahkan (klip lama tetap utuh).")

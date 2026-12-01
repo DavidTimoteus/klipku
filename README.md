@@ -210,6 +210,8 @@ docker compose up -d --build
 
 Buka [http://127.0.0.1:8765](http://127.0.0.1:8765). Port hanya dipublikasikan di loopback host Docker. Untuk mengganti port, gunakan misalnya `KLIPKU_PORT=8766 docker compose up -d`.
 
+> **Peringatan Keamanan Mode Web:** Jangan menerbitkan port Klipku ke `0.0.0.0` (mis. `docker run -p 8765:8765`). Mode web dirancang khusus untuk **satu pengguna melalui loopback lokal** — selalu gunakan binding `127.0.0.1:8765:8765`.
+
 - Tempel URL atau pilih file video dari browser. Setelah render, gunakan **Unduh MP4** di kartu klip.
 - Masukkan API key di **Pengaturan**. Key dari UI tersimpan di memori sampai container dimulai ulang. Untuk memuat key pada setiap start, ekspor `KLIPKU_GROQ_API_KEY`, `KLIPKU_GEMINI_API_KEY`, atau `KLIPKU_OPENROUTER_API_KEY` yang diperlukan sebelum menjalankan Compose. Mode transkrip offline tetap memakai API key provider untuk memilih momen.
 - Riwayat, model offline, dan klip tersimpan di volume Docker `klipku-data`. Hentikan layanan dengan `docker compose down`. Untuk memperbarui paket di image, jalankan `docker compose build --pull --no-cache`, lalu `docker compose up -d`.

@@ -277,6 +277,19 @@ def _clean_watermark_setting(wm_body: WatermarkIn) -> dict:
     return w
 
 
+def _merge_provider_bases(raw_bases: dict) -> dict:
+    cur_bases = dict(db.get_settings().get("provider_bases") or {})
+    for pid, url in raw_bases.items():
+        if pid not in PROVIDERS:
+            continue
+        val = (url or "").strip().rstrip("/")
+        if val:
+            cur_bases[pid] = val
+        else:
+            cur_bases.pop(pid, None)
+    return cur_bases
+
+
 def _validate_provider_fields(data: dict) -> None:
     if "provider" in data and data["provider"] not in PROVIDERS:
         raise HTTPException(400, "provider tidak dikenal")
@@ -288,16 +301,7 @@ def _validate_provider_fields(data: dict) -> None:
             raise HTTPException(400, "urutan fallback kosong atau tidak valid")
         data["fallback_order"] = clean_order
     if "provider_bases" in data and data["provider_bases"] is not None:
-        cur_bases = dict(db.get_settings().get("provider_bases") or {})
-        for pid, url in data["provider_bases"].items():
-            if pid not in PROVIDERS:
-                continue
-            val = (url or "").strip().rstrip("/")
-            if val:
-                cur_bases[pid] = val
-            else:
-                cur_bases.pop(pid, None)
-        data["provider_bases"] = cur_bases
+        data["provider_bases"] = _merge_provider_bases(data["provider_bases"])
 
 
 def _validate_settings_fields(data: dict) -> None:
@@ -692,6 +696,9 @@ class SessionIn(BaseModel):
     hook_clip_on: bool = False
     prompt: str | None = None
     compile_mode: bool = False
+    clip_style: Literal["single", "jump_cut", "compile"] = "single"
+    scene_transition: Literal["cut", "fade", "fadeblack", "fadewhite", "slideleft", "smoothup", "zoomin", "wipeleft"] = "cut"
+    scene_transition_s: float = Field(default=0.35, ge=0.15, le=0.80)
     manual_clips: list[dict] | None = None
     gaming_crop: dict | None = None
     speaker_sub_mode: Literal["off", "dual_style", "streamer_only", "game_only"] | None = None
@@ -753,18 +760,21 @@ def create_session(body: SessionIn):
 @app.get("/sessions")
 def list_sessions(limit: int = 50, offset: int = 0):
     rows = db.all_(
-        "SELECT s.*, (SELECT COUNT(*) FROM clips c WHERE c.session_id=s.id AND c.status='done') AS done_count, "
-        "(SELECT c.id FROM clips c WHERE c.session_id=s.id AND c.thumb_path IS NOT NULL ORDER BY c.rank LIMIT 1) AS cover_clip "
+        "SELECT s.*, (SELECT COUNT(*) FROM clips c WHERE c.session_id=s.id AND c.status='done' AND c.deleted_at IS NULL) AS done_count, "
+        "(SELECT c.id FROM clips c WHERE c.session_id=s.id AND c.thumb_path IS NOT NULL AND c.deleted_at IS NULL ORDER BY c.rank LIMIT 1) AS cover_clip "
         "FROM sessions s ORDER BY s.created_at DESC LIMIT ? OFFSET ?", (limit, offset))
     return {"sessions": rows}
 
 
 class RedetectIn(BaseModel):
-    prompt: str = Field(default="", max_length=300)
+    prompt: str = Field(default="", max_length=500)
     clip_count: int = Field(default=3, ge=1, le=10)
     clip_duration: Literal["30", "60", "90", "30-60", "60-90"] = "30-60"
     format: Format | None = None
     compile_mode: bool = False
+    clip_style: Literal["single", "jump_cut", "compile"] = "single"
+    scene_transition: Literal["cut", "fade", "fadeblack", "fadewhite", "slideleft", "smoothup", "zoomin", "wipeleft"] = "cut"
+    scene_transition_s: float = Field(default=0.35, ge=0.15, le=0.80)
     exclude_existing: bool = True
     exclude_other_sessions: bool = True
     subtitle_lang: Literal["", "id", "en", "ms", "ja", "ko"] = ""
@@ -782,12 +792,38 @@ def redetect_session_moments(sid: str, body: RedetectIn):
         raise HTTPException(400, str(exc)) from exc
 
 
+class ClearTempIn(BaseModel):
+    include_source: bool = False
+
+
+@app.post("/sessions/{sid}/clear-temp")
+def clear_session_temp_endpoint(sid: str, body: ClearTempIn | None = None):
+    try:
+        return pipeline.clear_session_temp(sid, include_source=bool(body and body.include_source))
+    except pipeline.SessionBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.delete("/clips/{cid}")
+def soft_delete_clip_endpoint(cid: str):
+    try:
+        return pipeline.soft_delete_clip(cid)
+    except pipeline.SessionBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @app.get("/sessions/{sid}")
 def get_session(sid: str):
     s = db.one("SELECT * FROM sessions WHERE id=?", (sid,))
     if not s:
         raise HTTPException(404, "sesi tidak ada")
-    s["clips"] = db.all_("SELECT * FROM clips WHERE session_id=? ORDER BY score_total DESC, rank", (sid,))
+    s["clips"] = db.all_("SELECT * FROM clips WHERE session_id=? AND deleted_at IS NULL ORDER BY score_total DESC, rank", (sid,))
+    sd_row = db.one("SELECT COUNT(*) AS n FROM clips WHERE session_id=? AND deleted_at IS NOT NULL", (sid,))
+    s["soft_deleted_count"] = int((sd_row or {}).get("n") or 0)
     for c in s["clips"]:
         t = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (c["id"],))
         c["tracking"] = None
@@ -1003,8 +1039,10 @@ class ClipPatch(BaseModel):
     word_timings: dict[str, dict] | None = None
     word_speakers: dict[str, str] | None = None
     speaker_sub_mode: Literal["off", "dual_style", "streamer_only", "game_only"] | None = None
-    sub_pos: dict[str, float] | None = None
+    sub_pos: dict | None = None
     outro_on: bool | None = None
+    scene_transition: Literal["cut", "fade", "fadeblack", "fadewhite", "slideleft", "smoothup", "zoomin", "wipeleft"] | None = None
+    scene_transition_s: float | None = Field(default=None, ge=0.15, le=0.80)
     subtitle_engine: str | None = None
     subtitle_theme: str | None = None
     subtitle_motion: str | None = None
@@ -1316,10 +1354,14 @@ def render_clip(cid: str):
 
 def _collect_clip_timeline_words(draft: dict, words: list[dict], ov: dict, wt_map: dict,
                                  wsp_map: dict, max_dur: float | None) -> tuple[list[dict], list[dict]]:
-    from render import clip_segments
+    from render import clip_segments, segment_timeline_offsets
+    segs = clip_segments(draft, max_dur)
+    offsets, _, _ = segment_timeline_offsets(
+        segs, draft.get("scene_transition") or "cut", float(draft.get("scene_transition_s") or 0.35)
+    )
     timeline, out = [], []
-    offset = 0.0
-    for si, (ss, se) in enumerate(clip_segments(draft, max_dur)):
+    for si, (ss, se) in enumerate(segs):
+        offset = offsets[si] if si < len(offsets) else 0.0
         timeline.append({"s": ss, "e": se, "offset": round(offset, 3)})
         for i, w in enumerate(words):
             if w["e"] <= ss or w["s"] >= se:
@@ -1335,8 +1377,25 @@ def _collect_clip_timeline_words(draft: dict, words: list[dict], ov: dict, wt_ma
                 "s": rel_s, "e": rel_e, "src_s": round(ws, 3), "seg": si,
                 "sp": wsp_map.get(str(i), "streamer"),
             })
-        offset += se - ss
     return timeline, out
+
+
+def _apply_word_query_draft(c: dict, max_dur: float | None, start_s, end_s, segments, hook_clip_on, peak_s) -> dict:
+    draft = dict(c)
+    if start_s is not None:
+        draft["start_s"] = max(0.0, start_s)
+    if end_s is not None:
+        draft["end_s"] = min(end_s, max_dur) if max_dur else end_s
+    if segments is not None:
+        try:
+            draft["segments"] = _clean_segments(json.loads(segments), max_dur=max_dur)
+        except ValueError as exc:
+            raise HTTPException(400, "Segmen tidak valid") from exc
+    if hook_clip_on is not None:
+        draft["hook_clip_on"] = hook_clip_on
+    if peak_s is not None:
+        draft["peak_s"] = peak_s
+    return draft
 
 
 @app.get("/clips/{cid}/words")
@@ -1352,26 +1411,11 @@ def clip_words(cid: str, start_s: float | None = None, end_s: float | None = Non
     ct = db.one("SELECT path FROM crop_tracks WHERE clip_id=?", (cid,))
     fc = json.loads(ct["path"]).get("facecam") if ct else None
     words = json.loads(tr["words"]) if tr else []
-    ov = json.loads(c["caption_overrides"] or "{}")
-    wt_map = json.loads(c.get("word_timings") or "{}")
-    wsp_map = json.loads(c.get("word_speakers") or "{}")
-
-    draft = dict(c)
-    if start_s is not None:
-        draft["start_s"] = max(0.0, start_s)
-    if end_s is not None:
-        draft["end_s"] = min(end_s, max_dur) if max_dur else end_s
-    if segments is not None:
-        try:
-            draft["segments"] = _clean_segments(json.loads(segments), max_dur=max_dur)
-        except ValueError as exc:
-            raise HTTPException(400, "Segmen tidak valid") from exc
-    if hook_clip_on is not None:
-        draft["hook_clip_on"] = hook_clip_on
-    if peak_s is not None:
-        draft["peak_s"] = peak_s
-
-    timeline, out = _collect_clip_timeline_words(draft, words, ov, wt_map, wsp_map, max_dur)
+    draft = _apply_word_query_draft(c, max_dur, start_s, end_s, segments, hook_clip_on, peak_s)
+    timeline, out = _collect_clip_timeline_words(
+        draft, words, json.loads(c["caption_overrides"] or "{}"),
+        json.loads(c.get("word_timings") or "{}"), json.loads(c.get("word_speakers") or "{}"), max_dur,
+    )
     return {
         "clip": c, "words": out, "timeline": timeline,
         "style": styles.get(c["caption_style_id"]),

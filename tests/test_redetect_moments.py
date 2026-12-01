@@ -24,9 +24,12 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-_INSTALLED_ENGINE = Path(r"C:\Users\dtimo\AppData\Local\Programs\Klipku\resources\engine")
-if _INSTALLED_ENGINE.is_dir() and "KLIPKU_ENGINE" not in os.environ:
-    os.environ["KLIPKU_ENGINE"] = str(_INSTALLED_ENGINE)
+if "KLIPKU_ENGINE" not in os.environ:
+    _py_eng = Path(sys.executable).resolve().parent.parent
+    for _cand in (ROOT / "engine", _py_eng, Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Klipku" / "resources" / "engine"):
+        if (_cand / "bin").is_dir():
+            os.environ["KLIPKU_ENGINE"] = str(_cand)
+            break
 os.environ.setdefault("KLIPKU_TOKEN", "test-master-token-555")
 
 import config  # noqa: E402
@@ -553,6 +556,223 @@ def test_t20_live_fastapi_e2e_smoke():
     print("[PASS] T20: Live FastAPI TestClient E2E (settings/3-WM/outro/redetect/words/layout/preview/classify-speakers)")
 
 
+def test_t21_outro_lazy_proxy_live_preview():
+    """T21: File .mov lama tanpa proxy wajib auto-build outro_preview.mp4 on-demand saat GET /settings/outro-media/file."""
+    from fastapi.testclient import TestClient
+    import server
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        tdp = Path(td)
+        orig_o = outro_engine.DATA
+        try:
+            outro_engine.DATA = tdp
+            mov = tdp / "outro.mov"
+            proc.Job().run([
+                str(config.FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=darkred:s=360x640:r=25:d=1.2",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(mov),
+            ], cwd=tdp)
+            assert not (tdp / outro_engine.PREVIEW_PROXY).exists()
+            client = TestClient(server.app, headers={"X-Klipku-Token": server.TOKEN or ""})
+            r = client.get("/settings/outro-media/file")
+            assert r.status_code == 200 and r.headers["content-type"].startswith("video/mp4")
+            assert (tdp / outro_engine.PREVIEW_PROXY).is_file() and (tdp / outro_engine.PREVIEW_PROXY).stat().st_size > 1024
+            client.close()
+        finally:
+            outro_engine.DATA = orig_o
+    print("[PASS] T21: Outro .mov lazy H.264 preview proxy dibangun on-demand & HTTP 200 video/mp4")
+
+
+def test_t22_subtitle_1_2_lines_and_manual_breaks():
+    """T22: Layout subtitle 1 baris vs 2 baris (1-3 kata/baris), align, line_gap, & manual line-break."""
+    import motion_v3
+    th = subtitle_v2.load_theme("kacaunk")
+    words = [
+        {"t": "biar", "s": 0.0, "e": 0.35},
+        {"t": "gak", "s": 0.35, "e": 0.70},
+        {"t": "mencolok.", "s": 0.70, "e": 1.25},
+        {"t": "lanjut", "s": 1.30, "e": 1.65},
+        {"t": "terus", "s": 1.65, "e": 2.00},
+    ]
+    # 1) 1 Kata / 1 Baris
+    l1 = subtitle_v2._resolve_layout_cfg({"lines": 1, "words_per_line": 1}, "kacaunk_duo_alt", 4)
+    ch1, _, _ = subtitle_v2.collect_words(words, [(0.0, 2.5)], {}, l1["max_words"], th, max_lines=l1["lines"])
+    assert len(ch1) == 5 and all(len(g) == 1 for g, _ in ch1)
+
+    # 2) 2 Baris x 2 Kata -> "biar gak" di baris 1, "mencolok." di baris 2 (2 nilai cy berbeda!)
+    sub_pos_2l = {"x": 0.5, "y": 0.72, "scale": 1.0, "lines": 2, "words_per_line": 2, "align": "center", "line_gap": 1.1}
+    l2 = subtitle_v2._resolve_layout_cfg(sub_pos_2l, "kacaunk_duo_alt", 4)
+    ch2, _, _ = subtitle_v2.collect_words(words[:3], [(0.0, 1.5)], {}, l2["max_words"], th, max_lines=l2["lines"])
+    assert len(ch2) == 1 and len(ch2[0][0]) == 3
+    anchors, *_ = subtitle_v2._prepare_chunk_sprites(ch2[0][0], 1080, 1920, 1380, th, {}, sub_pos_2l)
+    assert abs(anchors[0]["cy"] - anchors[1]["cy"]) <= 6, f"Baris 1 harus sejajar, didapat {anchors}"
+    assert anchors[2]["cy"] - anchors[0]["cy"] > 40, f"Baris 2 harus di bawah baris 1, didapat {anchors}"
+
+    # 3) Manual break (orig_idx 1 dipaksa turun ke baris 2 -> baris 1=[biar], baris 2=[gak, mencolok.])
+    sub_pos_br = {**sub_pos_2l, "breaks": ["1"]}
+    l3 = subtitle_v2._resolve_layout_cfg(sub_pos_br, "kacaunk_duo_alt", 4)
+    ch3, _, _ = subtitle_v2.collect_words(words[:3], [(0.0, 1.5)], {}, l3["max_words"], th, breaks=l3["breaks"], max_lines=l3["lines"])
+    a3, *_ = subtitle_v2._prepare_chunk_sprites(ch3[0][0], 1080, 1920, 1380, th, {}, sub_pos_br)
+    assert round(a3[0]["cy"]) < round(a3[1]["cy"]) and abs(a3[1]["cy"] - a3[2]["cy"]) < 8
+    print("[PASS] T22: Subtitle 1/2 Baris (1-3 kata/baris), Align, Line-Gap, & Manual Line-Break terverifikasi")
+
+
+def test_t23_soft_delete_and_hard_delete_clear_temp():
+    """T23: Soft Delete menyembunyikan klip di galeri tapi tetap mengunci anti-duplikat; Clear Temp hapus permanen."""
+    from fastapi.testclient import TestClient
+    import server
+    import styles
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        tdp = Path(td)
+        orig_db = db.DB_PATH
+        try:
+            db.DB_PATH = tdp / "sd.db"
+            if getattr(db._local, "conn", None) is not None:
+                db._local.conn.close()
+                db._local.conn = None
+            db.init()
+            styles.seed()
+            src_mp4 = tdp / "source.mp4"
+            src_mp4.write_bytes(b"V" * 4096)
+            out1 = tdp / "clip1.mp4"
+            out1.write_bytes(b"M" * 4096)
+            now = db.now()
+            db.exec_(
+                "INSERT INTO sessions (id,source_type,source_url,source_path,title,duration_s,width,height,fps,"
+                "provider,model,transcribe_mode,stage,output_dir,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("sd_s1", "file", None, str(src_mp4), "SoftDel Test", 120.0, 1920, 1080, 30.0,
+                 "gemini", "gemini-2.5-flash", "offline", "done", str(tdp), now, now),
+            )
+            db.exec_(
+                "INSERT INTO transcripts (session_id,engine,words,segments,rev,created_at) VALUES (?,?,?,?,?,?)",
+                ("sd_s1", "test", json.dumps([{"t": "halo", "s": 0.0, "e": 0.5}]), "[]", 1, now),
+            )
+            for cid, rnk, s0, e0, op in (("sd_c1", 1, 10.0, 40.0, str(out1)), ("sd_c2", 2, 50.0, 80.0, None)):
+                db.exec_(
+                    "INSERT INTO clips (id,session_id,rank,start_s,end_s,score_total,score_hook,score_flow,score_value,"
+                    "hook_title,status,output_path,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (cid, "sd_s1", rnk, s0, e0, 90, 90, 90, 90, f"Klip {rnk}", "done", op, now, now),
+                )
+            client = TestClient(server.app, headers={"X-Klipku-Token": server.TOKEN or ""})
+            # 1) Soft delete sd_c1
+            rd = client.delete("/clips/sd_c1")
+            assert rd.status_code == 200 and rd.json()["soft_deleted"] is True and rd.json()["soft_deleted_count"] == 1
+            assert not out1.exists(), "File MP4 klip yang di-soft-delete harus dibersihkan"
+            # 2) GET /sessions hanya menampilkan sd_c2 (sd_c1 hilang dari galeri)
+            rs = client.get("/sessions/sd_s1").json()
+            assert [c["id"] for c in rs["clips"]] == ["sd_c2"] and rs["soft_deleted_count"] == 1
+            # 3) Anti-duplikat TETAP mengunci sd_c1 (10..40s) + sd_c2 (50..80s)!
+            exc, _ = pipeline.collect_session_excluded_clips("sd_s1", include_other_sessions=False)
+            assert {c["id"] for c in exc} == {"sd_c1", "sd_c2"}
+            # 4) Clear Temp (Hard Delete) menghapus semua klip aktif + soft-deleted, tapi source & transkrip tetap utuh
+            rc = client.post("/sessions/sd_s1/clear-temp", json={"include_source": False})
+            assert rc.status_code == 200 and rc.json()["deleted_clips"] == 2 and rc.json()["deleted_soft"] == 1
+            rs2 = client.get("/sessions/sd_s1").json()
+            assert rs2["clips"] == [] and rs2["soft_deleted_count"] == 0
+            exc2, _ = pipeline.collect_session_excluded_clips("sd_s1", include_other_sessions=False)
+            assert exc2 == [] and src_mp4.is_file() and db.one("SELECT * FROM transcripts WHERE session_id='sd_s1'") is not None
+            client.close()
+        finally:
+            if getattr(db._local, "conn", None) is not None:
+                db._local.conn.close()
+                db._local.conn = None
+            db.DB_PATH = orig_db
+    print("[PASS] T23: Soft Delete (anti-duplikat terkunci) + Hard Delete Clear Temp terverifikasi penuh")
+
+
+def test_t24_multiscene_jumpcut_and_xfade_transition():
+    """T24: AI Smart Jump-Cut + Transisi Antar Scene FFmpeg xfade + kompensasi offset subtitle."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        tdp = Path(td)
+        # 1) Uji kompensasi offset timeline untuk 2 segmen 3 dtk + transisi 0.4 dtk -> total = 5.6 dtk
+        segs = [(1.0, 4.0), (6.0, 9.0)]
+        offs, tot, td_eff = render.segment_timeline_offsets(segs, "fadeblack", 0.4)
+        assert abs(td_eff - 0.4) < 0.01 and abs(offs[1] - 2.6) < 0.01 and abs(tot - 5.6) < 0.01
+        # 2) Uji render FFmpeg nyata dengan xfade fadeblack + acrossfade
+        src = tdp / "src.mp4"
+        out = tdp / "xf_out.mp4"
+        proc.Job().run([
+            str(config.FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=30:d=10.0",
+            "-f", "lavfi", "-i", "sine=f=320:r=48000:d=10.0,pan=stereo|c0=c0|c1=c0",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src),
+        ], cwd=tdp)
+        in_args, prefix, amap, _, base_in = render._prepare_segment_inputs(src, segs, "fadeblack", 0.4)
+        proc.Job().run([
+            str(config.FFMPEG), "-hide_banner", "-loglevel", "error", "-y", *in_args,
+            "-filter_complex", prefix + f"[{base_in}]null[vout]",
+            "-map", "[vout]", "-map", amap, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(out),
+        ], cwd=tdp)
+        info = proc.probe(out)
+        assert 5.1 <= info["duration"] <= 6.1, f"Durasi xfade tidak sesuai: {info['duration']}"
+        # 3) Uji _parse_jumpcut_clip menerima scene loncat & non-urut
+        units = [{"s": i * 3.0, "e": i * 3.0 + 2.8, "text": f"unit {i}"} for i in range(15)]
+        jc = detect._parse_jumpcut_clip(
+            {"segments": [{"start": 10, "end": 11, "note": "klimaks"}, {"start": 2, "end": 3, "note": "flashback"}], "hook": 92, "title": "JumpCut"},
+            units, list(range(15)), 45.0, None, None, 0.05, 2.0,
+        )
+        assert jc is not None and len(jc["segments"]) == 2 and jc["segments"][0]["s"] > jc["segments"][1]["s"]
+    print("[PASS] T24: Smart Jump-Cut (scene loncat/non-urut) & FFmpeg xfade + kompensasi offset subtitle")
+
+
+def test_t25_audit_hardening_wal_backup_fingerprint_lock_ci():
+    """T25: Verifikasi WAL-safe sqlite3.backup(), 1 MiB local fingerprint, assets.lock.json SHA-256, & CI least-privilege."""
+    import model_manager
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        tdp = Path(td)
+        # 1) WAL-safe backup dapat dibuka & lulus integrity_check
+        tdb = tdp / "wal.db"
+        c = sqlite3.connect(tdb)
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+        c.execute("INSERT INTO t VALUES (1, 'data-di-wal')")
+        c.commit()
+        bak = db.backup_db_before_migration(tdb)
+        c.close()
+        assert bak is not None and bak.is_file()
+        cb = sqlite3.connect(bak)
+        assert cb.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert cb.execute("SELECT v FROM t WHERE id=1").fetchone()[0] == "data-di-wal"
+        cb.close()
+        # 2) Local file 1 MiB fingerprint tetap identik setelah rename
+        f1 = tdp / "stream_a.mp4"
+        f2 = tdp / "renamed_b.mp4"
+        payload = b"A" * 5120 + b"Z" * 5120
+        f1.write_bytes(payload)
+        f2.write_bytes(payload)
+        assert moment_filter.local_file_fingerprint(str(f1)) == moment_filter.local_file_fingerprint(str(f2))
+    # 3) assets.lock.json & default SILUETA_SHA256 terkunci
+    lock = json.loads((ROOT / "assets.lock.json").read_text(encoding="utf-8"))
+    assert len(lock["assets"]["silueta_onnx"]["sha256"]) == 64
+    assert len(lock["assets"]["yunet_face_onnx"]["sha256"]) == 64
+    assert model_manager.SILUETA_SHA256 == lock["assets"]["silueta_onnx"]["sha256"]
+    # 4) CI workflow build job memakai contents: read (least privilege) & no silent LLM di render.py
+    ci_txt = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert "contents: read" in ci_txt and "publish-release:" in ci_txt
+    ren_txt = (BACKEND / "render.py").read_text(encoding="utf-8")
+    assert "use_llm=False" in ren_txt
+    print("[PASS] T25: WAL-safe backup, 1 MiB local fingerprint, assets.lock.json SHA-256, CI least-privilege & no-silent-LLM")
+
+
+def test_t26_frontend_v6_zero_lag_and_upload_clarity():
+    """T26: Verifikasi window.B exposed, .file-btn styling, .grid2 min-width:0, zero-lag .wchip delegasi, & 0 broken IDs."""
+    app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+    ed5_js = (ROOT / "ui" / "editor_v5.js").read_text(encoding="utf-8")
+    css = (ROOT / "ui" / "style.css").read_text(encoding="utf-8")
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "window.B = B" in app_js
+    assert "_getBackendRef()" in ed5_js and "!window.B" not in ed5_js
+    assert ".grid2 > *, .grid3 > *, .grid4 > * { min-width: 0; }" in css
+    assert ".file-btn.primary-outline" in css and ".wchip.is-active" in css and ".wchip.bulk-sel" in css
+    assert "patchWordChips" in app_js and "selectWordByPos" in app_js
+    for req_id in ("s-clear-temp", "s-softdel-pill", "create-clip-style", "create-scene-tr", "ed-scene-tr",
+                   "ed-sub-lines", "ed-sub-wpl", "ed-sub-align", "ed-sub-linegap", "ed-ws-text", "ed-ws-break", "ed-ws-upper-btn"):
+        assert f'id="{req_id}"' in html, f"DOM ID v6 hilang: {req_id}"
+    print("[PASS] T26: Frontend v6 window.B, .file-btn, anti-overlap grid, zero-lag .wchip & DOM IDs terverifikasi")
+
+
 if __name__ == "__main__":
     for fn in (
         test_t1_t2_t3_four_layer_hard_exclusion,
@@ -564,6 +784,12 @@ if __name__ == "__main__":
         test_t18_hook_facecam_bugfix,
         test_t16_t19_frontend_ui_ux_and_dom_integrity,
         test_t20_live_fastapi_e2e_smoke,
+        test_t21_outro_lazy_proxy_live_preview,
+        test_t22_subtitle_1_2_lines_and_manual_breaks,
+        test_t23_soft_delete_and_hard_delete_clear_temp,
+        test_t24_multiscene_jumpcut_and_xfade_transition,
+        test_t25_audit_hardening_wal_backup_fingerprint_lock_ci,
+        test_t26_frontend_v6_zero_lag_and_upload_clarity,
     ):
         fn()
-    print("\nALL MASTER BLUEPRINT v5 TESTS (T1-T20) PASSED!")
+    print("\nALL MASTER BLUEPRINT v6 TESTS (T1-T26) PASSED!")

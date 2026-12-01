@@ -129,13 +129,15 @@ def save_outro_media(filename: str, raw_bytes: bytes) -> dict:
 
 
 def outro_preview_file() -> tuple[Path | None, str]:
-    """Kembalikan (path_file_preview, mime_type) untuk preview live di UI."""
+    """Kembalikan (path_file_preview, mime_type) untuk preview live di UI (bangun proxy .mov/.m4v on-demand)."""
     p = outro_media_path()
     if p is None:
         return None, ""
     ext = p.suffix.lower()
     if ext in VIDEO_EXTS:
         proxy = DATA / PREVIEW_PROXY
+        if ext in (".mov", ".m4v") and not (proxy.is_file() and proxy.stat().st_size > 1024):
+            _build_preview_proxy_if_needed(p)
         if proxy.is_file() and proxy.stat().st_size > 1024:
             return proxy, "video/mp4"
         mime = "video/webm" if ext == ".webm" else "video/mp4"
