@@ -99,6 +99,23 @@ def _refine_cut(src, start, t0, t1, src_w, src_h, job, src_fps, step_fps=None):
     return max(0.0, first + (k - 0.5) / src_fps)
 
 
+def _detect_shot_cuts(samples, src, start, dur, src_w, src_h, job, src_fps, eff_fps) -> tuple[list[float], int, int]:
+    cuts = [0.0]
+    allow_refine = bool(hp.defaults().get("tracking_refine_cuts", True))
+    refine_calls = 0
+    refine_skipped = 0
+    for i in range(1, len(samples)):
+        if _is_cut(samples[i - 1][2], samples[i][2]):
+            if allow_refine:
+                cuts.append(_refine_cut(src, start, samples[i - 1][0], samples[i][0], src_w, src_h, job, src_fps or 30.0, step_fps=eff_fps))
+                refine_calls += 1
+            else:
+                cuts.append(round((samples[i - 1][0] + samples[i][0]) / 2.0, 4))
+                refine_skipped += 1
+    cuts.append(dur)
+    return cuts, refine_calls, refine_skipped
+
+
 def _analyze_body(src, start, dur, src_w, src_h, job, src_fps=30.0, on_progress=None) -> dict:
     import cv2
 
@@ -127,12 +144,7 @@ def _analyze_body(src, start, dur, src_w, src_h, job, src_fps=30.0, on_progress=
     if not samples:
         return {"shots": [{"s": 0.0, "e": dur, "tracks": []}], "facecam": None, "samples": 0}
 
-    # pergantian shot
-    cuts = [0.0]
-    for i in range(1, len(samples)):
-        if _is_cut(samples[i - 1][2], samples[i][2]):
-            cuts.append(_refine_cut(src, start, samples[i - 1][0], samples[i][0], src_w, src_h, job, src_fps or 30.0, step_fps=eff_fps))
-    cuts.append(dur)
+    cuts, refine_calls, refine_skipped = _detect_shot_cuts(samples, src, start, dur, src_w, src_h, job, src_fps, eff_fps)
     shots = []
     for a, b in zip(cuts, cuts[1:]):
         if shots and b - a < MIN_SHOT:
@@ -149,7 +161,13 @@ def _analyze_body(src, start, dur, src_w, src_h, job, src_fps=30.0, on_progress=
     fc = _facecam(samples)
     if fc:
         fc["rect"] = _facecam_rect(fc, samples, keep)
-    return {"shots": shots, "facecam": fc, "samples": len(samples)}
+    return {
+        "shots": shots,
+        "facecam": fc,
+        "samples": len(samples),
+        "refine_calls": refine_calls,
+        "refine_skipped": refine_skipped,
+    }
 
 
 def analyze(src, start, dur, src_w, src_h, job, src_fps=30.0, on_progress=None) -> dict:

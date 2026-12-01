@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "assets": {
     "silueta_onnx": {
       "id": "silueta-v0.0.0",
@@ -18,6 +18,56 @@
       "size_bytes": 232589,
       "runtime": "opencv-dnn",
       "license": "MIT (OpenCV Zoo)"
+    },
+    "whisper_small_model_bin": {
+      "id": "faster-whisper-small",
+      "filename": "model.bin",
+      "url": "https://huggingface.co/Systran/faster-whisper-small/resolve/main/model.bin",
+      "sha256": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
+      "size_bytes": 483546902,
+      "runtime": "faster-whisper (ctranslate2)",
+      "license": "MIT (OpenAI Whisper / Systran)"
+    },
+    "font_poppins_extrabold": {
+      "id": "google-fonts-poppins-extrabold",
+      "filename": "Poppins-ExtraBold.ttf",
+      "commit": "3be84ecb1cb6f259e6766badc72d86fcb28f5232",
+      "url": "https://raw.githubusercontent.com/google/fonts/3be84ecb1cb6f259e6766badc72d86fcb28f5232/ofl/poppins/Poppins-ExtraBold.ttf",
+      "sha256": "f2ab17c1a63a0ecc12c2461848fc8a469395e3cd2d641803e889c643d9f958e1",
+      "size_bytes": 154836,
+      "license": "OFL-1.1"
+    },
+    "font_anton_regular": {
+      "id": "google-fonts-anton-regular",
+      "filename": "Anton-Regular.ttf",
+      "commit": "3be84ecb1cb6f259e6766badc72d86fcb28f5232",
+      "url": "https://raw.githubusercontent.com/google/fonts/3be84ecb1cb6f259e6766badc72d86fcb28f5232/ofl/anton/Anton-Regular.ttf",
+      "sha256": "a4ba3a92350ebb031da0cb47630ac49eb265082ca1bc0450442f4a83ab947cab",
+      "size_bytes": 170812,
+      "license": "OFL-1.1"
+    },
+    "font_bebasneue_regular": {
+      "id": "google-fonts-bebasneue-regular",
+      "filename": "BebasNeue-Regular.ttf",
+      "commit": "3be84ecb1cb6f259e6766badc72d86fcb28f5232",
+      "url": "https://raw.githubusercontent.com/google/fonts/3be84ecb1cb6f259e6766badc72d86fcb28f5232/ofl/bebasneue/BebasNeue-Regular.ttf",
+      "sha256": "08e4623805102d819f58601e46e345648846075e363b2ceb23313c2d1c83ec73",
+      "size_bytes": 61400,
+      "license": "OFL-1.1"
+    },
+    "font_archivoblack_regular": {
+      "id": "google-fonts-archivoblack-regular",
+      "filename": "ArchivoBlack-Regular.ttf",
+      "commit": "3be84ecb1cb6f259e6766badc72d86fcb28f5232",
+      "url": "https://raw.githubusercontent.com/google/fonts/3be84ecb1cb6f259e6766badc72d86fcb28f5232/ofl/archivoblack/ArchivoBlack-Regular.ttf",
+      "sha256": "dd9a89a019b4849f66ab75455fe7bdf931311042cbb0f0f97acc061539703180",
+      "size_bytes": 90988,
+      "license": "OFL-1.1"
+    },
+    "docker_python_base": {
+      "id": "python:3.11-slim-bookworm",
+      "digest": "sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d",
+      "license": "PSF-2.0 / Debian"
     }
   }
 }

@@ -14,7 +14,8 @@ from config import LEGACY_MODELS_DIR, MODELS_DIR, YUNET
 _LOCK_FILE = Path(__file__).resolve().parent.parent / "assets.lock.json"
 
 
-def _load_asset_lock() -> dict:
+def load_assets_lock() -> dict:
+    """Baca kamus assets dari assets.lock.json (untuk verifikasi SHA-256 model & font)."""
     try:
         if _LOCK_FILE.is_file():
             return (json.loads(_LOCK_FILE.read_text(encoding="utf-8")) or {}).get("assets") or {}
@@ -23,7 +24,7 @@ def _load_asset_lock() -> dict:
     return {}
 
 
-_ASSET_LOCK = _load_asset_lock()
+_ASSET_LOCK = load_assets_lock()
 SILUETA_URL = (_ASSET_LOCK.get("silueta_onnx") or {}).get(
     "url", "https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx"
 )

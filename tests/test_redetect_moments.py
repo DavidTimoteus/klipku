@@ -936,6 +936,121 @@ def test_t29_cloud_cpu_modules_and_profile_api():
     print("[PASS] T29: cloud-cpu modules (whisper/llm/render/tracking/cutout/fetch) + /system/profile + /livez + UI OK")
 
 
+def test_t30_cgroup_ram_awareness_total_ram_and_dynamic_current():
+    from tempfile import TemporaryDirectory
+    import hardware_profile as hp
+
+    old_env = {k: os.environ.get(k) for k in ("KLIPKU_PROFILE", "KLIPKU_CPU_LIMIT", "KLIPKU_FORCE_NO_GPU", "KLIPKU_SIMULATE_RAM_MB")}
+    try:
+        os.environ.pop("KLIPKU_SIMULATE_RAM_MB", None)
+        with TemporaryDirectory(prefix="klipku-cg-") as td:
+            cg = Path(td) / "cgroup"
+            cg.mkdir()
+            # Container 3 GiB limit, 2.6 GiB used -> ~409 MB available; host reports 10 GB available!
+            (cg / "memory.max").write_text(str(3 * 1024**3), encoding="utf-8")
+            (cg / "memory.current").write_text(str(int(2.6 * 1024**3)), encoding="utf-8")
+            (cg / "cpu.max").write_text("150000 100000\n", encoding="utf-8")
+            meminfo = Path(td) / "meminfo"
+            meminfo.write_text("MemTotal:       16777216 kB\nMemAvailable:   10485760 kB\n", encoding="utf-8")
+
+            snap = hp.ram_snapshot(cgroup_root=cg, meminfo_path=meminfo)
+            assert snap["source"] == "cgroup-v2", snap
+            assert snap["cgroup_limit_mb"] == 3072
+            assert 390 <= snap["available_mb"] <= 420, snap
+            assert snap["total_mb"] == 3072
+
+            # memory.high lebih ketat dari memory.max harus dipakai
+            (cg / "memory.high").write_text(str(int(2.8 * 1024**3)), encoding="utf-8")
+            snap_hi = hp.ram_snapshot(cgroup_root=cg, meminfo_path=meminfo)
+            assert snap_hi["available_mb"] < snap["available_mb"], snap_hi
+
+            # V-02: detect() memakai total RAM (3072 < 6144) + cgroup CPU (1.5), bukan MemAvailable sesaat
+            os.environ["KLIPKU_PROFILE"] = ""
+            os.environ["KLIPKU_FORCE_NO_GPU"] = "1"
+            os.environ.pop("KLIPKU_CPU_LIMIT", None)
+            det = hp.detect(cgroup_root=cg, meminfo_path=meminfo)
+            assert det["name"] == "cloud-cpu" and det["cpu_source"] == "cgroup-v2" and det["cpus"] == 1.5
+
+            # Jika host RAM total 8 GB & 4 CPU tanpa cgroup, walau MemAvailable turun ke 1 GB, profil tetap desktop-cpu
+            cg_empty = Path(td) / "cg_empty"
+            cg_empty.mkdir()
+            mem_low = Path(td) / "mem_low"
+            mem_low.write_text("MemTotal:       8388608 kB\nMemAvailable:   1048576 kB\n", encoding="utf-8")
+            os.environ["KLIPKU_CPU_LIMIT"] = "4"
+            det_desk = hp.detect(cgroup_root=cg_empty, meminfo_path=mem_low)
+            assert det_desk["name"] == "desktop-cpu", det_desk
+
+        # V-03: current() harus memutakhirkan ram_available_mb secara dinamis tanpa refresh()
+        os.environ["KLIPKU_PROFILE"] = "cloud-cpu"
+        os.environ["KLIPKU_SIMULATE_RAM_MB"] = "2200"
+        hp.refresh()
+        assert hp.current()["ram_available_mb"] == 2200
+        os.environ["KLIPKU_SIMULATE_RAM_MB"] = "850"
+        assert hp.current()["ram_available_mb"] == 850
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        hp.refresh()
+    print("[PASS] T30: V-01/V-02/V-03 cgroup v2 RAM guard, memory.high, total-RAM profile & dynamic current() OK")
+
+
+def test_t31_round2_tracking_cutout_whisper_sha_disk_and_leases():
+    import hardware_profile as hp
+    import resource_manager
+    import whisper_local
+
+    old_env = {k: os.environ.get(k) for k in ("KLIPKU_PROFILE",)}
+    try:
+        os.environ["KLIPKU_PROFILE"] = "cloud-cpu"
+        hp.refresh()
+        assert hp.defaults()["tracking_refine_cuts"] is False
+
+        os.environ["KLIPKU_PROFILE"] = "desktop-gpu"
+        hp.refresh()
+        assert hp.defaults()["tracking_refine_cuts"] is True
+
+        # V-07: Whisper small model.bin SHA-256 terverifikasi dari assets.lock.json
+        sha = whisper_local._expected_file_sha256("small", "model.bin", {})
+        assert sha == "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671", sha
+        sha_lfs = whisper_local._expected_file_sha256("small", "tokenizer.json", {"lfs": {"sha256": "abc123"}})
+        assert sha_lfs == "abc123"
+
+        # V-11: Disk space guard
+        free_mb = resource_manager.require_disk_space(ROOT, 1, "Uji disk")
+        assert free_mb >= 1
+        disk_failed = False
+        try:
+            resource_manager.require_disk_space(ROOT, 999_999_999, "Uji disk penuh")
+        except RuntimeError as exc:
+            disk_failed = "Ruang disk tersisa" in str(exc)
+        assert disk_failed, "require_disk_space must fail-fast when threshold exceeds free disk"
+
+        # V-08 & §14.4: ONNX _get_session inside acquire_heavy, render_preview & motion_v3 acquire cpu_heavy + POSIX session
+        tc_src = (ROOT / "backend" / "thumbnail_cutout.py").read_text(encoding="utf-8")
+        idx_lease = tc_src.find('acquire_heavy("thumbnail_cutout"')
+        idx_get = tc_src.find("sess, in_name = _get_session()", idx_lease)
+        assert idx_lease > 0 and idx_get > idx_lease, "V-08: _get_session() must run inside acquire_heavy"
+
+        rd_src = (ROOT / "backend" / "render.py").read_text(encoding="utf-8")
+        assert 'acquire("cpu_heavy", "render_preview"' in rd_src
+        assert "require_disk_space(" in rd_src
+
+        mv_src = (ROOT / "backend" / "motion_v3.py").read_text(encoding="utf-8")
+        assert 'acquire("cpu_heavy", "motion_v3_overlay"' in mv_src
+        assert '"start_new_session": True' in mv_src
+    finally:
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        hp.refresh()
+    print("[PASS] T31: V-04 refine_cut skip, V-07 Whisper SHA-256, V-08 ONNX lease, V-11 disk guard & §14.4 leases OK")
+
+
 if __name__ == "__main__":
     for fn in (
         test_t1_t2_t3_four_layer_hard_exclusion,
@@ -956,6 +1071,8 @@ if __name__ == "__main__":
         test_t27_cloud_cpu_profile_detection_and_defaults,
         test_t28_cloud_cpu_resource_manager_and_ram_guard,
         test_t29_cloud_cpu_modules_and_profile_api,
+        test_t30_cgroup_ram_awareness_total_ram_and_dynamic_current,
+        test_t31_round2_tracking_cutout_whisper_sha_disk_and_leases,
     ):
         fn()
-    print("\nALL MASTER BLUEPRINT v6 + CLOUD-CPU TESTS (T1-T29) PASSED!")
+    print("\nALL MASTER BLUEPRINT v6 + CLOUD-CPU ROUND-2 TESTS (T1-T31) PASSED!")

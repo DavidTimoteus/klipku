@@ -298,11 +298,20 @@ function renderSystemProfileBadge(prof) {
   const isCloud = prof.name === 'cloud-cpu';
   badge.classList.remove('hidden');
   badge.classList.toggle('is-cloud', isCloud);
-  const ramTxt = prof.ram_available_mb ? ` · RAM ${prof.ram_available_mb} MB` : '';
+  const vis = prof.visible_cpus || prof.cpus;
+  const src = prof.cpu_source || 'host';
+  const ramTxt = prof.ram_available_mb ? `${prof.ram_available_mb} MB (${prof.ram_source || 'host'})` : 'n/a';
   badge.textContent = isCloud
     ? `☁️ Profil: ${prof.label} (${prof.cpus} vCPU · ${prof.threads}T)`
     : `⚙️ ${prof.label} (${prof.cpus} CPU)`;
-  badge.title = `${prof.label} · ${prof.cpus} core efektif · ${prof.threads} thread${ramTxt}\n${(prof.reasons || []).join(' · ')}`;
+  badge.title = [
+    `Profil: ${prof.label}`,
+    `CPU terlihat: ${vis}`,
+    `CPU efektif: ${prof.cpus} (${src})`,
+    `Thread pekerjaan berat: ${prof.threads}`,
+    `RAM tersedia: ${ramTxt}`,
+    (prof.reasons || []).join(' · '),
+  ].filter(Boolean).join('\n');
 }
 
 function updateCloudCpuWarnings() {
@@ -405,6 +414,28 @@ $('run').onclick = async () => {
   if (submitting) return;
   const url = $('url').value.trim();
   if (!url && !filePath) return toast('Tempel link video atau pilih file dulu.', true);
+  if (sysProfile?.name === 'cloud-cpu' && settingsCache?.settings?.transcribe_mode === 'offline') {
+    try {
+      sysProfile = await api('/system/profile');
+      renderSystemProfileBadge(sysProfile);
+    } catch { /* gunakan snapshot terakhir */ }
+    const ramMb = Number(sysProfile?.ram_available_mb || 0);
+    if (ramMb > 0 && ramMb < 1700) {
+      return toast(
+        `Whisper lokal tidak dimulai. RAM tersedia ${ramMb} MB; kebutuhan minimum 1.700 MB. Gunakan transkrip online (YouTube VTT / Groq) atau kosongkan RAM.`,
+        true,
+      );
+    }
+    const ramLbl = ramMb > 0 ? `${(ramMb / 1024).toFixed(1)} GB (${ramMb} MB)` : 'tidak terbaca';
+    const ok = confirm(
+      `Transkripsi lokal CPU diperkirakan lambat pada perangkat ini.\n`
+      + `CPU efektif: ${sysProfile.cpus} core (${sysProfile.threads} thread)\n`
+      + `RAM tersedia: ${ramLbl}\n`
+      + `Model: Whisper Small int8\n\n`
+      + `Lanjutkan? (Klik Cancel untuk ganti ke Groq online / YouTube VTT)`,
+    );
+    if (!ok) return;
+  }
   submitting = true;
   $('run').disabled = true;
   try {

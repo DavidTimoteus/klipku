@@ -1,9 +1,9 @@
 FROM denoland/deno:bin-2.9.8 AS deno
-FROM python:3.11-slim-bookworm
+FROM python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     KLIPKU_ENGINE=/app/engine KLIPKU_DATA=/data KLIPKU_OUTPUT=/data/output \
-    KLIPKU_PROFILE=cloud-cpu
+    KLIPKU_PROFILE=cloud-cpu HOME=/data/.home XDG_CACHE_HOME=/data/.cache TMPDIR=/tmp
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -33,7 +33,7 @@ RUN mkdir -p engine/models \
       "dd9a89a019b4849f66ab75455fe7bdf931311042cbb0f0f97acc061539703180  engine/fonts/ArchivoBlack-Regular.ttf" \
       | sha256sum -c - \
     && useradd --create-home --uid 10001 klipku \
-    && install -d -o klipku -g klipku /data
+    && install -d -o klipku -g klipku /data /data/.home /data/.cache /data/output
 
 COPY version.json assets.lock.json /app/
 COPY backend /app/backend

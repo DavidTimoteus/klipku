@@ -7,6 +7,7 @@ Model disimpan di KLIPKU_DATA/models/whisper-<nama> (di container: /data/models)
 """
 import ctypes
 import gc
+import hashlib
 import os
 import shutil
 import subprocess
@@ -156,6 +157,35 @@ def start_download(name):
     threading.Thread(target=_download, args=(name,), daemon=True).start()
 
 
+def _expected_file_sha256(model_name: str, rfilename: str, api_entry: dict) -> str | None:
+    """Ambil SHA-256 terverifikasi dari assets.lock.json (prioritas) atau metadata LFS Hugging Face."""
+    if rfilename == "model.bin":
+        locked = model_manager.load_assets_lock().get(f"whisper_{model_name}_model_bin") or {}
+        if locked.get("sha256"):
+            return str(locked["sha256"]).strip().lower()
+    lfs_sha = (api_entry.get("lfs") or {}).get("sha256")
+    return str(lfs_sha).strip().lower() if lfs_sha else None
+
+
+def _download_single_file(repo: str, tmp: Path, f: dict, name: str, st: dict):
+    url = f"https://huggingface.co/{repo}/resolve/main/{f['rfilename']}"
+    hasher = hashlib.sha256()
+    with httpx.stream("GET", url, follow_redirects=True, timeout=httpx.Timeout(60, connect=20)) as r:
+        r.raise_for_status()
+        with open(tmp / f["rfilename"], "wb") as out:
+            for chunk in r.iter_bytes(1 << 20):
+                out.write(chunk)
+                hasher.update(chunk)
+                st["bytes"] += len(chunk)
+                if st["total"]:
+                    st["pct"] = round(st["bytes"] * 100 / st["total"], 1)
+    if f.get("size") and (tmp / f["rfilename"]).stat().st_size != f["size"]:
+        raise RuntimeError(f"Ukuran {f['rfilename']} tidak cocok, unduhan terputus. Coba lagi.")
+    expected_sha = _expected_file_sha256(name, f["rfilename"], f)
+    if expected_sha and hasher.hexdigest().lower() != expected_sha:
+        raise RuntimeError(f"Checksum SHA-256 {f['rfilename']} tidak cocok (file korup/dimodifikasi).")
+
+
 def _download(name):
     repo = MODELS[name]["repo"]
     dest = model_dir(name)
@@ -172,17 +202,7 @@ def _download(name):
             raise RuntimeError("model.bin tidak ada di repo model")
         st["total"] = sum(f.get("size") or 0 for f in files)
         for f in files:
-            url = f"https://huggingface.co/{repo}/resolve/main/{f['rfilename']}"
-            with httpx.stream("GET", url, follow_redirects=True, timeout=httpx.Timeout(60, connect=20)) as r:
-                r.raise_for_status()
-                with open(tmp / f["rfilename"], "wb") as out:
-                    for chunk in r.iter_bytes(1 << 20):
-                        out.write(chunk)
-                        st["bytes"] += len(chunk)
-                        if st["total"]:
-                            st["pct"] = round(st["bytes"] * 100 / st["total"], 1)
-            if f.get("size") and (tmp / f["rfilename"]).stat().st_size != f["size"]:
-                raise RuntimeError(f"Ukuran {f['rfilename']} tidak cocok, unduhan terputus. Coba lagi.")
+            _download_single_file(repo, tmp, f, name, st)
         (tmp / ".complete").write_text(time.strftime("%Y-%m-%d"))
         shutil.rmtree(dest, ignore_errors=True)
         os.replace(tmp, dest)

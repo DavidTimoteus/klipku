@@ -15,15 +15,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
           cache: npm
 
       - name: Cache download engine
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .download
           key: engine-${{ hashFiles('scripts/fetch-engine.ps1', 'backend/requirements.txt') }}
@@ -80,7 +80,7 @@ jobs:
           & .\engine\python\python.exe scripts\build-patch.py
           Get-Content dist\SHA256SUMS-patch.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Klipku-installer
           path: |
@@ -104,15 +104,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
           cache: npm
 
       - name: Cache download engine
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .download
           key: engine-macos-${{ matrix.arch }}-${{ hashFiles('scripts/fetch-engine.sh', 'backend/requirements.txt') }}
@@ -152,7 +152,7 @@ jobs:
           (cd dist && shasum -a 256 *.dmg *.zip > "SHA256SUMS-mac-${{ matrix.arch }}.txt")
           cat "dist/SHA256SUMS-mac-${{ matrix.arch }}.txt"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Klipku-mac-${{ matrix.arch }}
           path: |
@@ -161,14 +161,113 @@ jobs:
             dist/SHA256SUMS-mac-*.txt
           retention-days: 14
 
+  linux-cloud-cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build Docker image (Cloud CPU Hemat)
+        run: docker compose build
+
+      - name: Start container & tunggu /livez siap
+        run: |
+          docker compose up -d
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/livez; then
+              echo ""
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8765/livez
+
+      - name: Verifikasi non-root, profil cloud-cpu, tema, & /system/profile
+        run: |
+          UID_VAL=$(docker compose exec -T klipku id -u)
+          echo "Container UID=$UID_VAL"
+          test "$UID_VAL" -ne 0
+          docker compose exec -T klipku test -f /app/version.json
+          docker compose exec -T klipku test -f /app/assets.lock.json
+          docker compose exec -T klipku test -f /app/engine/themes/kacaunk.json
+          python3 - <<'PY'
+          import json, urllib.request
+          livez = json.loads(urllib.request.urlopen("http://127.0.0.1:8765/livez", timeout=5).read())
+          assert livez["ok"] is True and livez["profile"] == "cloud-cpu", livez
+          assert livez["threads"] == 2 and livez["cpus"] <= 1.5, livez
+          info = json.loads(urllib.request.urlopen("http://127.0.0.1:8765/web-info", timeout=5).read())
+          req = urllib.request.Request("http://127.0.0.1:8765/api/system/profile", headers={"X-Klipku-Token": info["token"]})
+          prof = json.loads(urllib.request.urlopen(req, timeout=5).read())
+          assert prof["name"] == "cloud-cpu" and prof["gpu"] is False, prof
+          assert "offline_llm" in prof["disabled_features"], prof
+          print("PROFILE_API_OK", prof["name"], prof["cpus"], prof["threads"], prof["ram_source"])
+          PY
+
+      - name: Smoke render 720p CPU + uji cancel process-tree POSIX (zero lingering ffmpeg)
+        run: |
+          docker compose exec -T klipku python - <<'PY'
+          from pathlib import Path
+          import subprocess, threading, time
+          from tempfile import TemporaryDirectory
+          import hardware_profile as hp
+          import render
+          from config import FFMPEG
+          from proc import Cancelled, Job
+
+          assert hp.is_cloud_cpu()
+          with TemporaryDirectory(prefix="ci-cloud-") as td:
+              work = Path(td)
+              src = work / "in.mp4"
+              subprocess.run([
+                  str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+                  "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4",
+                  "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                  "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                  "-c:a", "aac", str(src),
+              ], check=True)
+              out_mp4 = work / "out720.mp4"
+              clip = {
+                  "id": "ci-720p", "start_s": 0.0, "end_s": 3.5, "format": "face916",
+                  "resolution": "720p", "subtitle_on": 1, "subtitle_engine": "ass_v2",
+                  "subtitle_theme": "kacaunk", "gaming_split": 0.4, "caption_style_id": "builtin-tegas-kuning",
+              }
+              words = [{"t": "halo", "s": 0.2, "e": 0.8}, {"t": "ubuntu", "s": 0.9, "e": 1.6}]
+              render.render_clip(src, 640, 360, clip, words, out_mp4, work, Job(), source_dur=4.0)
+              assert out_mp4.is_file() and out_mp4.stat().st_size > 10000
+
+              # Uji cancel process tree POSIX: mulai ffmpeg 20 detik, batalkan, pastikan mati tanpa membunuh backend
+              job = Job()
+              def _cancel_soon():
+                  time.sleep(0.4)
+                  job.cancel()
+              threading.Thread(target=_cancel_soon, daemon=True).start()
+              cancelled = False
+              try:
+                  job.run([FFMPEG, "-hide_banner", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24:duration=20", "-f", "null", "-"])
+              except Cancelled:
+                  cancelled = True
+              assert cancelled, "Job.cancel() must raise Cancelled"
+              time.sleep(0.5)
+              ps = subprocess.run(["sh", "-lc", "ps -eo comm | grep -w ffmpeg || true"], capture_output=True, text=True)
+              assert not ps.stdout.strip(), f"Lingering ffmpeg found: {ps.stdout}"
+              print("LINUX_RENDER_AND_CANCEL_OK")
+          PY
+          curl -fsS http://127.0.0.1:8765/livez
+
+      - name: Teardown container & volumes
+        if: always()
+        run: docker compose down -v
+
   publish-release:
-    needs: [build, build-macos]
+    needs: [build, build-macos, linux-cloud-cpu]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-artifacts
       - name: Publish GitHub Release (tag v*)

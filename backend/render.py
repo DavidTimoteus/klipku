@@ -796,9 +796,17 @@ def render_preview(src, src_w, src_h, clip, words, timestamp, work, job, style, 
     )
     extra = [*pip_extra, *extra]
     out = work / "preview.jpg"
-    job.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-ss", f"{source_time:.6f}", "-i", src, *extra,
-             "-filter_complex", graph, "-map", "[v]", "-frames:v", "1", "-q:v", "2", out],
-            cwd=work, timeout=25)
+    preview_cmd = [
+        FFMPEG, "-hide_banner", "-loglevel", "error", "-ss", f"{source_time:.6f}", "-i", src, *extra,
+        "-filter_complex", graph, "-map", "[v]", "-frames:v", "1", "-q:v", "2", out,
+    ]
+    import hardware_profile as hp
+    if hp.is_cloud_cpu():
+        import resource_manager
+        with resource_manager.acquire("cpu_heavy", "render_preview", timeout_s=60.0):
+            job.run(preview_cmd, cwd=work, timeout=25)
+    else:
+        job.run(preview_cmd, cwd=work, timeout=25)
     return out.read_bytes()
 
 
@@ -818,6 +826,7 @@ def _encode(job, input_args, dur, graph, audio_map, tmp, work, extra_inputs=(), 
     import hardware_profile as hp
     import resource_manager
     cloud = hp.is_cloud_cpu()
+    resource_manager.require_disk_space(tmp, 1500 if cloud else 512, "Render video FFmpeg")
     allow_gpu = bool(use_gpu) and (not cloud) and bool(hp.defaults().get("gpu_encode", True))
     vcodec = detect_gpu_encoder() if allow_gpu else None
     cpu_args = _cpu_encode_args()

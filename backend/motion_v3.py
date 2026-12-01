@@ -494,25 +494,12 @@ def render_overlay_mov_30fps_roi(
     return out_mov, (rx, ry, rw, rh)
 
 
-def render_overlay_mov_30fps(
-    chunk_bundles: list[dict],
-    width: int,
-    height: int,
-    total_dur: float,
-    preset: str,
-    theme: dict,
-    out_mov: Path,
-) -> Path:
-    """Pipe frame RGBA 30fps murni langsung ke FFmpeg qtrle lossless alpha MOV (zero PTS snap)."""
-    anim_dur = max(0.18, min(0.32, float((theme.get("motion") or {}).get("decayFrames", 6.5)) / FPS + 0.05))
-    total_frames = max(1, int(math.ceil((total_dur + 0.05) * FPS)))
-    blank_bytes = bytes(width * height * 4)
-    cmd = [
-        str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
-        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{width}x{height}", "-r", str(int(FPS)), "-i", "pipe:0",
-        "-c:v", "qtrle", "-pix_fmt", "argb", str(out_mov),
-    ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+def _pipe_motion_mov(cmd: list[str], chunk_bundles: list[dict], width: int, height: int,
+                     total_frames: int, anim_dur: float, preset: str, theme: dict, blank_bytes: bytes):
+    import os
+    import proc as proc_mod
+    extra = {"start_new_session": True} if os.name != "nt" else {}
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW, **extra)
     cache: dict = {"key": None, "bytes": blank_bytes}
     ci = 0
     try:
@@ -528,10 +515,37 @@ def render_overlay_mov_30fps(
             proc.stdin.write(_frame_bytes_at(t, ci, chunk_bundles[ci], width, height, anim_dur, preset, theme, blank_bytes, cache))
         proc.stdin.close()
         err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-        if proc.wait(timeout=120) != 0:
+        if proc.wait(timeout=180) != 0:
             raise RuntimeError(f"FFmpeg qtrle subtitle overlay gagal: {err[:300]}")
     finally:
         if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=5)
+            proc_mod.kill_process_tree(proc)
+
+
+def render_overlay_mov_30fps(
+    chunk_bundles: list[dict],
+    width: int,
+    height: int,
+    total_dur: float,
+    preset: str,
+    theme: dict,
+    out_mov: Path,
+) -> Path:
+    """Pipe frame RGBA 30fps murni langsung ke FFmpeg qtrle lossless alpha MOV (zero PTS snap)."""
+    import hardware_profile as hp
+    anim_dur = max(0.18, min(0.32, float((theme.get("motion") or {}).get("decayFrames", 6.5)) / FPS + 0.05))
+    total_frames = max(1, int(math.ceil((total_dur + 0.05) * FPS)))
+    blank_bytes = bytes(width * height * 4)
+    cmd = [
+        str(FFMPEG), "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{width}x{height}", "-r", str(int(FPS)), "-i", "pipe:0",
+        "-c:v", "qtrle", "-pix_fmt", "argb", str(out_mov),
+    ]
+    if hp.is_cloud_cpu():
+        import resource_manager
+        resource_manager.require_ram(800, "Subtitle animasi 30fps RGBA")
+        with resource_manager.acquire("cpu_heavy", "motion_v3_overlay", timeout_s=1800.0):
+            _pipe_motion_mov(cmd, chunk_bundles, width, height, total_frames, anim_dur, preset, theme, blank_bytes)
+    else:
+        _pipe_motion_mov(cmd, chunk_bundles, width, height, total_frames, anim_dur, preset, theme, blank_bytes)
     return out_mov

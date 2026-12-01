@@ -22,14 +22,21 @@ from starlette.concurrency import run_in_threadpool  # noqa: E402
 from starlette.middleware.trustedhost import TrustedHostMiddleware  # noqa: E402
 
 os.environ["KLIPKU_WEB"] = "1"
+if int((os.environ.get("WEB_CONCURRENCY") or "1").strip() or "1") > 1:
+    raise RuntimeError(
+        "Klipku mode web hanya mendukung 1 worker (WEB_CONCURRENCY=1 / --workers 1) "
+        "karena token sesi dan antrean pipeline berjalan in-memory."
+    )
 os.environ["KLIPKU_TOKEN"] = secrets.token_urlsafe(32)
 
 import config  # noqa: E402
+import resource_manager  # noqa: E402
 import server  # noqa: E402
 
 WEB_SECRET = os.environ.get("KLIPKU_WEB_SECRET", "").strip()
 ALLOW_REMOTE = os.environ.get("KLIPKU_WEB_ALLOW_REMOTE", "0") == "1"
 ALLOW_DOCKER_BRIDGE = os.environ.get("KLIPKU_WEB_DOCKER_BRIDGE", "0") == "1"
+BRIDGE_CIDRS_RAW = os.environ.get("KLIPKU_WEB_BRIDGE_CIDR", "172.16.0.0/12").strip()
 LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 
 app = FastAPI(lifespan=server.app.router.lifespan_context, docs_url=None, redoc_url=None, openapi_url=None)
@@ -37,7 +44,20 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 UPLOADS = config.DATA / "uploads"
 
 
-def _is_allowed_client_ip(client_host: str) -> bool:
+def _parse_bridge_networks(raw: str) -> list:
+    nets = []
+    for part in (raw or "").split(","):
+        s = part.strip()
+        if not s:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(s, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def _is_allowed_client_ip(client_host: str, bridge_cidrs: str | None = None) -> bool:
     if not client_host or client_host in LOOPBACK_CLIENTS:
         return True
     if ALLOW_REMOTE:
@@ -45,7 +65,10 @@ def _is_allowed_client_ip(client_host: str) -> bool:
     if ALLOW_DOCKER_BRIDGE:
         try:
             ip = ipaddress.ip_address(client_host)
-            return ip.is_loopback or ip.is_private
+            if ip.is_loopback:
+                return True
+            nets = _parse_bridge_networks(BRIDGE_CIDRS_RAW if bridge_cidrs is None else bridge_cidrs)
+            return any(ip in net for net in nets)
         except ValueError:
             return False
     return False
@@ -70,7 +93,16 @@ def _is_same_origin_local(request: Request) -> bool:
 def livez():
     """Healthcheck ringan untuk Docker/systemd (tanpa auth, tanpa spawn subprocess)."""
     prof = hp.current()
-    return {"ok": True, "profile": prof["name"], "threads": prof["threads"]}
+    return {
+        "ok": True,
+        "profile": prof["name"],
+        "cpus": prof["cpus"],
+        "visible_cpus": prof["visible_cpus"],
+        "cpu_source": prof["cpu_source"],
+        "threads": prof["threads"],
+        "ram_available_mb": prof["ram_available_mb"],
+        "ram_source": prof["ram_source"],
+    }
 
 
 def _check_web_secret(request: Request):
@@ -109,6 +141,19 @@ def web_info(request: Request):
     return resp
 
 
+def _ensure_upload_disk_space(request: Request, kind: str):
+    UPLOADS.mkdir(exist_ok=True)
+    try:
+        clen_mb = int(request.headers.get("content-length") or 0) // (1024 * 1024)
+    except ValueError:
+        clen_mb = 0
+    min_free_mb = (5120 + clen_mb) if kind == "video" else (256 + clen_mb)
+    try:
+        resource_manager.require_disk_space(UPLOADS, min_free_mb, f"Unggahan {kind}")
+    except RuntimeError as exc:
+        raise HTTPException(507, str(exc)) from None
+
+
 @app.post("/api/web-upload/{kind}")
 async def upload(
     kind: str,
@@ -134,7 +179,7 @@ async def upload(
         except ValidationError as exc:
             raise HTTPException(400, "Pengaturan klip tidak valid") from exc
 
-    UPLOADS.mkdir(exist_ok=True)
+    _ensure_upload_disk_space(request, kind)
     directory = Path(mkdtemp(prefix="upload-", dir=UPLOADS))
     source = directory / filename[-160:]
     keep = False

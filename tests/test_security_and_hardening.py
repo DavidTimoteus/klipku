@@ -582,6 +582,54 @@ def test_r14_docker_cloud_cpu_packaging_and_bridge_guard():
     print("[PASS] R14: Docker/Compose cloud-cpu packaging, pinned assets, & web bridge IP guard verified")
 
 
+def test_r15_round2_cidr_hardening_container_lockfile_and_ci_ubuntu():
+    import web
+
+    # V-05: CIDR-scoped Docker bridge (172.16/12 diizinkan, 10/8 & 192.168/16 & publik ditolak default)
+    old_bridge, old_remote = web.ALLOW_DOCKER_BRIDGE, web.ALLOW_REMOTE
+    try:
+        web.ALLOW_REMOTE = False
+        web.ALLOW_DOCKER_BRIDGE = True
+        assert web._is_allowed_client_ip("172.18.0.1") is True
+        assert web._is_allowed_client_ip("10.0.0.5") is False
+        assert web._is_allowed_client_ip("192.168.1.50") is False
+        assert web._is_allowed_client_ip("8.8.8.8") is False
+        assert web._is_allowed_client_ip("10.10.0.2", bridge_cidrs="10.10.0.0/16") is True
+    finally:
+        web.ALLOW_DOCKER_BRIDGE = old_bridge
+        web.ALLOW_REMOTE = old_remote
+
+    # V-06 & V-11: WEB_CONCURRENCY > 1 guard & disk guard in web.py
+    web_src = (ROOT / "backend" / "web.py").read_text(encoding="utf-8")
+    assert "WEB_CONCURRENCY" in web_src and "require_disk_space" in web_src
+
+    # V-10: compose.yaml container hardening
+    cp = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    for tok in ("read_only: true", "no-new-privileges:true", "cap_drop:", "ALL", "tmpfs:", "KLIPKU_WEB_BRIDGE_CIDR"):
+        assert tok in cp, f"compose.yaml missing hardening: {tok}"
+
+    # V-12 & R-08: Dockerfile digest pin & assets.lock.json fonts + whisper + docker base
+    df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "python:3.11-slim-bookworm@sha256:" in df, "Dockerfile must pin python base image digest"
+    lock = json.loads((ROOT / "assets.lock.json").read_text(encoding="utf-8"))["assets"]
+    for key in ("silueta_onnx", "yunet_face_onnx", "whisper_small_model_bin",
+                "font_poppins_extrabold", "font_anton_regular", "font_bebasneue_regular",
+                "font_archivoblack_regular", "docker_python_base"):
+        assert key in lock, f"assets.lock.json missing {key}"
+
+    # R-02 & V-13: CI Ubuntu 24.04 job & zero unpinned @vN GitHub Actions
+    wf = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert "linux-cloud-cpu:" in wf and "ubuntu-24.04" in wf
+    unpinned = re.findall(r"uses:\s*[\w.-]+/[\w.-]+@v\d+\b", wf)
+    assert not unpinned, f"Unpinned GitHub Actions tags found: {unpinned}"
+
+    # V-14: benchmark_cloud_cpu.py flags
+    bm = (ROOT / "scripts" / "benchmark_cloud_cpu.py").read_text(encoding="utf-8")
+    for tok in ("--with-whisper", "--skip-1080p", "--compare-threads"):
+        assert tok in bm, f"benchmark_cloud_cpu.py missing {tok}"
+    print("[PASS] R15: Round-2 CIDR bridge, single-worker/disk guards, read_only compose, digest/SHA pins & Ubuntu CI OK")
+
+
 if __name__ == "__main__":
     tests = [
         test_r1_version_ssot,
@@ -598,6 +646,7 @@ if __name__ == "__main__":
         test_r12_frontend_hygiene_and_syntax,
         test_r13_ast_undefined_names_attrs_and_api_contracts,
         test_r14_docker_cloud_cpu_packaging_and_bridge_guard,
+        test_r15_round2_cidr_hardening_container_lockfile_and_ci_ubuntu,
     ]
     for fn in tests:
         fn()

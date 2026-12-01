@@ -113,12 +113,16 @@ def _preprocess(rgb_img: Image.Image) -> np.ndarray:
 def extract_subject_mask(rgb_img: Image.Image) -> Image.Image | None:
     """Kembalikan alpha mask (mode 'L') subjek utama, atau None jika subjek tidak jelas."""
     global _LAST_USED
-    sess, in_name = _get_session()
-    if sess is None:
+    if not cutout_available():
         return None
     try:
         tensor = _preprocess(rgb_img)
         with resource_manager.acquire_heavy("thumbnail_cutout", prefer_slot="onnx_cutout", timeout_s=120.0):
+            if hp.is_cloud_cpu():
+                resource_manager.require_ram(600, "Thumbnail ONNX Cutout")
+            sess, in_name = _get_session()
+            if sess is None:
+                return None
             pred = sess.run(None, {in_name: tensor})[0]
             with _LOCK:
                 _LAST_USED = time.time()

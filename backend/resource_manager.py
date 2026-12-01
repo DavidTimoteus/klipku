@@ -5,6 +5,8 @@ beban CPU berat pada profil cloud-cpu (Whisper CPU, libx264, tracking, cutout),
 serta unduhan paralel tidak saling bertabrakan atau memicu OOM killer.
 """
 from contextlib import contextmanager
+from pathlib import Path
+import shutil
 import threading
 import time
 
@@ -31,7 +33,7 @@ def slot_capacity(slot: str) -> int:
 
 
 def require_ram(min_mb: int, purpose: str) -> int:
-    """Gagal cepat dengan pesan jelas jika RAM tersedia kurang dari kebutuhan tahap berat."""
+    """Gagal cepat dengan pesan jelas jika RAM tersedia (host & cgroup) kurang dari kebutuhan."""
     have = hp.available_ram_mb()
     if have > 0 and have < min_mb:
         raise RuntimeError(
@@ -39,6 +41,24 @@ def require_ram(min_mb: int, purpose: str) -> int:
             "Tutup aplikasi lain, tambahkan swap, atau pakai transkrip online (YouTube VTT / Groq)."
         )
     return have
+
+
+def require_disk_space(path: Path | str, min_free_mb: int, purpose: str) -> int:
+    """Gagal cepat sebelum upload/render jika ruang disk tersisa kurang dari batas aman."""
+    target = Path(path)
+    probe = target if target.exists() else target.parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        free_mb = int(shutil.disk_usage(probe).free // (1024 * 1024))
+    except OSError:
+        return 0
+    if free_mb < min_free_mb:
+        raise RuntimeError(
+            f"Ruang disk tersisa {free_mb} MB di {probe}, {purpose} butuh minimal {min_free_mb} MB bebas. "
+            "Hapus klip lama (Clear Temp) atau kosongkan disk terlebih dahulu."
+        )
+    return free_mb
 
 
 def _evict_offline_llm_if_needed(slot: str, owner: str, evict_llm: bool):
