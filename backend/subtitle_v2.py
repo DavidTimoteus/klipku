@@ -192,6 +192,14 @@ def resolve_word_visual(w: dict, is_active: bool, theme: dict, word_styles: dict
     }
 
 
+def _clamp_word_gap(sp: dict | None) -> float:
+    raw = (sp or {}).get("word_gap")
+    try:
+        return max(0.30, min(2.40, float(raw if raw is not None else 1.0)))
+    except (TypeError, ValueError):
+        return 1.0
+
+
 def _resolve_layout_cfg(sub_pos: dict | None, preset: str, theme_default: int) -> dict:
     import motion_v3
     sp = sub_pos or {}
@@ -207,7 +215,15 @@ def _resolve_layout_cfg(sub_pos: dict | None, preset: str, theme_default: int) -
     line_gap = max(0.6, min(1.8, float(sp.get("line_gap") or 1.0)))
     raw_br = sp.get("breaks") or []
     breaks = {str(x) for x in raw_br} if isinstance(raw_br, (list, tuple, set)) else set()
-    return {"lines": lines, "wpl": eff_wpl, "max_words": max_words, "align": align, "line_gap": line_gap, "breaks": breaks}
+    return {
+        "lines": lines,
+        "wpl": eff_wpl,
+        "max_words": max_words,
+        "align": align,
+        "line_gap": line_gap,
+        "word_gap": _clamp_word_gap(sp),
+        "breaks": breaks,
+    }
 
 
 def _group_words_local(words: list[dict], max_words: int, breaks: set[str] | None = None, max_lines: int = 1) -> list[list[dict]]:
@@ -393,7 +409,7 @@ def _prepare_chunk_sprites(group: list[dict], width: int, height: int, y_px: int
     sp = sub_pos or {}
     user_scale = max(0.65, min(1.5, float(sp.get("scale") or 1.0)))
     scale_f = ((height / 1920.0) if width <= height else (height / 1080.0 * 0.72)) * user_scale
-    word_gap = max(8, round(theme["layout"].get("wordGap", 26) * scale_f))
+    word_gap = max(2, round(theme["layout"].get("wordGap", 26) * scale_f * _clamp_word_gap(sp)))
     pad_x = round(theme["layout"].get("paddingX", 40) * scale_f)
 
     settled_sprites, active_sprites, hero_flags = [], [], []

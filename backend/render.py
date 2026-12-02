@@ -429,7 +429,7 @@ def _ass_overlay(graph: str, base_label: str, out_lbl: str, clip: dict, words, W
                   watermark_text=(wm.get("text", "").strip() if wm.get("mode") == "text" else ""),
                   watermark_pos=wm.get("position", "tr"), watermark_opacity=float(wm.get("opacity", 0.85)),
                   segments=segs, word_styles=word_styles, theme_id=(sub_theme if sub_engine == "ass_v2" else None),
-                  censor_enabled=censor_on),
+                  censor_enabled=censor_on, sub_pos=_json_obj(clip.get("sub_pos"))),
         encoding="utf-8",
     )
     fontsdir = f":fontsdir={rel_filter_path(FONTS, work)}" if FONTS.exists() else ""

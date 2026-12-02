@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('klipku', {
   pickImage: () => ipcRenderer.invoke('dialog:pickImage'),
   relaunch: () => ipcRenderer.invoke('app:relaunch'),
   installUpdate: (p) => ipcRenderer.invoke('app:installUpdate', p),
+  focusWindow: () => ipcRenderer.invoke('win:focus'),
   // path asli file yang di-drag ke jendela (Electron 32+)
   pathForFile: (file) => webUtils.getPathForFile(file),
 });

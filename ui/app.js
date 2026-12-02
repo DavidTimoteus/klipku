@@ -146,6 +146,56 @@ function toast(msg, bad = false) {
   toastTimer = setTimeout(() => t.classList.add('hidden'), bad ? 7000 : 3500);
 }
 
+let _uiConfirmResolve = null;
+window.uiConfirm = function uiConfirm(message, { title = 'Konfirmasi', okText = 'Lanjutkan', cancelText = 'Batal', danger = false } = {}) {
+  const modal = $('ui-confirm-modal');
+  if (!modal) return Promise.resolve(true);
+  if (_uiConfirmResolve) {
+    try { _uiConfirmResolve(false); } catch {}
+    _uiConfirmResolve = null;
+  }
+  const prevFocus = document.activeElement;
+  const titleEl = $('ui-confirm-title');
+  const bodyEl = $('ui-confirm-body');
+  const okBtn = $('ui-confirm-ok');
+  const cancelBtn = $('ui-confirm-cancel');
+  if (titleEl) titleEl.textContent = title;
+  if (bodyEl) bodyEl.textContent = String(message || '');
+  if (okBtn) {
+    okBtn.textContent = okText;
+    okBtn.classList.toggle('danger', Boolean(danger));
+    okBtn.classList.toggle('primary', !danger);
+  }
+  if (cancelBtn) cancelBtn.textContent = cancelText;
+  modal.classList.remove('hidden');
+
+  return new Promise((resolve) => {
+    const cleanup = (ans) => {
+      modal.classList.add('hidden');
+      window.removeEventListener('keydown', onKey, true);
+      if (okBtn) okBtn.onclick = null;
+      if (cancelBtn) cancelBtn.onclick = null;
+      modal.onclick = null;
+      _uiConfirmResolve = null;
+      try { if (K && typeof K.focusWindow === 'function') K.focusWindow(); } catch {}
+      requestAnimationFrame(() => {
+        try { if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) prevFocus.focus(); } catch {}
+      });
+      resolve(ans);
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cleanup(false); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); cleanup(true); }
+    };
+    _uiConfirmResolve = cleanup;
+    if (okBtn) okBtn.onclick = () => cleanup(true);
+    if (cancelBtn) cancelBtn.onclick = () => cleanup(false);
+    modal.onclick = (ev) => { if (ev.target === modal) cleanup(false); };
+    window.addEventListener('keydown', onKey, true);
+    requestAnimationFrame(() => { try { okBtn && okBtn.focus(); } catch {} });
+  });
+};
+
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -427,12 +477,13 @@ $('run').onclick = async () => {
       );
     }
     const ramLbl = ramMb > 0 ? `${(ramMb / 1024).toFixed(1)} GB (${ramMb} MB)` : 'tidak terbaca';
-    const ok = confirm(
+    const ok = await window.uiConfirm(
       `Transkripsi lokal CPU diperkirakan lambat pada perangkat ini.\n`
       + `CPU efektif: ${sysProfile.cpus} core (${sysProfile.threads} thread)\n`
       + `RAM tersedia: ${ramLbl}\n`
       + `Model: Whisper Small int8\n\n`
-      + `Lanjutkan? (Klik Cancel untuk ganti ke Groq online / YouTube VTT)`,
+      + `Lanjutkan? (Klik Batal untuk ganti ke Groq online / YouTube VTT)`,
+      { title: 'Konfirmasi Whisper Lokal', okText: 'Tetap Jalankan' },
     );
     if (!ok) return;
   }
@@ -694,11 +745,12 @@ function clipCard(c, running) {
 }
 
 async function softDeleteClip(c) {
-  const ok = confirm(
+  const ok = await window.uiConfirm(
     `Hapus Klip #${c.rank} ("${c.hook_title}") dari tampilan?\n\n` +
     `• File render klip ini akan dibersihkan.\n` +
     `• Timestamp momennya TETAP dikunci di sistem agar AI tidak memilih momen yang sama lagi.\n` +
-    `• Untuk menghapus permanen semua klip & mereset kunci, gunakan tombol "🧹 Clear Temp".`
+    `• Untuk menghapus permanen semua klip & mereset kunci, gunakan tombol "🧹 Clear Temp".`,
+    { title: 'Hapus Klip dari Tampilan?', okText: 'Hapus Klip', danger: true },
   );
   if (!ok) return;
   try {
@@ -713,13 +765,13 @@ if ($('s-clear-temp')) {
     if (!current) return;
     const actN = Number($('s-clear-temp').dataset.activeCount || 0);
     const softN = Number($('s-clear-temp').dataset.softCount || 0);
-    const ok = confirm(
-      `🧹 CLEAR TEMP (Hard Delete Permanen)\n\n` +
+    const ok = await window.uiConfirm(
       `Ini akan MENGHAPUS TOTAL:\n` +
       `• ${actN} klip aktif + ${softN} klip soft-deleted di sesi ini\n` +
       `• Semua file render & file sementara sesi ini\n` +
       `• Kunci anti-duplikat sesi ini akan direset ke 0%\n\n` +
-      `(Video sumber & transkrip tetap disimpan agar bisa langsung cari momen ulang tanpa download.)\n\nLanjutkan Clear Temp?`
+      `(Video sumber & transkrip tetap disimpan agar bisa langsung cari momen ulang tanpa download.)`,
+      { title: '🧹 Clear Temp (Hard Delete Permanen)', okText: 'Hapus Permanen', danger: true },
     );
     if (!ok) return;
     try {
@@ -823,7 +875,7 @@ async function loadHistory() {
       class: 'ghost sm', 'aria-label': 'Hapus sesi',
       onclick: async (ev) => {
         ev.stopPropagation();
-        if (!confirm('Hapus sesi ini dari History? File klip yang sudah jadi tetap ada di folder hasil.')) return;
+        if (!(await window.uiConfirm('Hapus sesi ini dari History? File klip yang sudah jadi tetap ada di folder hasil.', { title: 'Hapus Sesi', okText: 'Hapus', danger: true }))) return;
         await api(`/sessions/${s.id}`, { method: 'DELETE' });
         loadHistory();
       },
@@ -2067,6 +2119,8 @@ function drawOverlay() {
     const maxW = effWpl * maxLines;
     const align = ['left', 'center', 'right'].includes(sp.align) ? sp.align : 'center';
     const lineGap = Math.max(0.6, Math.min(1.8, Number(sp.line_gap || 1.0)));
+    const wordGap = Math.max(0.30, Math.min(2.40, Number(sp.word_gap != null ? sp.word_gap : 1.0)));
+    const rowGapCss = `${(0.26 * wordGap).toFixed(3)}em`;
     const brSet = new Set((sp.breaks || []).map(String));
     const spMode = ED.speakerSubMode || 'off';
     const segWords = edActiveWords().filter((w) => {
@@ -2107,6 +2161,7 @@ function drawOverlay() {
         line.style.transform = `translateY(${((1 - chunkEase) * 10).toFixed(1)}px) scale(${(0.94 + 0.06 * chunkEase).toFixed(3)})`;
         rows.forEach((rowItems) => {
           const rowEl = el('div', { class: 'cap-row' });
+          rowEl.style.gap = rowGapCss;
           rowItems.forEach(({ w, k }) => {
             if ((motion === 'word_pop' || motion === 'kacaunk_duo_progressive') && k > active) return;
             const ws = (ED.wordStyles || {})[String(w.i)] || {};
@@ -2155,6 +2210,7 @@ function drawOverlay() {
       } else {
         rows.forEach((rowItems) => {
           const rowEl = el('div', { class: 'cap-row' });
+          rowEl.style.gap = rowGapCss;
           rowItems.forEach(({ w, k }) => {
             const txt = st.uppercase ? w.t.toUpperCase() : w.t;
             rowEl.append(el('span', { style: `color:${k === active ? st.highlight_color : st.color}` }, txt));
@@ -2250,6 +2306,12 @@ function _wsPreviewColor(ws) {
   return '';
 }
 
+function getTargetWordKeys() {
+  if (window._bulkSelected && window._bulkSelected.size > 0) return [...window._bulkSelected];
+  return ED.selectedWordIdx != null ? [String(ED.selectedWordIdx)] : [];
+}
+window.getTargetWordKeys = getTargetWordKeys;
+
 function _syncWordStyleBar() {
   const lbl = $('ed-ws-label');
   const txtInp = $('ed-ws-text');
@@ -2257,9 +2319,25 @@ function _syncWordStyleBar() {
   const upBtn = $('ed-ws-upper-btn');
   const brBtn = $('ed-ws-break');
   if (!lbl) return;
+  const selCount = window._bulkSelected ? window._bulkSelected.size : 0;
+  if (selCount > 0) {
+    const firstKey = [...window._bulkSelected][0];
+    const wsFirst = (ED.wordStyles || {})[firstKey] || {};
+    const allUp = [...window._bulkSelected].every((k) => {
+      const s = (ED.wordStyles || {})[k] || {};
+      return Boolean(s.uppercase || s.role === 'hero' || s.role === 'danger');
+    });
+    lbl.textContent = `${selCount} kata dipilih — klik warna / ★ Hero / aksi untuk terapkan sekaligus`;
+    if (txtInp) { txtInp.value = ''; txtInp.disabled = true; txtInp.placeholder = 'Edit inline via 2× klik pada 1 kata…'; }
+    if ($('ed-ws-color') && _wsPreviewColor(wsFirst)) $('ed-ws-color').value = _wsPreviewColor(wsFirst);
+    if (upChk) upChk.checked = allUp;
+    if (upBtn) upBtn.classList.toggle('on', allUp);
+    if (brBtn) brBtn.classList.remove('on');
+    return;
+  }
   if (ED.selectedWordIdx == null) {
-    lbl.textContent = 'Pilih kata di bawah:';
-    if (txtInp) { txtInp.value = ''; txtInp.disabled = true; }
+    lbl.textContent = 'Pilih atau seret kata di bawah:';
+    if (txtInp) { txtInp.value = ''; txtInp.disabled = true; txtInp.placeholder = 'Edit ejaan kata aktif…'; }
     if (upChk) upChk.checked = false;
     if (upBtn) upBtn.classList.remove('on');
     if (brBtn) brBtn.classList.remove('on');
@@ -2272,6 +2350,7 @@ function _syncWordStyleBar() {
   lbl.textContent = `Kata aktif: "${curText || '(dihapus)'}"${ws.role ? ` [${ws.role}]` : ''}`;
   if (txtInp) {
     txtInp.disabled = false;
+    txtInp.placeholder = 'Edit ejaan kata aktif…';
     if (document.activeElement !== txtInp) txtInp.value = curText;
   }
   if ($('ed-ws-color') && _wsPreviewColor(ws)) $('ed-ws-color').value = _wsPreviewColor(ws);
@@ -2282,24 +2361,32 @@ function _syncWordStyleBar() {
   if (brBtn) brBtn.classList.toggle('on', hasBr);
   if (typeof window.syncV5WordTimingBar === 'function') window.syncV5WordTimingBar(w);
 }
+window._syncWordStyleBar = _syncWordStyleBar;
 
 function _applyWordStyle(patch) {
-  if (ED.selectedWordIdx == null) return toast('Klik salah satu kata di transkrip dulu.', true);
-  const k = String(ED.selectedWordIdx);
+  const targets = getTargetWordKeys();
+  if (!targets.length) return toast('Pilih atau seret kata di transkrip dulu.', true);
+  if (typeof window.edRecordWordMutation === 'function') window.edRecordWordMutation();
   ED.wordStyles = ED.wordStyles || {};
-  if (patch === null) {
-    delete ED.wordStyles[k];
-    delete ED.overrides[k];
-    if (ED.subPos && Array.isArray(ED.subPos.breaks)) {
-      ED.subPos.breaks = ED.subPos.breaks.filter((x) => String(x) !== k);
+  for (const k of targets) {
+    if (patch === null) {
+      delete ED.wordStyles[k];
+      delete ED.overrides[k];
+      if (ED.subPos && Array.isArray(ED.subPos.breaks)) {
+        ED.subPos.breaks = ED.subPos.breaks.filter((x) => String(x) !== k);
+      }
+    } else {
+      ED.wordStyles[k] = { ...(ED.wordStyles[k] || {}), ...patch };
     }
-  } else {
-    ED.wordStyles[k] = { ...(ED.wordStyles[k] || {}), ...patch };
   }
-  patchWordChips([k]);
+  patchWordChips(targets);
   _syncWordStyleBar();
   drawOverlay();
+  if (targets.length > 1) {
+    toast(patch === null ? `${targets.length} kata direset.` : `Gaya diterapkan ke ${targets.length} kata.`);
+  }
 }
+window._applyWordStyleBatch = _applyWordStyle;
 
 function _syncEdEngineUi() {
   const isClassic = (ED.subEngine || 'gloss_v2') === 'classic';
@@ -2320,7 +2407,7 @@ if ($('ed-ws-color')) $('ed-ws-color').oninput = () => _applyWordStyle({ role: '
 if ($('ed-ws-upper')) $('ed-ws-upper').onchange = () => _applyWordStyle({ uppercase: $('ed-ws-upper').checked });
 if ($('ed-ws-upper-btn')) {
   $('ed-ws-upper-btn').onclick = () => {
-    if (ED.selectedWordIdx == null) return toast('Klik salah satu kata di transkrip dulu.', true);
+    if (!getTargetWordKeys().length) return toast('Pilih atau seret kata di transkrip dulu.', true);
     const next = !$('ed-ws-upper').checked;
     $('ed-ws-upper').checked = next;
     _applyWordStyle({ uppercase: next });
@@ -2334,23 +2421,44 @@ if ($('ed-ws-text')) {
     const v = $('ed-ws-text').value;
     if (w && v === w.orig) delete ED.overrides[k];
     else ED.overrides[k] = v;
+    if ($('ed-ws-label')) $('ed-ws-label').textContent = `Kata aktif: "${v || '(dihapus)'}"`;
     patchWordChips([k]);
     drawOverlay();
   };
+  $('ed-ws-text').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== 'Tab') return;
+    e.preventDefault();
+    if (typeof window.edRecordWordMutation === 'function') window.edRecordWordMutation();
+    const list = ED.words || [];
+    const curPos = list.findIndex((x) => String(x.i) === String(ED.selectedWordIdx));
+    const step = e.shiftKey ? -1 : 1;
+    if (curPos >= 0 && curPos + step >= 0 && curPos + step < list.length) {
+      selectWordByPos(curPos + step, { seek: Boolean($('ed-word-seek-on')?.checked ?? true) });
+      $('ed-ws-text').focus();
+      $('ed-ws-text').select();
+    }
+  });
 }
 if ($('ed-ws-del-one')) {
   $('ed-ws-del-one').onclick = () => {
-    if (ED.selectedWordIdx == null) return toast('Klik salah satu kata di transkrip dulu.', true);
-    const k = String(ED.selectedWordIdx);
-    ED.overrides[k] = '';
-    patchWordChips([k]);
+    const targets = getTargetWordKeys();
+    if (!targets.length) return toast('Pilih atau seret kata di transkrip dulu.', true);
+    if (typeof window.edRecordWordMutation === 'function') window.edRecordWordMutation();
+    const allDel = targets.every((k) => (ED.overrides[k] ?? 'x').trim() === '');
+    for (const k of targets) {
+      if (allDel) delete ED.overrides[k];
+      else ED.overrides[k] = '';
+    }
+    patchWordChips(targets);
     _syncWordStyleBar();
     drawOverlay();
+    if (targets.length > 1) toast(allDel ? `${targets.length} kata dipulihkan.` : `${targets.length} kata dihapus.`);
   };
 }
 if ($('ed-ws-break')) {
   $('ed-ws-break').onclick = () => {
     if (ED.selectedWordIdx == null) return toast('Klik salah satu kata di transkrip dulu.', true);
+    if (typeof window.edRecordWordMutation === 'function') window.edRecordWordMutation();
     const k = String(ED.selectedWordIdx);
     ED.subPos = ED.subPos || {};
     const cur = new Set((ED.subPos.breaks || []).map(String));
@@ -2466,17 +2574,23 @@ if ($('th-variants-btn')) $('th-variants-btn').onclick = _runThumbnailVariants;
 function _paintChip(btn, w) {
   const key = String(w.i);
   const val = ED.overrides[key] ?? w.orig;
-  const ws = (ED.wordStyles || {})[key];
+  const ws = (ED.wordStyles || {})[key] || {};
   const sp = (ED.wordSpeakers || {})[key] || w.sp || 'streamer';
   const col = _wsPreviewColor(ws);
   const breaks = (ED.subPos && Array.isArray(ED.subPos.breaks)) ? ED.subPos.breaks : [];
-  btn.textContent = val.trim() === '' ? w.orig : val;
+  const isUp = ws.uppercase !== undefined ? Boolean(ws.uppercase) : (ws.role === 'hero' || ws.role === 'danger');
+  const shown = val.trim() === '' ? w.orig : (isUp ? val.toUpperCase() : val);
+  btn.textContent = ws.role === 'hero' ? `★ ${shown}` : shown;
   btn.style.borderBottom = col ? `3px solid ${col}` : '';
+  btn.style.background = col ? `${col}1e` : '';
+  btn.classList.toggle('is-hero', ws.role === 'hero');
   btn.classList.toggle('edited', val.trim() !== '' && val !== w.orig);
   btn.classList.toggle('deleted', val.trim() === '');
   btn.classList.toggle('is-active', ED.selectedWordIdx != null && String(ED.selectedWordIdx) === key);
   btn.classList.toggle('bulk-sel', Boolean(window._bulkSelected && window._bulkSelected.has(key)));
   btn.classList.toggle('has-break', breaks.map(String).includes(key));
+  const q = (($('ed-word-search')?.value) || '').trim().toLowerCase();
+  btn.classList.toggle('search-hit', Boolean(q && shown.toLowerCase().includes(q)));
   const showSp = Boolean(ED.speakerSubMode && ED.speakerSubMode !== 'off');
   btn.classList.toggle('sp-game', showSp && sp === 'game');
   btn.classList.toggle('sp-streamer', showSp && sp !== 'game');
@@ -2522,18 +2636,27 @@ function renderWords() {
   const box = $('ed-words');
   if (!box) return;
   const frag = document.createDocumentFragment();
-  (ED.words || []).forEach((w, pos) => {
+  const list = ED.words || [];
+  list.forEach((w, pos) => {
+    if (pos > 0) {
+      const prev = list[pos - 1];
+      const gap = Number(w.s) - Number(prev.e);
+      if (/[.?!…]$/.test(prev.orig || '') || gap > 0.85) {
+        frag.append(el('span', { class: 'w-sep', 'aria-hidden': 'true' }, '·'));
+      }
+    }
     const btn = el('button', {
       type: 'button', class: 'wchip',
       'data-pos': String(pos), 'data-i': String(w.i), 'data-s': String(w.s), 'data-e': String(w.e),
       'aria-label': `Kata ${w.orig}`,
-      title: `Asli: ${w.orig} · Klik = pilih · 2× klik = edit teks`,
+      title: `Asli: ${w.orig} · Klik = pilih · Klik lagi / 2× klik = edit inline · Seret = blok banyak`,
     });
     _paintChip(btn, w);
     frag.append(btn);
   });
   box.replaceChildren(frag);
 }
+window.renderWords = renderWords;
 $('ed-reset').onclick = () => {
   ED.overrides = {}; ED.wordStyles = {}; ED.selectedWordIdx = null;
   if (ED.subPos && ED.subPos.breaks) ED.subPos.breaks = [];
@@ -2592,7 +2715,7 @@ function renderPresets() {
         class: 'del', title: 'Hapus preset', role: 'button',
         onclick: async (ev) => {
           ev.stopPropagation();
-          if (!confirm(`Hapus preset "${st.name}"?`)) return;
+          if (!(await window.uiConfirm(`Hapus preset "${st.name}"?`, { title: 'Hapus Preset', okText: 'Hapus', danger: true }))) return;
           try { await api(`/caption-styles/${st.id}`, { method: 'DELETE' }); await loadStyles(); if (ED.styleId === st.id) ED.styleId = STYLES[0].id; renderPresets(); drawOverlay(); } catch (e) { toast(e.message, true); }
         },
       }, '×'));
@@ -2746,8 +2869,8 @@ async function edSave(render) {
 }
 $('ed-save').onclick = () => edSave(false);
 $('ed-render').onclick = () => edSave(true);
-$('ed-back').onclick = () => {
-  if (ED.dirty && !confirm('Ada perubahan yang belum disimpan. Yakin keluar tanpa menyimpan?')) return;
+$('ed-back').onclick = async () => {
+  if (ED.dirty && !(await window.uiConfirm('Ada perubahan yang belum disimpan. Yakin keluar tanpa menyimpan?', { title: 'Perubahan Belum Disimpan', okText: 'Keluar Tanpa Simpan', danger: true }))) return;
   ED.dirty = false;
   openSession(ED.clip.session_id);
 };
@@ -2781,7 +2904,7 @@ function renderModels(ws) {
     } else if (m.installed) {
       right = el('span', { class: 'row' }, el('span', { class: 'ok' }, 'terpasang'),
         el('button', { class: 'ghost sm', onclick: async () => {
-          if (!confirm(`Hapus model ${m.label}?`)) return;
+          if (!(await window.uiConfirm(`Hapus model ${m.label}?`, { title: 'Hapus Model', okText: 'Hapus', danger: true }))) return;
           renderModels(await api(`/models/whisper/${k}`, { method: 'DELETE' }));
         } }, 'Hapus'));
     } else if (m.downloading) {
@@ -2935,7 +3058,7 @@ $('ck-file-inp').addEventListener('change', async (ev) => {
 });
 
 $('ck-del').onclick = async () => {
-  if (!confirm('Hapus file cookies.txt yang tersimpan?')) return;
+  if (!(await window.uiConfirm('Hapus file cookies.txt yang tersimpan?', { title: 'Hapus Cookies', okText: 'Hapus', danger: true }))) return;
   try {
     const r = await api('/settings/cookies', { method: 'DELETE' });
     $('ck-mode').value = 'off';
@@ -2980,7 +3103,7 @@ $('yt-update').onclick = async () => {
   try {
     const r = await api('/engine/update-ytdlp', { method: 'POST' });
     if (!r.updated) toast(`yt-dlp sudah versi terbaru (${r.latest}).`);
-    else if (confirm(`yt-dlp ${r.latest} terpasang. Buka ulang Klipku sekarang supaya dipakai?`)) K.relaunch();
+    else if (await window.uiConfirm(`yt-dlp ${r.latest} terpasang. Buka ulang Klipku sekarang supaya dipakai?`, { title: 'Update yt-dlp', okText: 'Buka Ulang Sekarang' })) K.relaunch();
     else toast('Update berlaku setelah Klipku dibuka ulang.');
   } catch (e) { toast(e.message, true); }
   b.disabled = false; b.textContent = 'Update yt-dlp';
@@ -3155,7 +3278,7 @@ $('app-up-cancel').onclick = async () => {
 $('app-install-update').onclick = async () => {
   const dl = APP_UP.dl;
   if (!dl || !K) return;
-  if (ACTIVE_ID && !confirm('Sedang ada proses video berjalan. Tutup Klipku dan pasang update sekarang?')) return;
+  if (ACTIVE_ID && !(await window.uiConfirm('Sedang ada proses video berjalan. Tutup Klipku dan pasang update sekarang?', { title: 'Pasang Update', okText: 'Pasang & Tutup', danger: true }))) return;
   try {
     if (dl.mode === 'patch') {
       toast(`Membuka ulang Klipku dengan v${dl.version}…`);
@@ -3357,7 +3480,19 @@ if ($('create-fc-place')) {
 }
 
 // Tambah Klip Manual dari halaman Sesi
-if ($('s-add-manual')) $('s-add-manual').onclick = () => { if ($('s-manual-panel')) $('s-manual-panel').classList.toggle('hidden'); };
+if ($('s-add-manual')) {
+  $('s-add-manual').onclick = () => {
+    const panel = $('s-manual-panel');
+    if (!panel) return;
+    const willShow = panel.classList.contains('hidden');
+    panel.classList.toggle('hidden');
+    if ($('s-redetect-panel')) $('s-redetect-panel').classList.add('hidden');
+    if (willShow) {
+      try { if (K && typeof K.focusWindow === 'function') K.focusWindow(); } catch {}
+      requestAnimationFrame(() => $('sm-start')?.focus());
+    }
+  };
+}
 if ($('sm-close')) $('sm-close').onclick = () => { if ($('s-manual-panel')) $('s-manual-panel').classList.add('hidden'); };
 if ($('sm-submit')) {
   $('sm-submit').onclick = async () => {

@@ -353,7 +353,7 @@ main {
 }
 
 /* ---------- kontrol kaca ---------- */
-input, select {
+input, select, textarea {
   font: inherit;
   color: var(--text);
   background: var(--glass-input);
@@ -361,6 +361,9 @@ input, select {
   border-radius: var(--r-ctl);
   padding: 9px 12px;
   width: 100%;
+  user-select: text;
+  -webkit-user-select: text;
+  pointer-events: auto;
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
   transition: border-color 0.18s ease, background 0.18s ease;
 }
@@ -1775,6 +1778,29 @@ td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top
 .wchip.has-break::before {
   content: '↵'; font-size: 11px; font-weight: 800; color: var(--teal); margin-right: 2px;
 }
+.wchip.is-hero { font-weight: 800; letter-spacing: 0.02em; }
+.wchip.search-hit {
+  border-color: var(--teal) !important;
+  background: rgba(45, 212, 191, 0.18) !important;
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.35);
+}
+.wchip-inline-input {
+  width: auto !important; min-width: 58px; max-width: 240px;
+  padding: 4px 8px !important; font-size: 13px; font-weight: 600;
+  border: 2px solid var(--teal) !important; border-radius: 7px;
+  background: #0b1322 !important; color: #fff !important;
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.24) !important;
+}
+.w-sep {
+  display: inline-flex; align-items: center; color: var(--faint);
+  font-size: 14px; font-weight: 700; padding: 0 2px; user-select: none; pointer-events: none;
+}
+.w-line-br { flex-basis: 100%; height: 2px; pointer-events: none; }
+.wt-details { margin-top: 2px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.confirm-card { max-width: 440px; width: calc(100% - 32px); padding: 20px 22px; }
+.confirm-card h3 { margin: 0; font-size: 16px; color: #f8fafc; }
+.confirm-body { white-space: pre-line; line-height: 1.5; color: var(--muted); font-size: 13.5px; margin: 10px 0 18px; }
+.words:focus-visible { outline: 1.5px solid rgba(45, 212, 191, 0.45); outline-offset: 4px; border-radius: 10px; }
 .cap-block { display: inline-flex; flex-direction: column; align-items: center; }
 .cap-block.align-left { align-items: flex-start; }
 .cap-block.align-right { align-items: flex-end; }

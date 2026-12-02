@@ -350,7 +350,15 @@
         <button type="button" class="ghost xs" id="rd-close">Tutup</button>
       </div>
       <div class="mt-s">
-        <input id="rd-prompt" maxlength="500" placeholder="Prompt AI (opsional, mis. carilah moment viral lucu windah ngamuk yang disukai)" aria-label="Fokus topik baru">
+        <div class="row" style="gap:6px">
+          <input id="rd-prompt" type="text" maxlength="500" class="grow" placeholder="Prompt AI (opsional, mis. carilah moment viral lucu windah ngamuk yang disukai)" aria-label="Fokus topik baru">
+          <button type="button" class="ghost xs" id="rd-prompt-clear" title="Bersihkan teks prompt">×</button>
+        </div>
+        <div class="prompt-chips mt-s" id="rd-prompt-chips">
+          <button type="button" class="preset-pill" data-rdchip="Cari momen viral paling lucu dan bikin ngakak">😂 Momen Lucu</button>
+          <button type="button" class="preset-pill" data-rdchip="Cari momen streamer kaget, panik, atau ngamuk paling seru">😡 Kaget / Ngamuk</button>
+          <button type="button" class="preset-pill" data-rdchip="Cari plot twist cerita atau momen paling menegangkan">🔥 Plot Twist</button>
+        </div>
       </div>
       <div class="grid4 tight mt-s">
         <div>
@@ -438,9 +446,9 @@
         <button type="button" class="ghost xs" id="sm-close">Tutup</button>
       </div>
       <div class="row wrap mt-s">
-        <input id="sm-start" placeholder="Mulai (mis. 01:15)" style="max-width:140px">
-        <input id="sm-end" placeholder="Akhir (mis. 02:00)" style="max-width:140px">
-        <input id="sm-title" placeholder="Judul klip (opsional)" class="grow">
+        <input id="sm-start" type="text" placeholder="Mulai (mis. 01:15)" style="max-width:140px">
+        <input id="sm-end" type="text" placeholder="Akhir (mis. 02:00)" style="max-width:140px">
+        <input id="sm-title" type="text" placeholder="Judul klip (opsional)" class="grow">
         <button type="button" class="primary sm" id="sm-submit">Potong &amp; Render Klip</button>
       </div>
     </div>
@@ -713,8 +721,8 @@
               </div>
             </div>
             <div class="row wrap mt-s">
-              <input id="ed-ts-start" placeholder="Mulai MM:SS" style="max-width:125px" title="Ketik waktu awal tepat (mis. 01:20)">
-              <input id="ed-ts-end" placeholder="Akhir MM:SS" style="max-width:125px" title="Ketik waktu akhir tepat (mis. 02:05)">
+              <input id="ed-ts-start" type="text" placeholder="Mulai MM:SS" style="max-width:125px" title="Ketik waktu awal tepat (mis. 01:20)">
+              <input id="ed-ts-end" type="text" placeholder="Akhir MM:SS" style="max-width:125px" title="Ketik waktu akhir tepat (mis. 02:05)">
               <button type="button" class="ghost sm" id="ed-ts-apply">Terapkan Timestamp</button>
             </div>
             <p class="hint" id="ed-trim-hint">Ketik timestamp langsung atau klik ±2s/±5s/±10s. Subtitle &amp; preview otomatis menyesuaikan.</p>
@@ -835,14 +843,15 @@
                 </select>
               </div>
               <div>
-                <label class="lbl" for="ed-sub-linegap">Jarak Baris</label>
-                <input type="range" id="ed-sub-linegap" min="0.7" max="1.6" step="0.1" value="1.0">
+                <label class="lbl" for="ed-sub-linegap">Jarak Baris <b id="ed-sub-linegap-val">100%</b></label>
+                <input type="range" id="ed-sub-linegap" min="70" max="160" step="10" value="100">
               </div>
             </div>
             <div class="row wrap mt-s">
-              <label class="row" style="gap:6px;font-size:12px">Posisi X <input type="range" id="ed-sub-x" min="10" max="90" value="50" style="width:90px"></label>
-              <label class="row" style="gap:6px;font-size:12px">Posisi Y <input type="range" id="ed-sub-y" min="10" max="92" value="70" style="width:90px"></label>
-              <label class="row" style="gap:6px;font-size:12px">Skala <input type="range" id="ed-sub-scale" min="70" max="140" value="100" style="width:90px"><b id="ed-sub-scale-val">100%</b></label>
+              <label class="row" style="gap:6px;font-size:12px">Jarak Kata <input type="range" id="ed-sub-wordgap" min="30" max="240" step="5" value="100" style="width:95px"><b id="ed-sub-wordgap-val">100%</b></label>
+              <label class="row" style="gap:6px;font-size:12px">Posisi X <input type="range" id="ed-sub-x" min="10" max="90" value="50" style="width:85px"></label>
+              <label class="row" style="gap:6px;font-size:12px">Posisi Y <input type="range" id="ed-sub-y" min="10" max="92" value="70" style="width:85px"></label>
+              <label class="row" style="gap:6px;font-size:12px">Skala <input type="range" id="ed-sub-scale" min="70" max="140" value="100" style="width:85px"><b id="ed-sub-scale-val">100%</b></label>
             </div>
           </div>
           <div id="ed-classic-box" class="hidden mt-s">
@@ -883,23 +892,24 @@
               <button class="ghost sm" id="ed-reset" type="button">Reset semua</button>
             </div>
           </div>
-          <p class="hint"><b>Klik</b> = pilih kata &amp; lompat video · <b>2× Klik</b> (atau ketik di kotak bawah) = ubah teks · <b>Mode Pilih Banyak / Seret / Shift+Klik</b> = pilih banyak kata sekaligus.</p>
+          <p class="hint"><b>Klik</b> = pilih · <b>Seret melintasi kata</b> = blok banyak kata langsung · <b>2× Klik / Klik kata aktif / Enter</b> = edit ejaan langsung di kata (<b>Tab</b> lanjut ke kata berikutnya).</p>
           <div id="ed-word-style-bar" class="word-inspector">
             <div class="row between wrap" style="gap:8px">
               <div class="row wrap" style="gap:8px;flex:1;min-width:200px">
-                <b id="ed-ws-label" style="font-size:12.5px">Pilih kata di bawah</b>
+                <b id="ed-ws-label" style="font-size:12.5px">Pilih atau seret kata di bawah</b>
                 <input id="ed-ws-text" type="text" maxlength="60" placeholder="Edit ejaan kata aktif…" style="max-width:190px;padding:4px 8px;font-size:12.5px" disabled>
               </div>
               <div class="row wrap" style="gap:6px">
-                <button type="button" class="ghost xs" id="ed-ws-break" title="Paksa kata ini memulai baris baru (↵) di subtitle">↵ Baris Baru</button>
-                <button type="button" class="danger xs" id="ed-ws-del-one" title="Hapus kata aktif ini saja">🗑 Hapus Kata</button>
-                <button type="button" class="ghost xs" id="ed-ws-clear" title="Kembalikan teks, warna, & baris kata ini ke default">Reset kata</button>
+                <label class="row" style="gap:5px;font-size:11.5px;color:var(--muted)" title="Matikan jika ingin fokus edit teks tanpa video terus melompat"><input type="checkbox" id="ed-word-seek-on" checked> Lompat video</label>
+                <button type="button" class="ghost xs" id="ed-ws-break" title="Paksa kata memulai baris baru (↵) di subtitle [B]">↵ Baris Baru</button>
+                <button type="button" class="danger xs" id="ed-ws-del-one" title="Hapus kata aktif / terpilih [Delete]">🗑 Hapus</button>
+                <button type="button" class="ghost xs" id="ed-ws-clear" title="Kembalikan teks, warna, & baris kata ke default [0]">Reset</button>
               </div>
             </div>
             <div class="row wrap" style="gap:6px;align-items:center">
-              <button type="button" class="ghost xs" data-ws-role="hero" title="Jadikan Hero (Emas 80px Kapital)">★ Hero</button>
-              <button type="button" class="ghost xs" data-ws-role="accent" title="Warna Accent">Accent</button>
-              <button type="button" class="ghost xs" data-ws-role="danger" title="Warna Danger/Merah">Danger</button>
+              <button type="button" class="ghost xs" data-ws-role="hero" title="Jadikan Hero (Emas 80px Kapital) — mendukung banyak kata [1]">★ Hero</button>
+              <button type="button" class="ghost xs" data-ws-role="accent" title="Warna Accent — mendukung banyak kata [2]">Accent</button>
+              <button type="button" class="ghost xs" data-ws-role="danger" title="Warna Danger/Merah — mendukung banyak kata [3]">Danger</button>
               <input type="color" id="ed-ws-color" class="color-mini" value="#FFE100" title="Pilih warna bebas">
               <button type="button" class="swatch-btn" data-ws-swatch="#FFE100" style="background:#FFE100" title="Kuning Emas"></button>
               <button type="button" class="swatch-btn" data-ws-swatch="#45E0FF" style="background:#45E0FF" title="Cyan Neon"></button>
@@ -907,26 +917,34 @@
               <button type="button" class="swatch-btn" data-ws-swatch="#FF3B30" style="background:#FF3B30" title="Merah"></button>
               <button type="button" class="swatch-btn" data-ws-swatch="#FF55D4" style="background:#FF55D4" title="Pink"></button>
               <input type="checkbox" id="ed-ws-upper" class="hidden">
-              <button type="button" class="ghost xs toggle-pill" id="ed-ws-upper-btn" title="Ubah kata ini menjadi HURUF BESAR">AA KAPITAL</button>
+              <button type="button" class="ghost xs toggle-pill" id="ed-ws-upper-btn" title="Ubah kata terpilih menjadi HURUF BESAR">AA KAPITAL</button>
             </div>
-            <div class="row wrap" id="ed-ws-time-row" style="gap:6px;align-items:center">
-              <span class="hint" style="font-size:11.5px">Timing (dtk):</span>
-              <input type="number" id="ed-wt-s" step="0.05" min="0" placeholder="Mulai" style="width:74px;padding:4px 6px;font-size:12px">
-              <span class="hint">→</span>
-              <input type="number" id="ed-wt-e" step="0.05" min="0" placeholder="Akhir" style="width:74px;padding:4px 6px;font-size:12px">
-              <button type="button" class="ghost xs" data-wt-nudge="-0.1">-0.1s</button>
-              <button type="button" class="ghost xs" data-wt-nudge="-0.05">-0.05s</button>
-              <button type="button" class="ghost xs" data-wt-nudge="0.05">+0.05s</button>
-              <button type="button" class="ghost xs" data-wt-nudge="0.1">+0.1s</button>
-              <button type="button" class="ghost xs" id="ed-wt-now" title="Set waktu mulai kata ke posisi video saat ini">Dari Video</button>
-              <span class="hint">|</span>
-              <button type="button" class="ghost xs" id="ed-wt-shift-m" title="Geser semua kata -100ms">Semua -0.1s</button>
-              <button type="button" class="ghost xs" id="ed-wt-shift-p" title="Geser semua kata +100ms">Semua +0.1s</button>
+            <div class="row wrap" style="gap:6px;align-items:center">
+              <input id="ed-word-search" type="text" placeholder="🔍 Cari kata…" style="max-width:145px;padding:4px 8px;font-size:12px">
+              <input id="ed-word-replace" type="text" placeholder="Ganti jadi…" style="max-width:135px;padding:4px 8px;font-size:12px">
+              <button type="button" class="ghost xs" id="ed-word-replace-btn" title="Ganti semua kata yang cocok sekaligus">Ganti Semua</button>
+              <span class="hint" id="ed-word-search-info" style="font-size:11.5px"></span>
             </div>
+            <details class="wt-details" id="ed-ws-time-row">
+              <summary class="hint" style="cursor:pointer;font-size:11.5px">⏱ Atur Timing Presisi Per-Kata (opsional)</summary>
+              <div class="row wrap mt-s" style="gap:6px;align-items:center">
+                <input type="number" id="ed-wt-s" step="0.05" min="0" placeholder="Mulai" style="width:74px;padding:4px 6px;font-size:12px">
+                <span class="hint">→</span>
+                <input type="number" id="ed-wt-e" step="0.05" min="0" placeholder="Akhir" style="width:74px;padding:4px 6px;font-size:12px">
+                <button type="button" class="ghost xs" data-wt-nudge="-0.1">-0.1s</button>
+                <button type="button" class="ghost xs" data-wt-nudge="-0.05">-0.05s</button>
+                <button type="button" class="ghost xs" data-wt-nudge="0.05">+0.05s</button>
+                <button type="button" class="ghost xs" data-wt-nudge="0.1">+0.1s</button>
+                <button type="button" class="ghost xs" id="ed-wt-now" title="Set waktu mulai kata ke posisi video saat ini">Dari Video</button>
+                <span class="hint">|</span>
+                <button type="button" class="ghost xs" id="ed-wt-shift-m" title="Geser semua kata -100ms">Semua -0.1s</button>
+                <button type="button" class="ghost xs" id="ed-wt-shift-p" title="Geser semua kata +100ms">Semua +0.1s</button>
+              </div>
+            </details>
           </div>
           <div class="bulk-bar" id="ed-bulk-bar">
             <div class="row wrap" style="gap:6px">
-              <button type="button" class="ghost xs" id="ed-bulk-toggle" title="Aktifkan lalu klik atau seret melintasi kata untuk memilih banyak">☑ Mode Pilih Banyak</button>
+              <button type="button" class="ghost xs" id="ed-bulk-toggle" title="Kunci mode klik-tambah (selain seret langsung di kata)">☑ Tambah Satu-Satu</button>
               <button type="button" class="ghost xs" id="ed-bulk-sentence" title="Pilih seluruh kata dalam 1 kalimat di sekitar kata aktif">Pilih 1 Kalimat</button>
               <button type="button" class="ghost xs" id="ed-bulk-all">Semua</button>
               <button type="button" class="ghost xs" id="ed-bulk-clear">Batal</button>
@@ -939,11 +957,11 @@
               <button type="button" class="ghost xs" id="ed-bulk-sp-game" title="Tandai sebagai dialog Karakter Game">🎮 Game</button>
             </div>
           </div>
-          <div class="words" id="ed-words"></div>
+          <div class="words" id="ed-words" tabindex="0" aria-label="Daftar kata subtitle (panah kiri/kanan pilih, Enter edit, seret untuk blok banyak)"></div>
         </div>
         <div class="panel">
           <h2>Judul hook 3 detik awal</h2>
-          <input id="ed-title" maxlength="100" aria-label="Judul hook">
+          <input id="ed-title" type="text" maxlength="100" aria-label="Judul hook">
           <div class="row between mt">
             <label class="switch"><input type="checkbox" id="ed-title-ov"><span class="sw"></span>Tampilkan di 3 detik awal</label>
             <button class="ghost sm" id="ed-regen">Buat 3 pilihan dengan AI</button>
@@ -971,8 +989,8 @@
               <span id="th-placeholder" class="hint">Klik <b>AI Director: 3 Variasi</b>, <b>Auto Frame</b>, atau <b>Frame Video Ini</b>.</span>
             </div>
             <div class="thumb-controls">
-              <div><label class="lbl" for="th-title">Judul thumbnail (2–4 kata punchy)</label><input id="th-title" placeholder="HANCUR *TOTAL*?"></div>
-              <div><label class="lbl" for="th-badge">Badge pojok (opsional)</label><input id="th-badge" placeholder="VIRAL / PLOT TWIST"></div>
+              <div><label class="lbl" for="th-title">Judul thumbnail (2–4 kata punchy)</label><input id="th-title" type="text" placeholder="HANCUR *TOTAL*?"></div>
+              <div><label class="lbl" for="th-badge">Badge pojok (opsional)</label><input id="th-badge" type="text" placeholder="VIRAL / PLOT TWIST"></div>
               <div class="grid2 tight">
                 <div>
                   <label class="lbl" for="th-tpl">Archetype Komposisi (10 Gaya)</label>
@@ -1485,6 +1503,17 @@
     <div class="wl-foot">
       <button type="button" class="primary wl-enter" id="wl-enter" disabled>Klik YouTube atau Saweria dulu</button>
       <button type="button" class="wl-skip" id="wl-skip" disabled>Sudah subscribe? Lanjut dalam 5d…</button>
+    </div>
+  </div>
+</div>
+
+<div id="ui-confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ui-confirm-title">
+  <div class="modal-card confirm-card">
+    <h3 id="ui-confirm-title">Konfirmasi</h3>
+    <p id="ui-confirm-body" class="confirm-body"></p>
+    <div class="row" style="justify-content:flex-end;gap:8px">
+      <button type="button" class="ghost sm" id="ui-confirm-cancel">Batal</button>
+      <button type="button" class="primary sm" id="ui-confirm-ok">Lanjutkan</button>
     </div>
   </div>
 </div>

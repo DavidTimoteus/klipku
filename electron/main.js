@@ -277,6 +277,14 @@ ipcMain.handle('backend:log', (e) => {
   assertTrustedSender(e);
   return lastLog.join('');
 });
+ipcMain.handle('win:focus', (e) => {
+  assertTrustedSender(e);
+  if (mainWin && !mainWin.isDestroyed()) {
+    try { mainWin.focus(); } catch {}
+    try { mainWin.webContents.focus(); } catch {}
+  }
+  return { ok: true };
+});
 ipcMain.handle('shell:openPath', (e, p) => {
   assertTrustedSender(e);
   const check = validateSafeOpenPath(p, allowedOpenRoots(), { allowAnyDir: true });

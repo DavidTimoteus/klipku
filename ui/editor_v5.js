@@ -138,10 +138,15 @@
     if ($('ed-sub-scale-val')) $('ed-sub-scale-val').textContent = `${sc}%`;
     const lines = Number(sp.lines || 1);
     const wpl = Number(sp.words_per_line || 0);
+    const lgPct = Math.round((sp.line_gap != null ? sp.line_gap : 1.0) * 100);
+    const wgPct = Math.round((sp.word_gap != null ? sp.word_gap : 1.0) * 100);
     if ($('ed-sub-lines')) $('ed-sub-lines').value = String(lines);
     if ($('ed-sub-wpl')) $('ed-sub-wpl').value = String(wpl);
     if ($('ed-sub-align')) $('ed-sub-align').value = sp.align || 'center';
-    if ($('ed-sub-linegap')) $('ed-sub-linegap').value = String(sp.line_gap != null ? sp.line_gap : 1.0);
+    if ($('ed-sub-linegap')) $('ed-sub-linegap').value = String(lgPct);
+    if ($('ed-sub-linegap-val')) $('ed-sub-linegap-val').textContent = `${lgPct}%`;
+    if ($('ed-sub-wordgap')) $('ed-sub-wordgap').value = String(wgPct);
+    if ($('ed-sub-wordgap-val')) $('ed-sub-wordgap-val').textContent = `${wgPct}%`;
     const curPreset = `${lines}x${wpl}`;
     document.querySelectorAll('#ed-sub-layout-presets [data-sub-preset]').forEach((b) => {
       b.classList.toggle('on', b.dataset.subPreset === curPreset);
@@ -159,7 +164,8 @@
   if ($('ed-sub-lines')) $('ed-sub-lines').onchange = () => _setSubPos({ lines: Number($('ed-sub-lines').value) || 1 });
   if ($('ed-sub-wpl')) $('ed-sub-wpl').onchange = () => _setSubPos({ words_per_line: Number($('ed-sub-wpl').value) || 0 });
   if ($('ed-sub-align')) $('ed-sub-align').onchange = () => _setSubPos({ align: $('ed-sub-align').value || 'center' });
-  if ($('ed-sub-linegap')) $('ed-sub-linegap').oninput = () => _setSubPos({ line_gap: Number($('ed-sub-linegap').value) || 1.0 });
+  if ($('ed-sub-linegap')) $('ed-sub-linegap').oninput = () => _setSubPos({ line_gap: Number($('ed-sub-linegap').value) / 100 });
+  if ($('ed-sub-wordgap')) $('ed-sub-wordgap').oninput = () => _setSubPos({ word_gap: Number($('ed-sub-wordgap').value) / 100 });
   document.querySelectorAll('#ed-sub-layout-presets [data-sub-preset]').forEach((btn) => {
     btn.onclick = () => {
       const [ln, wp] = btn.dataset.subPreset.split('x').map(Number);
@@ -561,10 +567,41 @@
   // ---------- 12. Paket B: Panel "Cari Momen Lain (AI)" di Galeri Sesi ----------
   if ($('s-redetect-btn')) {
     $('s-redetect-btn').onclick = () => {
-      if ($('s-redetect-panel')) $('s-redetect-panel').classList.toggle('hidden');
+      const panel = $('s-redetect-panel');
+      if (!panel) return;
+      const willShow = panel.classList.contains('hidden');
+      panel.classList.toggle('hidden');
       if ($('s-manual-panel')) $('s-manual-panel').classList.add('hidden');
+      if (willShow) {
+        try { if (typeof K !== 'undefined' && K && typeof K.focusWindow === 'function') K.focusWindow(); } catch {}
+        requestAnimationFrame(() => {
+          const inp = $('rd-prompt');
+          if (inp) { inp.disabled = false; inp.readOnly = false; inp.focus(); inp.select(); }
+        });
+      }
     };
   }
+  if ($('rd-prompt')) {
+    $('rd-prompt').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        $('rd-submit')?.click();
+      }
+    });
+  }
+  if ($('rd-prompt-clear')) {
+    $('rd-prompt-clear').onclick = () => {
+      const inp = $('rd-prompt');
+      if (inp) { inp.value = ''; inp.focus(); }
+    };
+  }
+  document.querySelectorAll('#rd-prompt-chips [data-rdchip]').forEach((btn) => {
+    btn.onclick = () => {
+      const inp = $('rd-prompt');
+      if (inp) { inp.value = btn.dataset.rdchip || ''; inp.focus(); }
+      toast('Contoh prompt AI diisikan — silakan ubah sesuai keinginan!');
+    };
+  });
   if ($('rd-close')) $('rd-close').onclick = () => $('s-redetect-panel')?.classList.add('hidden');
   if ($('rd-compile')) {
     $('rd-compile').onchange = () => {
@@ -637,11 +674,18 @@
     };
   }
 
-  // ---------- 14. Paket D1: Zero-Lag Delegated Word Selection, Drag-Select & Bulk Delete ----------
+  // ---------- 14. Paket D1: Studio Word Editor v2 (Natural Lasso, Inline Edit, Tab-Next & Batch Styling) ----------
   let _bulkMode = false;
   let _lastAnchorPos = -1;
   let _dragBulk = null;
+  let _dragPending = null;
+  let _activeInlineInput = null;
   window._bulkSelected = new Set();
+  window.edRecordWordMutation = () => { markDirty(); _pushUndoSnapshot(); };
+
+  function _wordSeekEnabled() {
+    return $('ed-word-seek-on') ? Boolean($('ed-word-seek-on').checked) : true;
+  }
 
   function _syncBulkCounter() {
     const cnt = $('ed-bulk-count');
@@ -650,6 +694,7 @@
       cnt.classList.toggle('has-sel', window._bulkSelected.size > 0);
     }
     if ($('ed-bulk-toggle')) $('ed-bulk-toggle').classList.toggle('on', _bulkMode);
+    if (typeof window._syncWordStyleBar === 'function') window._syncWordStyleBar();
   }
   function _clearBulkSelection() {
     const oldKeys = [...window._bulkSelected];
@@ -663,7 +708,6 @@
     const a = Math.min(_dragBulk.anchor, targetPos);
     const b = Math.max(_dragBulk.anchor, targetPos);
     const changed = new Set();
-    // Pulihkan snapshot sebelum drag agar geser balik tidak meninggalkan sisa pilihan
     for (const k of window._bulkSelected) {
       if (!_dragBulk.base.has(k)) { window._bulkSelected.delete(k); changed.add(k); }
     }
@@ -679,12 +723,94 @@
     _syncBulkCounter();
     if (changed.size && typeof window.patchWordChips === 'function') window.patchWordChips([...changed]);
   }
+
+  function _closeInlineEdit({ commit = true, nextStep = 0 } = {}) {
+    if (!_activeInlineInput) return;
+    const { inp, chip, pos, w, origVal } = _activeInlineInput;
+    _activeInlineInput = null;
+    const key = String(w.i);
+    if (commit) {
+      const nv = inp.value;
+      if (nv !== origVal) {
+        _pushUndoSnapshot();
+        if (nv === w.orig) delete ED.overrides[key];
+        else ED.overrides[key] = nv;
+        markDirty();
+      }
+    }
+    if (inp.parentNode) inp.replaceWith(chip);
+    if (typeof window.patchWordChips === 'function') window.patchWordChips([key]);
+    if (typeof window._syncWordStyleBar === 'function') window._syncWordStyleBar();
+    drawOverlay();
+    const list = ED.words || [];
+    if (nextStep !== 0) {
+      const npos = pos + nextStep;
+      if (npos >= 0 && npos < list.length) {
+        openInlineWordEdit(npos);
+        return;
+      }
+    }
+    requestAnimationFrame(() => { try { $('ed-words')?.focus({ preventScroll: true }); } catch {} });
+  }
+
+  function openInlineWordEdit(pos) {
+    const box = $('ed-words');
+    const list = ED.words || [];
+    if (!box || pos < 0 || pos >= list.length) return;
+    if (_activeInlineInput) {
+      if (_activeInlineInput.pos === pos) { _activeInlineInput.inp.focus(); return; }
+      _closeInlineEdit({ commit: true });
+    }
+    if (typeof window.selectWordByPos === 'function') window.selectWordByPos(pos, { seek: false });
+    const chip = box.querySelector(`.wchip[data-pos="${pos}"]`);
+    const w = list[pos];
+    if (!chip || !w) return;
+    const key = String(w.i);
+    const curVal = ED.overrides[key] ?? w.orig;
+    const inp = el('input', {
+      type: 'text',
+      class: 'wchip-inline-input',
+      value: curVal,
+      maxlength: '60',
+      'aria-label': `Edit kata ${curVal}`,
+    });
+    inp.style.width = `${Math.max(70, Math.min(220, curVal.length * 10 + 28))}px`;
+    chip.replaceWith(inp);
+    _activeInlineInput = { inp, chip, pos, w, origVal: curVal };
+    inp.oninput = () => {
+      inp.style.width = `${Math.max(70, Math.min(220, inp.value.length * 10 + 28))}px`;
+      if (inp.value === w.orig) delete ED.overrides[key];
+      else ED.overrides[key] = inp.value;
+      if ($('ed-ws-text')) $('ed-ws-text').value = inp.value;
+      drawOverlay();
+    };
+    inp.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); _closeInlineEdit({ commit: true }); }
+      else if (ev.key === 'Tab') { ev.preventDefault(); ev.stopPropagation(); _closeInlineEdit({ commit: true, nextStep: ev.shiftKey ? -1 : 1 }); }
+      else if (ev.key === 'Escape') {
+        ev.preventDefault(); ev.stopPropagation();
+        if (curVal === w.orig) delete ED.overrides[key];
+        else ED.overrides[key] = curVal;
+        _closeInlineEdit({ commit: false });
+      }
+    });
+    inp.addEventListener('blur', () => {
+      if (_activeInlineInput && _activeInlineInput.inp === inp) _closeInlineEdit({ commit: true });
+    });
+    inp.focus();
+    inp.select();
+  }
+  window._openInlineWordEdit = openInlineWordEdit;
+
   const wordsBox = $('ed-words');
   if (wordsBox) {
     wordsBox.addEventListener('pointerdown', (ev) => {
+      if (ev.target && ev.target.closest('.wchip-inline-input')) return;
+      if (_activeInlineInput) _closeInlineEdit({ commit: true });
       const chip = ev.target && ev.target.closest('.wchip');
       if (!chip) return;
       ev.preventDefault();
+      wordsBox.focus({ preventScroll: true });
       const pos = Number(chip.dataset.pos);
       const key = String(chip.dataset.i);
       const list = ED.words || [];
@@ -711,26 +837,128 @@
         if (typeof window.patchWordChips === 'function') window.patchWordChips([key]);
         return;
       }
+      _dragPending = { anchor: pos, key, wasActive: ED.selectedWordIdx != null && String(ED.selectedWordIdx) === key && window._bulkSelected.size === 0 };
       _lastAnchorPos = pos;
-      if (typeof window.selectWordByPos === 'function') window.selectWordByPos(pos, { seek: true });
     });
     wordsBox.addEventListener('pointermove', (ev) => {
-      if (!_dragBulk || !(ev.buttons & 1)) return;
+      if (!(ev.buttons & 1)) return;
       const elAt = document.elementFromPoint(ev.clientX, ev.clientY);
       const chip = elAt && elAt.closest && elAt.closest('.wchip');
       if (!chip || !wordsBox.contains(chip)) return;
       const pos = Number(chip.dataset.pos);
-      if (Number.isInteger(pos)) _applyDragRange(pos);
+      if (!Number.isInteger(pos)) return;
+      if (_dragPending && pos !== _dragPending.anchor) {
+        _dragBulk = { anchor: _dragPending.anchor, action: 'add', base: new Set() };
+        _dragPending = null;
+      }
+      if (_dragBulk) _applyDragRange(pos);
     });
     wordsBox.addEventListener('dblclick', (ev) => {
       const chip = ev.target && ev.target.closest('.wchip');
       if (!chip) return;
       const pos = Number(chip.dataset.pos);
-      if (typeof window.selectWordByPos === 'function') window.selectWordByPos(pos, { seek: false });
-      const inp = $('ed-ws-text');
-      if (inp) { inp.disabled = false; inp.focus(); inp.select(); }
+      if (Number.isInteger(pos)) openInlineWordEdit(pos);
     });
-    window.addEventListener('pointerup', () => { _dragBulk = null; });
+    wordsBox.addEventListener('keydown', (ev) => {
+      if (ev.target && ev.target.closest('.wchip-inline-input')) return;
+      const list = ED.words || [];
+      if (!list.length) return;
+      let curPos = list.findIndex((x) => String(x.i) === String(ED.selectedWordIdx));
+      if (curPos < 0) curPos = 0;
+      if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        const nextPos = Math.max(0, Math.min(list.length - 1, curPos + (ev.key === 'ArrowRight' ? 1 : -1)));
+        if (ev.shiftKey) {
+          const a = Math.min(_lastAnchorPos >= 0 ? _lastAnchorPos : curPos, nextPos);
+          const b = Math.max(_lastAnchorPos >= 0 ? _lastAnchorPos : curPos, nextPos);
+          window._bulkSelected.clear();
+          for (let k = a; k <= b; k++) window._bulkSelected.add(String(list[k].i));
+          _syncBulkCounter();
+          if (typeof window.patchWordChips === 'function') window.patchWordChips();
+        } else {
+          _clearBulkSelection();
+          _lastAnchorPos = nextPos;
+        }
+        if (typeof window.selectWordByPos === 'function') window.selectWordByPos(nextPos, { seek: _wordSeekEnabled() });
+        boxScrollActiveWord(wordsBox, nextPos);
+      } else if (ev.key === 'Enter' || ev.key === 'F2') {
+        ev.preventDefault();
+        openInlineWordEdit(curPos);
+      } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
+        ev.preventDefault();
+        $('ed-ws-del-one')?.click();
+      } else if (ev.key.toLowerCase() === 'b') {
+        ev.preventDefault();
+        $('ed-ws-break')?.click();
+      } else if (ev.key === ' ') {
+        ev.preventDefault();
+        $('ed-play')?.click();
+      } else if (ev.key === '1') {
+        ev.preventDefault(); window._applyWordStyleBatch?.({ role: 'hero', color: undefined });
+      } else if (ev.key === '2') {
+        ev.preventDefault(); window._applyWordStyleBatch?.({ role: 'accent', color: undefined });
+      } else if (ev.key === '3') {
+        ev.preventDefault(); window._applyWordStyleBatch?.({ role: 'danger', color: undefined });
+      } else if (ev.key === '0') {
+        ev.preventDefault(); window._applyWordStyleBatch?.(null);
+      }
+    });
+    window.addEventListener('pointerup', () => {
+      if (_dragPending) {
+        const pend = _dragPending;
+        _dragPending = null;
+        if (window._bulkSelected.size > 0) _clearBulkSelection();
+        if (pend.wasActive) openInlineWordEdit(pend.anchor);
+        else if (typeof window.selectWordByPos === 'function') window.selectWordByPos(pend.anchor, { seek: _wordSeekEnabled() });
+      }
+      _dragBulk = null;
+    });
+  }
+  function boxScrollActiveWord(box, pos) {
+    const ch = box && box.querySelector(`.wchip[data-pos="${pos}"]`);
+    if (ch && typeof ch.scrollIntoView === 'function') ch.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  if ($('ed-word-search')) {
+    $('ed-word-search').oninput = () => {
+      const q = ($('ed-word-search').value || '').trim().toLowerCase();
+      if (typeof window.patchWordChips === 'function') window.patchWordChips();
+      const hits = q ? document.querySelectorAll('#ed-words .wchip.search-hit').length : 0;
+      if ($('ed-word-search-info')) {
+        $('ed-word-search-info').textContent = q ? (hits ? `${hits} kata cocok` : 'Tidak ada yang cocok') : '';
+      }
+    };
+  }
+  if ($('ed-word-replace-btn')) {
+    $('ed-word-replace-btn').onclick = () => {
+      const q = ($('ed-word-search')?.value || '').trim();
+      const rep = ($('ed-word-replace')?.value ?? '');
+      if (!q) return toast('Ketik kata yang ingin dicari di kotak 🔍 Cari kata dulu.', true);
+      const qLow = q.toLowerCase();
+      const list = ED.words || [];
+      const changed = [];
+      list.forEach((w) => {
+        const key = String(w.i);
+        const cur = ED.overrides[key] ?? w.orig;
+        if (cur.toLowerCase().includes(qLow)) changed.push(key);
+      });
+      if (!changed.length) return toast(`Tidak ditemukan kata "${q}".`, true);
+      _pushUndoSnapshot();
+      const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      list.forEach((w) => {
+        const key = String(w.i);
+        const cur = ED.overrides[key] ?? w.orig;
+        if (cur.toLowerCase().includes(qLow)) {
+          const next = cur.replace(rx, rep).trim();
+          if (next === w.orig) delete ED.overrides[key];
+          else ED.overrides[key] = next;
+        }
+      });
+      markDirty();
+      if (typeof window.patchWordChips === 'function') window.patchWordChips(changed);
+      if (typeof window._syncWordStyleBar === 'function') window._syncWordStyleBar();
+      drawOverlay();
+      toast(`${changed.length} kata "${q}" diganti.`);
+    };
   }
   if ($('ed-bulk-toggle')) {
     $('ed-bulk-toggle').onclick = () => {
@@ -1108,14 +1336,14 @@
     const k = _draftKey();
     if (k) { try { localStorage.removeItem(k); } catch {} }
   }
-  function _checkDraftRecovery() {
+  async function _checkDraftRecovery() {
     const k = _draftKey();
     if (!k) return;
     try {
       const saved = localStorage.getItem(k);
       const cur = _captureEdState();
       if (saved && cur && saved !== cur) {
-        if (confirm('Ditemukan draf editan yang belum tersimpan dari sesi sebelumnya. Pulihkan draf ini?')) {
+        if (await window.uiConfirm('Ditemukan draf editan yang belum tersimpan dari sesi sebelumnya. Pulihkan draf ini?', { title: 'Pulihkan Draf Editan?', okText: 'Pulihkan' })) {
           _applyEdState(saved);
           toast('Draf editan berhasil dipulihkan.');
         } else {

@@ -1051,6 +1051,53 @@ def test_t31_round2_tracking_cutout_whisper_sha_disk_and_leases():
     print("[PASS] T31: V-04 refine_cut skip, V-07 Whisper SHA-256, V-08 ONNX lease, V-11 disk guard & §14.4 leases OK")
 
 
+def test_t32_ui_confirm_word_gap_and_studio_word_editor():
+    import re
+    import captions
+    import subtitle_v2
+
+    # 1. Zero Win32 confirm() / alert() calls in ui/*.js + uiConfirm modal & win:focus IPC
+    ui_dir = ROOT / "ui"
+    for jf in sorted(ui_dir.glob("*.js")):
+        txt = jf.read_text(encoding="utf-8")
+        hits = re.findall(r"(?<![.\w])(?:window\.)?(?:confirm|alert)\s*\(", txt)
+        assert not hits, f"Win32 confirm()/alert() still present in {jf.name}: {hits}"
+
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+    ed_js = (ui_dir / "editor_v5.js").read_text(encoding="utf-8")
+    main_js = (ROOT / "electron" / "main.js").read_text(encoding="utf-8")
+    preload_js = (ROOT / "electron" / "preload.js").read_text(encoding="utf-8")
+
+    assert "window.uiConfirm" in app_js
+    assert "win:focus" in main_js and "focusWindow" in preload_js
+    for req_id in (
+        "ui-confirm-modal", "rd-prompt-chips", "rd-prompt-clear",
+        "ed-sub-wordgap", "ed-sub-wordgap-val", "ed-sub-linegap-val",
+        "ed-word-search", "ed-word-replace", "ed-word-replace-btn", "ed-word-seek-on",
+    ):
+        assert f'id="{req_id}"' in html, f"DOM ID v6.1 hilang: {req_id}"
+    assert "getTargetWordKeys" in app_js and "wchip-inline-input" in ed_js
+
+    # 2. Word-Gap 1:1 Backend Parity (gloss_v2 + motion_v3 & ass_v2)
+    theme = subtitle_v2.load_theme("kacaunk")
+    group = [
+        {"orig_idx": 0, "t": "kata", "s": 0.0, "e": 0.5},
+        {"orig_idx": 1, "t": "dua", "s": 0.5, "e": 1.0},
+    ]
+    a_tight, *_ = subtitle_v2._prepare_chunk_sprites(group, 1080, 1920, 1240, theme, {}, {"word_gap": 0.4})
+    a_wide, *_ = subtitle_v2._prepare_chunk_sprites(group, 1080, 1920, 1240, theme, {}, {"word_gap": 2.0})
+    dx_tight = a_tight[1]["cx"] - a_tight[0]["cx"]
+    dx_wide = a_wide[1]["cx"] - a_wide[0]["cx"]
+    assert dx_wide - dx_tight >= 25.0, f"word_gap mismatch: dx_tight={dx_tight}, dx_wide={dx_wide}"
+
+    words = [{"t": "kata", "s": 0.0, "e": 0.5}, {"t": "dua", "s": 0.5, "e": 1.0}]
+    ass_tight = captions.build_ass(words, 0.0, 2.0, 1080, 1920, theme_id="kacaunk", sub_pos={"word_gap": 0.4})
+    ass_wide = captions.build_ass(words, 0.0, 2.0, 1080, 1920, theme_id="kacaunk", sub_pos={"word_gap": 2.0})
+    assert ass_tight != ass_wide and "{\\fs" in ass_tight and "{\\fs" in ass_wide
+    print(f"[PASS] T32: Zero Win32 confirm(), win:focus IPC, word_gap 1:1 parity (dx {dx_tight:.1f} -> {dx_wide:.1f}), & Studio Word Editor v2 OK")
+
+
 if __name__ == "__main__":
     for fn in (
         test_t1_t2_t3_four_layer_hard_exclusion,
@@ -1073,6 +1120,7 @@ if __name__ == "__main__":
         test_t29_cloud_cpu_modules_and_profile_api,
         test_t30_cgroup_ram_awareness_total_ram_and_dynamic_current,
         test_t31_round2_tracking_cutout_whisper_sha_disk_and_leases,
+        test_t32_ui_confirm_word_gap_and_studio_word_editor,
     ):
         fn()
-    print("\nALL MASTER BLUEPRINT v6 + CLOUD-CPU ROUND-2 TESTS (T1-T31) PASSED!")
+    print("\nALL MASTER BLUEPRINT v6.1 + CLOUD-CPU TESTS (T1-T32) PASSED!")

@@ -72,9 +72,22 @@ def _format_ass_word(x: dict, is_active: bool, st: dict, base: str, hi: str, siz
     return f"{{{tags}}}{shown}{{\\rCap}}"
 
 
+def _ass_word_sep(word_gap: float | None, size: int) -> str:
+    """Bangun pemisah spasi antar-kata ASS yang skalanya mengikuti word_gap."""
+    try:
+        wg = max(0.30, min(2.40, float(word_gap if word_gap is not None else 1.0)))
+    except (TypeError, ValueError):
+        wg = 1.0
+    if abs(wg - 1.0) < 0.04:
+        return " "
+    sp_fs = max(4, min(320, round(size * wg)))
+    return f"{{\\fs{sp_fs}}} {{\\rCap}}"
+
+
 def build_ass(words, clip_start, clip_end, width, height, style=None, overrides=None, positions=None,
               subtitles=True, title=None, title_y=0.10, watermark_text="", watermark_pos="tr",
-              watermark_opacity=0.85, segments=None, word_styles=None, theme_id=None, censor_enabled=False):
+              watermark_opacity=0.85, segments=None, word_styles=None, theme_id=None, censor_enabled=False,
+              sub_pos=None):
     """words: transkrip penuh [{t,s,e}]. Kembalikan teks file ASS untuk satu klip.
 
     positions: [(s, e, y)] posisi vertikal caption (0..1) per rentang waktu klip.
@@ -148,6 +161,7 @@ def build_ass(words, clip_start, clip_end, width, height, style=None, overrides=
             import subtitle_v2
             theme = subtitle_v2.load_theme(theme_id)
         offset = 0.0
+        sep = _ass_word_sep((sub_pos or {}).get("word_gap"), size)
         max_w = max(1, int((theme["timing"]["maxWordsPerChunk"] if theme else st["words_per_line"]) or 3))
         for seg_s, seg_e in segs:
             seg_dur = max(0.0, seg_e - seg_s)
@@ -179,7 +193,7 @@ def build_ass(words, clip_start, clip_end, width, height, style=None, overrides=
                     if e <= s:
                         continue
                     parts = [_format_ass_word(x, k == wi, st, base, hi, size, word_styles, theme) for k, x in enumerate(g)]
-                    text = " ".join(parts)
+                    text = sep.join(parts)
                     lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Cap,,0,0,0,,{{\\pos({width // 2},{y_at(s)})}}{text}")
             offset = seg_end_out
     return head + "\n".join(lines) + "\n"
