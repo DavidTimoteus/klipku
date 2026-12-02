@@ -420,7 +420,8 @@ def _watermark_overlay(graph: str, wm_idx: int, W: int, H: int, wm: dict) -> tup
 
 def _ass_overlay(graph: str, base_label: str, out_lbl: str, clip: dict, words, W: int, H: int,
                  work: Path, style, wm: dict, cap_pos, segs, overrides: dict, word_styles: dict,
-                 sub_engine: str, sub_theme: str, subs_in_ass: bool, censor_on: bool, preview: bool) -> str:
+                 sub_engine: str, sub_theme: str, subs_in_ass: bool, censor_on: bool, preview: bool,
+                 sub_motion: str = "kacaunk_duo_alt") -> str:
     ass = work / ("captions.ass" if preview else f"clip_{clip['id']}.ass")
     ass.write_text(
         build_ass(words, float(clip["start_s"]), float(clip["end_s"]), W, H, style=style, overrides=overrides,
@@ -429,7 +430,7 @@ def _ass_overlay(graph: str, base_label: str, out_lbl: str, clip: dict, words, W
                   watermark_text=(wm.get("text", "").strip() if wm.get("mode") == "text" else ""),
                   watermark_pos=wm.get("position", "tr"), watermark_opacity=float(wm.get("opacity", 0.85)),
                   segments=segs, word_styles=word_styles, theme_id=(sub_theme if sub_engine == "ass_v2" else None),
-                  censor_enabled=censor_on, sub_pos=_json_obj(clip.get("sub_pos"))),
+                  censor_enabled=censor_on, sub_pos=_json_obj(clip.get("sub_pos")), motion_preset=sub_motion),
         encoding="utf-8",
     )
     fontsdir = f":fontsdir={rel_filter_path(FONTS, work)}" if FONTS.exists() else ""
@@ -496,6 +497,22 @@ def _overlay_config(clip: dict, wm: dict, st_global: dict) -> dict:
     }
 
 
+def _gaming_caption_positions(clip: dict, cap_pos, theme_id: str):
+    if not cap_pos or clip.get("format") != "gaming916":
+        return cap_pos
+    gc = _json_obj(clip.get("gaming_crop"))
+    if gc.get("placement") == "pip":
+        return cap_pos
+    import subtitle_v2
+    th = subtitle_v2.load_theme(theme_id)
+    off = float((th.get("layout") or {}).get("gamingSplitOffset", 0.08))
+    swap = bool(gc.get("swap"))
+    return [
+        (ps, pe, (max(0.12, round(py - off, 4)) if swap else min(0.88, round(py + off, 4))) if py is not None else None)
+        for ps, pe, py in cap_pos
+    ]
+
+
 def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_pos, segs, preview=False, preview_t=None,
                   seg_offsets: list[float] | None = None):
     import subtitle_v2
@@ -503,6 +520,7 @@ def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_
 
     wm = watermark or {}
     cfg = _overlay_config(clip, wm, _render_settings())
+    cap_pos_eff = _gaming_caption_positions(clip, cap_pos, cfg["sub_theme"])
     graph, base_label, extra_inputs, next_idx = _watermark_overlay(graph, wm_idx, W, H, wm)
     beep_windows: list[tuple[float, float]] = []
 
@@ -514,20 +532,21 @@ def overlay_graph(graph, wm_idx, clip, words, W, H, work, style, watermark, cap_
     if cfg["need_ass"]:
         out_lbl = "baseass" if cfg["use_gloss"] else "v"
         subs_ass = cfg["subs"] and not cfg["use_gloss"]
-        graph = _ass_overlay(graph, base_label, out_lbl, clip, words, W, H, work, style, wm, cap_pos, segs,
+        graph = _ass_overlay(graph, base_label, out_lbl, clip, words, W, H, work, style, wm, cap_pos_eff, segs,
                              cfg["overrides"], cfg["word_styles"], cfg["sub_engine"], cfg["sub_theme"],
-                             subs_ass, cfg["censor_on"], preview)
+                             subs_ass, cfg["censor_on"], preview, sub_motion=cfg["sub_motion"])
         base_label = out_lbl
         if subs_ass and cfg["censor_on"]:
+            th_ass = subtitle_v2.load_theme(cfg["sub_theme"])
             _, beep_windows, _ = subtitle_v2.collect_words(
-                words, segs, cfg["overrides"], 3, subtitle_v2.load_theme(cfg["sub_theme"]), True,
-                seg_offsets=seg_offsets,
+                words, segs, cfg["overrides"], int((th_ass.get("timing") or {}).get("maxWordsPerChunk", 4)), th_ass, True,
+                seg_offsets=seg_offsets, preset=cfg["sub_motion"], width=W, height=H, sub_pos=cfg["sub_pos"],
             )
 
     if cfg["use_gloss"]:
         graph, gloss_in, beep_windows = _gloss_overlay(graph, base_label, next_idx, words, segs, W, H, work,
                                                        cfg["sub_theme"], cfg["overrides"], cfg["word_styles"],
-                                                       cap_pos, style, cfg["censor_on"], preview, preview_t,
+                                                       cap_pos_eff, style, cfg["censor_on"], preview, preview_t,
                                                        motion_preset=cfg["sub_motion"],
                                                        word_timings=cfg["word_timings"], sub_pos=cfg["sub_pos"],
                                                        word_speakers=cfg["word_speakers"],

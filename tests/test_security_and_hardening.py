@@ -614,7 +614,7 @@ def test_r15_round2_cidr_hardening_container_lockfile_and_ci_ubuntu():
     lock = json.loads((ROOT / "assets.lock.json").read_text(encoding="utf-8"))["assets"]
     for key in ("silueta_onnx", "yunet_face_onnx", "whisper_small_model_bin",
                 "font_poppins_extrabold", "font_anton_regular", "font_bebasneue_regular",
-                "font_archivoblack_regular", "docker_python_base"):
+                "font_archivoblack_regular", "font_arimo_italic", "docker_python_base"):
         assert key in lock, f"assets.lock.json missing {key}"
 
     # R-02 & V-13: CI Ubuntu 24.04 job & zero unpinned @vN GitHub Actions

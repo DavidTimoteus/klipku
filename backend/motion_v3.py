@@ -22,6 +22,12 @@ DT = 1.0 / FPS
 DUO_PRESETS = {"kacaunk_duo_alt", "kacaunk_duo_progressive", "kacaunk_duo_swap"}
 
 MOTION_PRESETS = {
+    "kacaunk_ori_1line": {
+        "id": "kacaunk_ori_1line",
+        "name": "Kacaunk Ori 1-Baris (Karaoke 4–5 Kata)",
+        "desc": "Gaya @kacaunk asli: 1 baris 4–5 kata utuh, 0° miring, pop dari bawah 0.75x→1.14x→1.07x + reflow inline.",
+        "max_words": 5,
+    },
     "kacaunk_duo_alt": {
         "id": "kacaunk_duo_alt",
         "name": "Kacaunk Duo 2-Kata (Kuning ↔ Putih)",
@@ -139,14 +145,48 @@ def _split_sprites_into_rows(base_sprites: list[Image.Image], max_line_w: int, w
     return _wrap_single_line_rows(base_sprites, max_line_w, word_gap, breaks)
 
 
+def _layout_w(idx: int, im: Image.Image, slot_widths: list[float] | None) -> float:
+    return float(slot_widths[idx]) if (slot_widths is not None and 0 <= idx < len(slot_widths)) else float(im.width)
+
+
+def _row_cx_offset(im: Image.Image, slot_w: float, idx: int, ink_cxs: list[float] | None) -> float:
+    if ink_cxs is not None and 0 <= idx < len(ink_cxs):
+        return (im.width / 2.0) - float(ink_cxs[idx]) + (slot_w / 2.0)
+    return slot_w / 2.0
+
+
+def _chunk_rows(base_sprites: list[Image.Image], max_line_w: int, word_gap: int,
+                max_lines: int, words_per_line: int, line_breaks: set[int] | None, force_single_row: bool):
+    if force_single_row and not line_breaks:
+        return [[(i, im) for i, im in enumerate(base_sprites)]] if base_sprites else []
+    return _split_sprites_into_rows(base_sprites, max_line_w, word_gap, max_lines, words_per_line, line_breaks)
+
+
+def _row_raw_left(align: str, target_cx: float, block_w: float, rw: float) -> float:
+    if align == "left":
+        return target_cx - block_w / 2.0
+    return (target_cx + block_w / 2.0 - rw) if align == "right" else (target_cx - rw / 2.0)
+
+
+def _row_cy(cur_y: int, rh: int, im: Image.Image, idx: int, row_base_off: float, ink_bys: list[float] | None) -> float:
+    if ink_bys is not None and 0 <= idx < len(ink_bys):
+        return float(cur_y + row_base_off + (im.height / 2.0 - float(ink_bys[idx])))
+    return float(cur_y + (rh - im.height) // 2 + im.height / 2.0)
+
+
 def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: int, y_px: int,
                           word_gap: int, pad_x: int, center_x_frac: float = 0.5, *,
                           max_lines: int = 1, words_per_line: int = 0,
                           line_breaks: set[int] | None = None, line_gap: float = 1.0,
-                          align: str = "center") -> list[dict]:
+                          align: str = "center", slot_widths: list[float] | None = None,
+                          ink_cxs: list[float] | None = None, ink_bys: list[float] | None = None,
+                          force_single_row: bool = False) -> list[dict]:
     """Hitung pusat (cx, cy) float tetap untuk tiap kata dalam chunk (1/2 baris, align, line_gap, & custom X/Y)."""
-    max_line_w = max(200, width - pad_x * 2)
-    rows = _split_sprites_into_rows(base_sprites, max_line_w, word_gap, max_lines, words_per_line, line_breaks)
+    eff_pad = 12 if force_single_row else pad_x
+    rows = _chunk_rows(
+        base_sprites, (width - 16) if force_single_row else max(200, width - pad_x * 2),
+        word_gap, max_lines, words_per_line, line_breaks, force_single_row,
+    )
     if not rows:
         return []
     row_hs = [max(im.height for _, im in r) for r in rows]
@@ -155,29 +195,43 @@ def compute_chunk_anchors(base_sprites: list[Image.Image], width: int, height: i
     total_h = sum(row_hs) + row_gap * (len(rows) - 1)
     cur_y = max(28, min(height - total_h - 28, y_px - total_h // 2))
     target_cx = max(0.08, min(0.92, float(center_x_frac))) * width
-    row_ws = [sum(im.width for _, im in r) + word_gap * (len(r) - 1) for r in rows]
+    row_ws = [sum(_layout_w(idx, im, slot_widths) for idx, im in r) + word_gap * (len(r) - 1) for r in rows]
     block_w = max(row_ws)
 
     anchors: list[dict] = [{} for _ in base_sprites]
     for row, rh, rw in zip(rows, row_hs, row_ws):
-        if align == "left":
-            raw_left = target_cx - block_w / 2.0
-        elif align == "right":
-            raw_left = target_cx + block_w / 2.0 - rw
-        else:
-            raw_left = target_cx - rw / 2.0
-        cx_left = max(pad_x, min(width - pad_x - rw, int(round(raw_left))))
+        raw_left = _row_raw_left(align, target_cx, block_w, rw)
+        min_left = max(4.0, (width - rw) / 2.0) if rw > (width - eff_pad * 2) else float(eff_pad)
+        cx_left = max(min_left, min(width - min_left - rw, raw_left))
+        base_off = max(float(ink_bys[idx]) for idx, _ in row) if ink_bys is not None else 0.0
         for idx, im in row:
-            cy_top = cur_y + (rh - im.height) // 2
+            sw_slot = _layout_w(idx, im, slot_widths)
             anchors[idx] = {
-                "cx": float(cx_left + im.width / 2.0),
-                "cy": float(cy_top + im.height / 2.0),
+                "cx": float(cx_left + _row_cx_offset(im, sw_slot, idx, ink_cxs)),
+                "cy": _row_cy(cur_y, rh, im, idx, base_off, ink_bys),
                 "w": im.width,
                 "h": im.height,
             }
-            cx_left += im.width + word_gap
+            cx_left += sw_slot + word_gap
         cur_y += rh + row_gap
     return anchors
+
+
+def _motion_ori_1line(p: float, pop_scale: float, rise_px: float, _rot_max: float, _sign: float, _h: bool, _wi: int, scale_f: float):
+    """Kurva @kacaunk asli (@60fps): muncul dari bawah (+19px, 0.75x) -> overshoot (-5px, 1.14x) -> tahan (-2px, 1.07x)."""
+    end_sc = max(1.02, pop_scale)
+    peak_sc = end_sc + 0.07
+    peak_dy = -min(8.0 * scale_f, max(3.0 * scale_f, rise_px))
+    end_dy = -2.0 * scale_f
+    if p <= 0.50:
+        u = smootherstep(p / 0.50)
+        sc = 0.75 + (peak_sc - 0.75) * u
+        dy = (19.0 * scale_f) + (peak_dy - 19.0 * scale_f) * u
+    else:
+        v = smootherstep((p - 0.50) / 0.50)
+        sc = peak_sc + (end_sc - peak_sc) * v
+        dy = peak_dy + (end_dy - peak_dy) * v
+    return sc, dy, 0.0, 0.0
 
 
 def _motion_duo(p: float, pop_scale: float, rise_px: float, rot_max: float, sign: float, _h: bool, _wi: int, _sf: float):
@@ -226,6 +280,7 @@ def _motion_spring(p: float, pop_scale: float, rise_px: float, rot_max: float, s
 
 
 _MOTION_FN = {
+    "kacaunk_ori_1line": _motion_ori_1line,
     "kacaunk_duo_alt": _motion_duo,
     "kacaunk_duo_progressive": _motion_duo,
     "kacaunk_duo_swap": _motion_duo,
@@ -332,6 +387,18 @@ def _choose_sprite_pair(k: int, active_wi: int, preset: str, chunk_idx: int,
     return settled_np[k], None, 0.0
 
 
+def _blend_inactive_word(canvas: np.ndarray, k: int, active_wi: int, preset: str, chunk_idx: int,
+                         word_progress: float, settled_np: list[np.ndarray], active_np: list[np.ndarray],
+                         cx: float, cy: float, chunk_alpha: float, chunk_scale: float,
+                         pop_target: float, scale_f: float):
+    prim, cross, cw = _choose_sprite_pair(k, active_wi, preset, chunk_idx, word_progress, settled_np, active_np)
+    _blend_sprite_rgba(canvas, prim, cx, cy, chunk_scale, 0.0, chunk_alpha)
+    if cross is not None and cw > 0.03:
+        deact_sc = chunk_scale * (1.0 + ((pop_target - 1.0) if preset == "kacaunk_ori_1line" else 0.03) * cw)
+        deact_dy = (-2.0 * scale_f * cw) if preset == "kacaunk_ori_1line" else 0.0
+        _blend_sprite_rgba(canvas, cross, cx, cy + deact_dy, deact_sc, 0.0, chunk_alpha * cw)
+
+
 def compose_animated_frame_np(
     width: int,
     height: int,
@@ -350,31 +417,35 @@ def compose_animated_frame_np(
     chunk_alpha: float = 1.0,
     chunk_dy: float = 0.0,
     chunk_scale: float = 1.0,
+    anchors_by_wi: list[list[dict]] | None = None,
 ) -> np.ndarray:
     """Komposit 1 frame 30fps sub-pixel (NumPy RGBA) dengan zero jitter & smooth crossfade."""
     canvas = np.zeros((height, width, 4), dtype=np.uint8)
     if chunk_alpha <= 0.02:
         return canvas
 
-    if preset == "glow_pill" and 0 <= active_wi < len(anchors):
-        _draw_glow_pill_np(canvas, anchors, active_wi, word_progress, accent_rgb, scale_f, chunk_alpha)
+    cur_anchors = anchors_by_wi[active_wi] if (anchors_by_wi and 0 <= active_wi < len(anchors_by_wi)) else anchors
+    if preset == "glow_pill" and 0 <= active_wi < len(cur_anchors):
+        _draw_glow_pill_np(canvas, cur_anchors, active_wi, word_progress, accent_rgb, scale_f, chunk_alpha)
 
-    n = len(anchors)
+    n = len(cur_anchors)
+    pop_target = max(1.02, float((theme.get("motion") or {}).get("popScale", 1.07)))
+    hide_future = preset in ("word_pop", "kacaunk_duo_progressive")
     for k in range(n):
-        if preset in ("word_pop", "kacaunk_duo_progressive") and k > active_wi:
+        if hide_future and k > active_wi:
             continue
-        anc = anchors[k]
+        anc = cur_anchors[k]
         cx = _duo_progressive_cx(anc, width, k, active_wi, word_progress, n) if preset == "kacaunk_duo_progressive" else anc["cx"]
         if k == active_wi:
             sc, dy, rot, dx = _word_motion_params(preset, word_progress, k, hero_flags[k], theme, scale_f)
-            a_mul = chunk_alpha * (ease_out_cubic(min(1.0, word_progress * 2.4)) if preset in ("word_pop", "kacaunk_duo_progressive") else 1.0)
+            a_mul = chunk_alpha * (ease_out_cubic(min(1.0, word_progress * 2.4)) if hide_future else 1.0)
             prim, _, _ = _choose_sprite_pair(k, active_wi, preset, chunk_idx, word_progress, settled_np, active_np)
             _blend_sprite_rgba(canvas, prim, cx + dx, anc["cy"] + dy + chunk_dy, sc * chunk_scale, rot, a_mul)
         else:
-            prim, cross, cw = _choose_sprite_pair(k, active_wi, preset, chunk_idx, word_progress, settled_np, active_np)
-            _blend_sprite_rgba(canvas, prim, cx, anc["cy"] + chunk_dy, chunk_scale, 0.0, chunk_alpha)
-            if cross is not None and cw > 0.03:
-                _blend_sprite_rgba(canvas, cross, cx, anc["cy"] + chunk_dy, chunk_scale * (1.0 + 0.03 * cw), 0.0, chunk_alpha * cw)
+            _blend_inactive_word(
+                canvas, k, active_wi, preset, chunk_idx, word_progress, settled_np, active_np,
+                cx, anc["cy"] + chunk_dy, chunk_alpha, chunk_scale, pop_target, scale_f,
+            )
     return canvas
 
 
@@ -383,27 +454,31 @@ def compose_animated_frame(
     active_sprites: list[Image.Image], hero_flags: list[bool], active_wi: int, word_progress: float,
     preset: str, theme: dict, scale_f: float, accent_rgb: tuple[int, int, int],
     *, chunk_idx: int = 0, chunk_alpha: float = 1.0, chunk_dy: float = 0.0, chunk_scale: float = 1.0,
+    anchors_by_wi: list[list[dict]] | None = None,
 ) -> Image.Image:
     settled_np = [np.array(im, dtype=np.uint8) for im in settled_sprites]
     active_np = [np.array(im, dtype=np.uint8) for im in active_sprites]
     arr = compose_animated_frame_np(
         width, height, anchors, settled_np, active_np, hero_flags, active_wi, word_progress,
         preset, theme, scale_f, accent_rgb, chunk_idx=chunk_idx, chunk_alpha=chunk_alpha,
-        chunk_dy=chunk_dy, chunk_scale=chunk_scale,
+        chunk_dy=chunk_dy, chunk_scale=chunk_scale, anchors_by_wi=anchors_by_wi,
     )
     return Image.fromarray(arr, mode="RGBA")
 
 
-def _chunk_state_at(t: float, evs: list[tuple], anim_dur: float) -> tuple[int, float, float, float, float] | None:
+def _chunk_state_at(t: float, evs: list[tuple], anim_dur: float, preset: str = "") -> tuple[int, float, float, float, float] | None:
     """Hitung state animasi (wi, word_prog, chunk_alpha, chunk_dy, chunk_scale) tepat pada waktu t."""
     if not evs or t < evs[0][0] or t >= evs[-1][1]:
         return None
-    s0, e_end = evs[0][0], evs[-1][1]
-    c_in = min(1.0, (t - s0) / 0.13)
-    c_out = min(1.0, (e_end - t) / 0.10) if (e_end - s0) > 0.25 else 1.0
-    c_alpha = smootherstep(c_in) * smootherstep(c_out)
-    c_dy = (1.0 - ease_out_cubic(c_in)) * 16.0 + (1.0 - smootherstep(c_out)) * 8.0
-    c_scale = (0.94 + 0.06 * ease_out_cubic(c_in)) * (0.96 + 0.04 * smootherstep(c_out))
+    if preset == "kacaunk_ori_1line":
+        c_alpha, c_dy, c_scale = 1.0, 0.0, 1.0
+    else:
+        s0, e_end = evs[0][0], evs[-1][1]
+        c_in = min(1.0, (t - s0) / 0.13)
+        c_out = min(1.0, (e_end - t) / 0.10) if (e_end - s0) > 0.25 else 1.0
+        c_alpha = smootherstep(c_in) * smootherstep(c_out)
+        c_dy = (1.0 - ease_out_cubic(c_in)) * 16.0 + (1.0 - smootherstep(c_out)) * 8.0
+        c_scale = (0.94 + 0.06 * ease_out_cubic(c_in)) * (0.96 + 0.04 * smootherstep(c_out))
 
     for s, e, _g, wi in evs:
         if s <= t < e:
@@ -416,7 +491,7 @@ def _frame_bytes_at(
     t: float, ci: int, b: dict, width: int, height: int, anim_dur: float,
     preset: str, theme: dict, blank_bytes: bytes, cache: dict,
 ) -> bytes:
-    st = _chunk_state_at(t, b["evs"], anim_dur)
+    st = _chunk_state_at(t, b["evs"], anim_dur, preset=preset)
     if st is None:
         cache["key"] = None
         return blank_bytes
@@ -429,6 +504,7 @@ def _frame_bytes_at(
         wi, 1.0 if is_hold else prog, preset, theme, b["scale_f"], b["acc_rgb"],
         chunk_idx=ci, chunk_alpha=1.0 if is_hold else ca,
         chunk_dy=0.0 if is_hold else cdy * b["scale_f"], chunk_scale=1.0 if is_hold else csc,
+        anchors_by_wi=b.get("anchors_by_wi"),
     )
     raw = arr.tobytes()
     if is_hold:
@@ -445,13 +521,15 @@ def compute_bundles_roi(chunk_bundles: list[dict], width: int, height: int) -> t
         sf = float(b.get("scale_f") or 1.0)
         pad_x = max(40.0, 56.0 * sf)
         pad_y = max(48.0, 72.0 * sf)
-        for anc in b.get("anchors") or []:
-            hw = float(anc["w"]) * 0.72 + pad_x
-            hh = float(anc["h"]) * 0.78 + pad_y
-            xs0.append(anc["cx"] - hw)
-            xs1.append(anc["cx"] + hw)
-            ys0.append(anc["cy"] - hh)
-            ys1.append(anc["cy"] + hh)
+        anc_groups = list(b.get("anchors_by_wi") or ()) + [b.get("anchors") or []]
+        for anc_list in anc_groups:
+            for anc in anc_list:
+                hw = float(anc["w"]) * 0.72 + pad_x
+                hh = float(anc["h"]) * 0.78 + pad_y
+                xs0.append(anc["cx"] - hw)
+                xs1.append(anc["cx"] + hw)
+                ys0.append(anc["cy"] - hh)
+                ys1.append(anc["cy"] + hh)
     if not xs0:
         return 0, 0, width, height
     x0 = max(0, int(math.floor(min(xs0))) & ~1)
@@ -474,7 +552,8 @@ def _shift_bundles(chunk_bundles: list[dict], dx: int, dy: int) -> list[dict]:
     shifted = []
     for b in chunk_bundles:
         ancs = [{**a, "cx": a["cx"] - dx, "cy": a["cy"] - dy} for a in b["anchors"]]
-        shifted.append({**b, "anchors": ancs})
+        by_wi = [[{**a, "cx": a["cx"] - dx, "cy": a["cy"] - dy} for a in row] for row in b["anchors_by_wi"]] if b.get("anchors_by_wi") else None
+        shifted.append({**b, "anchors": ancs, **({"anchors_by_wi": by_wi} if by_wi is not None else {})})
     return shifted
 
 
@@ -518,6 +597,8 @@ def _pipe_motion_mov(cmd: list[str], chunk_bundles: list[dict], width: int, heig
         if proc.wait(timeout=180) != 0:
             raise RuntimeError(f"FFmpeg qtrle subtitle overlay gagal: {err[:300]}")
     finally:
+        if proc.stderr is not None:
+            proc.stderr.close()
         if proc.poll() is None:
             proc_mod.kill_process_tree(proc)
 
@@ -533,7 +614,7 @@ def render_overlay_mov_30fps(
 ) -> Path:
     """Pipe frame RGBA 30fps murni langsung ke FFmpeg qtrle lossless alpha MOV (zero PTS snap)."""
     import hardware_profile as hp
-    anim_dur = max(0.18, min(0.32, float((theme.get("motion") or {}).get("decayFrames", 6.5)) / FPS + 0.05))
+    anim_dur = 0.20 if preset == "kacaunk_ori_1line" else max(0.18, min(0.32, float((theme.get("motion") or {}).get("decayFrames", 6.5)) / FPS + 0.05))
     total_frames = max(1, int(math.ceil((total_dur + 0.05) * FPS)))
     blank_bytes = bytes(width * height * 4)
     cmd = [

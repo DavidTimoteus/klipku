@@ -64,6 +64,15 @@
       "size_bytes": 90988,
       "license": "OFL-1.1"
     },
+    "font_arimo_italic": {
+      "id": "google-fonts-arimo-italic",
+      "filename": "Arimo-Italic.ttf",
+      "commit": "3be84ecb1cb6f259e6766badc72d86fcb28f5232",
+      "url": "https://raw.githubusercontent.com/google/fonts/3be84ecb1cb6f259e6766badc72d86fcb28f5232/ofl/arimo/Arimo-Italic%5Bwght%5D.ttf",
+      "sha256": "a80fc54fd0233c1dfe298577c4d00f5ae81d5bb83510975e473c47e699b7f4ed",
+      "size_bytes": 543196,
+      "license": "OFL-1.1"
+    },
     "docker_python_base": {
       "id": "python:3.11-slim-bookworm",
       "digest": "sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d",

@@ -106,12 +106,17 @@ fonts=(
   'Anton-Regular.ttf:ofl/anton/Anton-Regular.ttf'
   'BebasNeue-Regular.ttf:ofl/bebasneue/BebasNeue-Regular.ttf'
   'ArchivoBlack-Regular.ttf:ofl/archivoblack/ArchivoBlack-Regular.ttf'
+  'Arimo-Italic.ttf:ofl/arimo/Arimo-Italic%5Bwght%5D.ttf'
 )
 for entry in "${fonts[@]}"; do
   name="${entry%%:*}"
   path="${entry#*:}"
+  if [[ -s "$root/ui/fonts/$name" ]]; then
+    cp "$root/ui/fonts/$name" "$engine/fonts/$name"
+    continue
+  fi
   out="$dl/$name"
-  fetch "https://raw.githubusercontent.com/google/fonts/main/$path" "$out"
+  fetch "https://raw.githubusercontent.com/google/fonts/3be84ecb1cb6f259e6766badc72d86fcb28f5232/$path" "$out"
   [[ $(stat -f%z "$out") -gt 20000 ]] || { echo "font tidak valid: $name" >&2; exit 1; }
   cp "$out" "$engine/fonts/$name"
 done

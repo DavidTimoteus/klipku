@@ -129,10 +129,17 @@
   attachStageInteraction();
 
   // ---------- 2. Subtitle Manual Position, Scale, & 1/2-Line Layout Controls ----------
+  function _defaultAutoSubY() {
+    if (typeof ED !== 'undefined' && ED.format === 'gaming916' && ED.gamingCrop && ED.gamingCrop.placement !== 'pip') {
+      const split = typeof gcSplit === 'function' ? gcSplit() : 0.40;
+      return ED.gamingCrop.swap ? Math.max(0.12, 1 - split - 0.08) : Math.min(0.88, split + 0.08);
+    }
+    return 0.70;
+  }
   function syncSubPosSliders() {
     const sp = ED.subPos || {};
     if ($('ed-sub-x')) $('ed-sub-x').value = Math.round((sp.x != null ? sp.x : 0.5) * 100);
-    if ($('ed-sub-y')) $('ed-sub-y').value = Math.round((sp.y != null ? sp.y : 0.70) * 100);
+    if ($('ed-sub-y')) $('ed-sub-y').value = Math.round((sp.y != null ? sp.y : _defaultAutoSubY()) * 100);
     const sc = Math.round((sp.scale != null ? sp.scale : 1.0) * 100);
     if ($('ed-sub-scale')) $('ed-sub-scale').value = sc;
     if ($('ed-sub-scale-val')) $('ed-sub-scale-val').textContent = `${sc}%`;

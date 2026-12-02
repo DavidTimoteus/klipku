@@ -26,11 +26,14 @@ RUN mkdir -p engine/models \
       curl -fsSL --retry 3 "https://raw.githubusercontent.com/google/fonts/${GFONTS_COMMIT}/ofl/$font" \
         -o "engine/fonts/${font##*/}" || exit 1; \
     done \
+    && curl -fsSL --retry 3 "https://raw.githubusercontent.com/google/fonts/${GFONTS_COMMIT}/ofl/arimo/Arimo-Italic%5Bwght%5D.ttf" \
+      -o "engine/fonts/Arimo-Italic.ttf" \
     && printf '%s\n' \
       "f2ab17c1a63a0ecc12c2461848fc8a469395e3cd2d641803e889c643d9f958e1  engine/fonts/Poppins-ExtraBold.ttf" \
       "a4ba3a92350ebb031da0cb47630ac49eb265082ca1bc0450442f4a83ab947cab  engine/fonts/Anton-Regular.ttf" \
       "08e4623805102d819f58601e46e345648846075e363b2ceb23313c2d1c83ec73  engine/fonts/BebasNeue-Regular.ttf" \
       "dd9a89a019b4849f66ab75455fe7bdf931311042cbb0f0f97acc061539703180  engine/fonts/ArchivoBlack-Regular.ttf" \
+      "a80fc54fd0233c1dfe298577c4d00f5ae81d5bb83510975e473c47e699b7f4ed  engine/fonts/Arimo-Italic.ttf" \
       | sha256sum -c - \
     && useradd --create-home --uid 10001 klipku \
     && install -d -o klipku -g klipku /data /data/.home /data/.cache /data/output

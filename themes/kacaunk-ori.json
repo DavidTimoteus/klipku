@@ -1,0 +1,82 @@
+{
+  "id": "kacaunk-ori",
+  "name": "Kacaunk Ori (1 Baris)",
+  "font": {
+    "family": "Arimo",
+    "file": "Arimo-Italic.ttf",
+    "weight": 700,
+    "style": "italic",
+    "sizeNormal": 72,
+    "sizeHero": 76,
+    "lineHeight": 1.15,
+    "letterSpacing": 0
+  },
+  "layout": {
+    "top": 784,
+    "paddingX": 40,
+    "align": "center",
+    "wordGap": 24,
+    "maxLineWidth": 980,
+    "gamingSplitOffset": 0.08
+  },
+  "stroke": {
+    "color": "#000000",
+    "widthNormal": 6,
+    "widthHero": 7
+  },
+  "gloss": {
+    "active": {
+      "stops": ["#FFF380", "#FFD600", "#FFB700"],
+      "bloom": { "color": "#FFD600", "blur": 14, "opacity": 0.38 }
+    },
+    "hero": {
+      "stops": ["#FFF380", "#FFD600", "#FFB700"],
+      "bloom": { "color": "#FFD600", "blur": 16, "opacity": 0.45 },
+      "uppercase": true,
+      "activeOnlyUppercase": true
+    },
+    "settled": {
+      "stops": ["#FFFFFF", "#EFF2F9", "#E6EBF4"],
+      "shadow": { "color": "#000000", "blur": 7, "dy": 4, "opacity": 0.78 }
+    },
+    "accent": {
+      "stops": ["#D9FBFF", "#45E0FF", "#0077FF"],
+      "bloom": { "color": "#45E0FF", "blur": 16, "opacity": 0.48 }
+    },
+    "danger": {
+      "stops": ["#FFD6D6", "#FF3B30", "#9E0000"],
+      "bloom": { "color": "#FF3B30", "blur": 18, "opacity": 0.55 },
+      "uppercase": true
+    }
+  },
+  "counter": { "suffix": "{n}x", "kind": "active", "separator": " " },
+  "motion": {
+    "popScale": 1.07,
+    "popPeakScale": 1.14,
+    "popStartScale": 0.75,
+    "popRisePx": 5,
+    "popStartDropPx": 19,
+    "popEndRisePx": 2,
+    "popRotateDeg": 0.0,
+    "decayFrames": 6.0,
+    "alternateRotation": false
+  },
+  "timing": {
+    "lingerFrames": 45,
+    "dissolveSwitchOffset": 0,
+    "maxWordsPerChunk": 5
+  },
+  "editorial": {
+    "censorMap": {
+      "anjir": "*nj*r",
+      "anjing": "*nj*ng",
+      "bangsat": "b*ngs*t",
+      "kontol": "k*nt*l",
+      "memek": "m*m*k",
+      "fuck": "f*ck",
+      "shit": "sh*t"
+    },
+    "censorExempt": ["anjay"],
+    "plainWords": ["guys"]
+  }
+}

@@ -72,9 +72,15 @@ $fonts = @{
   'Anton-Regular.ttf'        = 'ofl/anton/Anton-Regular.ttf'
   'BebasNeue-Regular.ttf'    = 'ofl/bebasneue/BebasNeue-Regular.ttf'
   'ArchivoBlack-Regular.ttf' = 'ofl/archivoblack/ArchivoBlack-Regular.ttf'
+  'Arimo-Italic.ttf'         = 'ofl/arimo/Arimo-Italic%5Bwght%5D.ttf'
 }
 foreach ($f in $fonts.GetEnumerator()) {
-  Get-File "https://raw.githubusercontent.com/google/fonts/main/$($f.Value)" "$dl\$($f.Key)"
+  $localUi = Join-Path "$root\ui\fonts" $f.Key
+  if (Test-Path $localUi) {
+    Copy-Item $localUi "$engine\fonts\$($f.Key)"
+    continue
+  }
+  Get-File "https://raw.githubusercontent.com/google/fonts/3be84ecb1cb6f259e6766badc72d86fcb28f5232/$($f.Value)" "$dl\$($f.Key)"
   if ((Get-Item "$dl\$($f.Key)").Length -lt 20000) { throw "font tidak valid: $($f.Key)" }
   Copy-Item "$dl\$($f.Key)" "$engine\fonts\"
 }

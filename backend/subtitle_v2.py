@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from config import FONTS, THEMES
+from config import ENGINE, FONTS, THEMES
 
 DEFAULT_THEME_ID = "kacaunk"
 
@@ -52,13 +52,22 @@ def deep_merge(base: dict, over: dict | None) -> dict:
     return out
 
 
+def _theme_dirs() -> list[Path]:
+    repo_themes = Path(__file__).resolve().parent.parent / "themes"
+    return [d for d in dict.fromkeys((repo_themes, THEMES)) if d.exists()]
+
+
 def list_themes() -> list[dict]:
     items = []
-    if THEMES.exists():
-        for fp in sorted(THEMES.glob("*.json")):
+    seen = set()
+    for tdir in _theme_dirs():
+        for fp in sorted(tdir.glob("*.json")):
             try:
                 data = json.loads(fp.read_text(encoding="utf-8"))
                 tid = data.get("id") or fp.stem
+                if tid in seen:
+                    continue
+                seen.add(tid)
                 items.append({**deep_merge(_FALLBACK_THEME, data), "id": tid})
             except Exception:  # noqa: BLE001
                 continue
@@ -68,12 +77,14 @@ def list_themes() -> list[dict]:
 def load_theme(theme_id: str | None = None, override: dict | None = None) -> dict:
     tid = (theme_id or DEFAULT_THEME_ID).strip() or DEFAULT_THEME_ID
     base = dict(_FALLBACK_THEME)
-    fp = THEMES / f"{tid}.json"
-    if fp.is_file():
-        try:
-            base = deep_merge(base, json.loads(fp.read_text(encoding="utf-8")))
-        except Exception:  # noqa: BLE001
-            pass
+    for tdir in _theme_dirs():
+        fp = tdir / f"{tid}.json"
+        if fp.is_file():
+            try:
+                base = deep_merge(base, json.loads(fp.read_text(encoding="utf-8")))
+                break
+            except Exception:  # noqa: BLE001
+                pass
     return deep_merge(base, override)
 
 
@@ -177,7 +188,10 @@ def resolve_word_visual(w: dict, is_active: bool, theme: dict, word_styles: dict
         spec = dict(gloss_map[role]) if role in gloss_map else dict(gloss_map["active" if is_active else "settled"])
     is_hero = (role == "hero")
     _apply_word_color_override(spec, ws, is_active, role)
-    uppercase = bool(ws["uppercase"]) if "uppercase" in ws else bool(spec.get("uppercase", False))
+    spec_upper = bool(spec.get("uppercase", False))
+    if spec_upper and spec.get("activeOnlyUppercase") and not is_active:
+        spec_upper = False
+    uppercase = bool(ws["uppercase"]) if "uppercase" in ws else spec_upper
     base_scale = (theme["font"]["sizeHero"] / theme["font"]["sizeNormal"]) if is_hero else (0.86 if is_game_dual else 1.0)
     return {
         "stops": spec.get("stops") or ["#FFFFFF", "#F2F6FC", "#DAE2F0"],
@@ -204,7 +218,7 @@ def _resolve_layout_cfg(sub_pos: dict | None, preset: str, theme_default: int) -
     import motion_v3
     sp = sub_pos or {}
     lines = max(1, min(2, int(sp.get("lines") or 1)))
-    wpl = max(0, min(4, int(sp.get("words_per_line") or 0)))
+    wpl = max(0, min(5, int(sp.get("words_per_line") or 0)))
     if lines == 2:
         eff_wpl = wpl if wpl > 0 else 2
         max_words = eff_wpl * 2
@@ -226,10 +240,50 @@ def _resolve_layout_cfg(sub_pos: dict | None, preset: str, theme_default: int) -
     }
 
 
-def _group_words_local(words: list[dict], max_words: int, breaks: set[str] | None = None, max_lines: int = 1) -> list[list[dict]]:
+def _make_line_budget_helper(theme: dict | None, width: int, height: int, sub_pos: dict | None,
+                             max_lines: int, preset: str | None):
+    layout = (theme or {}).get("layout") or {}
+    if max_lines != 1 or not theme or (preset != "kacaunk_ori_1line" and not layout.get("maxLineWidth")):
+        return None, 0, 0
+    sp = sub_pos or {}
+    user_scale = max(0.65, min(1.5, float(sp.get("scale") or 1.0)))
+    scale_f = ((height / 1920.0) if width <= height else (height / 1080.0 * 0.72)) * user_scale
+    px = max(16, round(theme["font"]["sizeNormal"] * scale_f))
+    font = _load_font(theme, px)
+    stroke_w = max(2, round(theme["stroke"]["widthNormal"] * scale_f))
+    pop_sc = max(1.0, float((theme.get("motion") or {}).get("popScale", 1.07)))
+    word_gap_px = max(2, round(layout.get("wordGap", 24) * scale_f * _clamp_word_gap(sp)))
+    pad_x = round(layout.get("paddingX", 40) * scale_f)
+    cfg_max = float(layout.get("maxLineWidth") or (1080 - 100)) * scale_f
+    max_line_w = min(round(cfg_max), max(240, width - pad_x * 2))
+    cache: dict[str, int] = {}
+
+    def _width_of(w: dict) -> int:
+        txt = (w.get("t") or "").strip()
+        if txt not in cache:
+            bb = font.getbbox(txt, stroke_width=stroke_w)
+            cache[txt] = round(max(4, bb[2] - bb[0]) * pop_sc)
+        return cache[txt]
+
+    return _width_of, max_line_w, word_gap_px
+
+
+def _word_chunk_break(w: dict, nxt: dict | None, cur: list[dict], cur_w: int, max_words: int,
+                      max_lines: int, width_fn, max_line_w: int, word_gap_px: int) -> bool:
+    if nxt is None or len(cur) >= max_words or re.search(r"[.,?!…;:]$", w["t"]) or (nxt["s"] - w["e"] > 0.5):
+        return True
+    if (w.get("speaker") or "streamer") != (nxt.get("speaker") or "streamer"):
+        return True
+    return bool(max_lines == 1 and max_line_w > 0 and width_fn is not None and (cur_w + word_gap_px + width_fn(nxt)) > max_line_w)
+
+
+def _group_words_local(words: list[dict], max_words: int, breaks: set[str] | None = None, max_lines: int = 1,
+                       width_fn=None, max_line_w: int = 0, word_gap_px: int = 0) -> list[list[dict]]:
     br = breaks or set()
-    groups, cur, used_line2 = [], [], False
+    groups, cur, cur_w, used_line2 = [], [], 0, False
     for i, w in enumerate(words):
+        if width_fn is not None:
+            cur_w += (word_gap_px if cur else 0) + width_fn(w)
         cur.append(w)
         nxt = words[i + 1] if i + 1 < len(words) else None
         nxt_break = nxt is not None and str(nxt.get("orig_idx")) in br
@@ -237,11 +291,9 @@ def _group_words_local(words: list[dict], max_words: int, breaks: set[str] | Non
             nxt["break_before"] = True
             used_line2 = True
             continue
-        sp_change = nxt is not None and (w.get("speaker") or "streamer") != (nxt.get("speaker") or "streamer")
-        if (len(cur) >= max_words or sp_change or nxt_break or re.search(r"[.,?!…;:]$", w["t"])
-                or (nxt is not None and nxt["s"] - w["e"] > 0.5) or nxt is None):
+        if nxt_break or _word_chunk_break(w, nxt, cur, cur_w, max_words, max_lines, width_fn, max_line_w, word_gap_px):
             groups.append(cur)
-            cur, used_line2 = [], False
+            cur, cur_w, used_line2 = [], 0, False
     return groups
 
 
@@ -286,7 +338,8 @@ def _collect_segment_words(words, seg_s: float, seg_e: float, offset: float, ove
 
 def collect_words(words, segs, overrides, max_words, theme, censor_enabled=True, word_timings=None,
                   word_speakers=None, speaker_sub_mode: str = "off", *,
-                  breaks: set[str] | None = None, max_lines: int = 1, seg_offsets: list[float] | None = None):
+                  breaks: set[str] | None = None, max_lines: int = 1, seg_offsets: list[float] | None = None,
+                  preset: str | None = None, width: int = 1080, height: int = 1920, sub_pos: dict | None = None):
     """Kumpulkan kata per segmen dengan orig_idx, word_timings, filter speaker, & kompensasi offset transisi."""
     overrides = overrides or {}
     all_beeps: list[tuple[float, float]] = []
@@ -297,13 +350,17 @@ def collect_words(words, segs, overrides, max_words, theme, censor_enabled=True,
         if (seg_offsets and len(seg_offsets) == len(segs) and segs)
         else sum(max(0.0, se - ss) for ss, se in segs)
     )
+    width_fn, max_line_w, word_gap_px = _make_line_budget_helper(theme, width, height, sub_pos, max_lines, preset)
     for si, (seg_s, seg_e) in enumerate(segs):
         cur_off = float(seg_offsets[si]) if (seg_offsets and si < len(seg_offsets)) else offset
         sel = _collect_segment_words(words, seg_s, seg_e, cur_off, overrides, word_timings, total_dur,
                                      word_speakers=word_speakers, speaker_sub_mode=speaker_sub_mode)
         sel, beeps = apply_editorial(sel, theme, censor_enabled=censor_enabled)
         all_beeps.extend(beeps)
-        groups = _group_words_local(sel, max_words, breaks=breaks, max_lines=max_lines)
+        groups = _group_words_local(
+            sel, max_words, breaks=breaks, max_lines=max_lines,
+            width_fn=width_fn, max_line_w=max_line_w, word_gap_px=word_gap_px,
+        )
         seg_end_out = cur_off + max(0.0, seg_e - seg_s)
         for gi, g in enumerate(groups):
             nxt_s = groups[gi + 1][0]["s"] if gi + 1 < len(groups) else seg_end_out
@@ -313,11 +370,41 @@ def collect_words(words, segs, overrides, max_words, theme, censor_enabled=True,
     return chunks_out, all_beeps, total_dur
 
 
+def _apply_font_variation(font: ImageFont.FreeTypeFont, theme: dict) -> ImageFont.FreeTypeFont:
+    target_w = int((theme.get("font") or {}).get("weight") or 0)
+    if target_w > 0 and hasattr(font, "get_variation_axes"):
+        try:
+            axes = font.get_variation_axes()
+            if len(axes) == 1 and b"weight" in (axes[0].get("name") or b"").lower():
+                lo, hi = int(axes[0]["minimum"]), int(axes[0]["maximum"])
+                font.set_variation_by_axes([max(lo, min(hi, target_w))])
+        except Exception:  # noqa: BLE001
+            pass
+    return font
+
+
 def _load_font(theme: dict, px: int) -> ImageFont.FreeTypeFont:
     fname = theme["font"].get("file") or "Kanit-BlackItalic.ttf"
-    for cand in (FONTS / fname, FONTS / "Kanit-BlackItalic.ttf", FONTS / "Poppins-ExtraBold.ttf"):
+    repo_fonts = Path(__file__).resolve().parent.parent / "ui" / "fonts"
+    cands = [
+        FONTS / fname,
+        ENGINE / "ui" / "fonts" / fname,
+        repo_fonts / fname,
+    ]
+    if "arimo" in fname.lower() or "arimo" in (theme["font"].get("family") or "").lower():
+        cands.extend([
+            Path("C:/Windows/Fonts/arialbi.ttf"),
+            Path("/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf"),
+            Path("/usr/share/fonts/truetype/liberation2/LiberationSans-BoldItalic.ttf"),
+        ])
+    cands.extend([
+        FONTS / "Kanit-BlackItalic.ttf",
+        FONTS / "Poppins-ExtraBold.ttf",
+        repo_fonts / "Poppins-SemiBold.ttf",
+    ])
+    for cand in cands:
         if cand.is_file():
-            return ImageFont.truetype(str(cand), max(14, px))
+            return _apply_font_variation(ImageFont.truetype(str(cand), max(14, px)), theme)
     return ImageFont.load_default()
 
 
@@ -361,24 +448,38 @@ def _build_glow_or_shadow(fill_mask: Image.Image, stroke_img: Image.Image, vis: 
     return Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
 
 
-def _render_gloss_word_rgba(text: str, vis: dict, theme: dict, scale_f: float, apply_static_pop: bool = False) -> Image.Image:
-    """Render 1 kata GlossWord (3-stop vertical gradient + outer stroke + bloom/shadow) ke RGBA Image."""
+def _crop_tight_meta(img: Image.Image, margin: int = 8) -> tuple[Image.Image, int, int]:
+    bb = img.getbbox()
+    if not bb:
+        return img, 0, 0
+    x0 = max(0, bb[0] - margin)
+    y0 = max(0, bb[1] - margin)
+    return img.crop((x0, y0, min(img.width, bb[2] + margin), min(img.height, bb[3] + margin))), x0, y0
+
+
+def _crop_tight(img: Image.Image, margin: int = 8) -> Image.Image:
+    cropped, _, _ = _crop_tight_meta(img, margin)
+    return cropped
+
+
+def _render_gloss_word_meta(text: str, vis: dict, theme: dict, scale_f: float, apply_static_pop: bool = False) -> tuple[Image.Image, int, float, float]:
+    """Render 1 kata GlossWord + kembalikan (sprite_tercrop, lebar_stroke_ink, pusat_x_ink, baseline_y_dlm_sprite)."""
     shown = text.upper() if vis["uppercase"] else text
     px = max(16, round(theme["font"]["sizeNormal"] * vis["scale"] * scale_f))
     font = _load_font(theme, px)
     stroke_w = max(2, round(vis["stroke_w"] * scale_f))
     pad = max(24, round(28 * scale_f))
 
-    bbox = font.getbbox(shown, stroke_width=stroke_w)
+    bbox = font.getbbox(shown, stroke_width=stroke_w, anchor="ls")
     tw, th = max(4, bbox[2] - bbox[0]), max(4, bbox[3] - bbox[1])
     cw, ch = tw + pad * 2, th + pad * 2
     ox, oy = pad - bbox[0], pad - bbox[1]
 
     fill_mask = Image.new("L", (cw, ch), 0)
-    ImageDraw.Draw(fill_mask).text((ox, oy), shown, font=font, fill=255)
+    ImageDraw.Draw(fill_mask).text((ox, oy), shown, font=font, fill=255, anchor="ls")
     stroke_img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     sr, sg, sb = _hex_rgb(vis["stroke_color"])
-    ImageDraw.Draw(stroke_img).text((ox, oy), shown, font=font, fill=(sr, sg, sb, 255), stroke_width=stroke_w, stroke_fill=(sr, sg, sb, 255))
+    ImageDraw.Draw(stroke_img).text((ox, oy), shown, font=font, fill=(sr, sg, sb, 255), stroke_width=stroke_w, stroke_fill=(sr, sg, sb, 255), anchor="ls")
 
     fill_img = _build_gradient_fill(fill_mask, vis["stops"], pad, th)
     bg_layer = _build_glow_or_shadow(fill_mask, stroke_img, vis, scale_f)
@@ -392,45 +493,105 @@ def _render_gloss_word_rgba(text: str, vis: dict, theme: dict, scale_f: float, a
             out = out.resize((round(out.width * pop), round(out.height * pop)), Image.Resampling.LANCZOS)
         if abs(rot) > 0.2:
             out = out.rotate(rot, resample=Image.Resampling.BICUBIC, expand=True)
+        cropped, _, _ = _crop_tight_meta(out)
+        return cropped, round(tw * pop), cropped.width / 2.0, cropped.height / 2.0
+    cropped, crop_x0, crop_y0 = _crop_tight_meta(out)
+    ink_cx = (pad + tw / 2.0) - crop_x0
+    ink_by = float(oy - crop_y0)
+    return cropped, tw, ink_cx, ink_by
+
+
+def _render_gloss_word_rgba(text: str, vis: dict, theme: dict, scale_f: float, apply_static_pop: bool = False) -> Image.Image:
+    """Render 1 kata GlossWord (3-stop vertical gradient + outer stroke + bloom/shadow) ke RGBA Image."""
+    img, _, _, _ = _render_gloss_word_meta(text, vis, theme, scale_f, apply_static_pop=apply_static_pop)
+    return img
+
+
+def _ori_reflow_anchors(settled_meta: list[tuple[Image.Image, int, float, float]],
+                        active_meta: list[tuple[Image.Image, int, float, float]], theme: dict, anchor_kw: dict) -> list[list[dict]]:
+    import motion_v3
+    pop_sc = max(1.02, float((theme.get("motion") or {}).get("popScale", 1.07)))
+    n = len(settled_meta)
+    out = []
+    for awi in range(n):
+        row_sprites_i = [active_meta[k][0] if k == awi else settled_meta[k][0] for k in range(n)]
+        slots_i = [float(active_meta[k][1]) * pop_sc if k == awi else float(settled_meta[k][1]) for k in range(n)]
+        cxs_i = [float(active_meta[k][2]) if k == awi else float(settled_meta[k][2]) for k in range(n)]
+        bys_i = [float(active_meta[k][3]) if k == awi else float(settled_meta[k][3]) for k in range(n)]
+        out.append(motion_v3.compute_chunk_anchors(row_sprites_i, slot_widths=slots_i, ink_cxs=cxs_i, ink_bys=bys_i, **anchor_kw))
     return out
 
 
-def _crop_tight(img: Image.Image, margin: int = 8) -> Image.Image:
-    bb = img.getbbox()
-    if not bb:
-        return img
-    return img.crop((max(0, bb[0] - margin), max(0, bb[1] - margin), min(img.width, bb[2] + margin), min(img.height, bb[3] + margin)))
+def _build_chunk_anchor_params(group: list[dict], theme: dict, sub_pos: dict | None, scale_f: float, y_px: int,
+                               settled_meta: list[tuple[Image.Image, int, float, float]],
+                               active_meta: list[tuple[Image.Image, int, float, float]],
+                               preset: str | None = None, width: int = 1080, height: int = 1920):
+    import motion_v3
+    sp = sub_pos or {}
+    layout = theme.get("layout") or {}
+    max_lines = max(1, min(2, int(sp.get("lines") or 1)))
+    anchor_kw = {
+        "width": width,
+        "height": height,
+        "y_px": y_px,
+        "word_gap": max(2, round(layout.get("wordGap", 26) * scale_f * _clamp_word_gap(sp))),
+        "pad_x": round(layout.get("paddingX", 40) * scale_f),
+        "center_x_frac": float(sp["x"]) if sp.get("x") is not None else 0.5,
+        "max_lines": max_lines,
+        "words_per_line": max(0, min(5, int(sp.get("words_per_line") or 0))),
+        "line_breaks": {idx for idx, w in enumerate(group) if w.get("break_before")},
+        "line_gap": max(0.6, min(1.8, float(sp.get("line_gap") or 1.0))),
+        "align": sp.get("align") if sp.get("align") in ("left", "center", "right") else "center",
+        "force_single_row": (preset == "kacaunk_ori_1line" and max_lines == 1),
+    }
+    settled_sprites = [m[0] for m in settled_meta]
+    use_slots = (preset == "kacaunk_ori_1line" or layout.get("wordGapRef") == "stroke")
+    anchors = motion_v3.compute_chunk_anchors(
+        settled_sprites,
+        slot_widths=([float(m[1]) for m in settled_meta] if use_slots else None),
+        ink_cxs=([float(m[2]) for m in settled_meta] if use_slots else None),
+        ink_bys=([float(m[3]) for m in settled_meta] if use_slots else None),
+        **anchor_kw,
+    )
+    anchors_by_wi = _ori_reflow_anchors(settled_meta, active_meta, theme, anchor_kw) if (preset == "kacaunk_ori_1line" and settled_meta) else None
+    return anchors, anchors_by_wi
+
+
+def _prepare_chunk_bundle_data(group: list[dict], width: int, height: int, y_px: int, theme: dict,
+                               word_styles: dict, sub_pos: dict | None = None, speaker_sub_mode: str = "off",
+                               preset: str | None = None) -> dict:
+    sp = sub_pos or {}
+    user_scale = max(0.65, min(1.5, float(sp.get("scale") or 1.0)))
+    scale_f = ((height / 1920.0) if width <= height else (height / 1080.0 * 0.72)) * user_scale
+
+    settled_meta, active_meta, hero_flags = [], [], []
+    for w in group:
+        v_set = resolve_word_visual(w, False, theme, word_styles, speaker_sub_mode=speaker_sub_mode)
+        v_act = resolve_word_visual(w, True, theme, word_styles, speaker_sub_mode=speaker_sub_mode)
+        settled_meta.append(_render_gloss_word_meta(w["t"], v_set, theme, scale_f, apply_static_pop=False))
+        active_meta.append(_render_gloss_word_meta(w["t"], v_act, theme, scale_f, apply_static_pop=False))
+        hero_flags.append(bool(v_act["is_hero"]))
+
+    anchors, anchors_by_wi = _build_chunk_anchor_params(
+        group, theme, sub_pos, scale_f, y_px, settled_meta, active_meta, preset=preset, width=width, height=height,
+    )
+    accent_hex = (theme["gloss"].get("active") or {}).get("stops", ["#FFE100", "#FFE100", "#FFE100"])[1]
+    return {
+        "anchors": anchors,
+        "anchors_by_wi": anchors_by_wi,
+        "settled": [m[0] for m in settled_meta],
+        "active": [m[0] for m in active_meta],
+        "heroes": hero_flags,
+        "scale_f": scale_f,
+        "acc_rgb": _hex_rgb(accent_hex),
+    }
 
 
 def _prepare_chunk_sprites(group: list[dict], width: int, height: int, y_px: int, theme: dict,
                            word_styles: dict, sub_pos: dict | None = None, speaker_sub_mode: str = "off"):
     """Render & cache sprite settled+active sekali per chunk + hitung zero-jitter anchors."""
-    import motion_v3
-    sp = sub_pos or {}
-    user_scale = max(0.65, min(1.5, float(sp.get("scale") or 1.0)))
-    scale_f = ((height / 1920.0) if width <= height else (height / 1080.0 * 0.72)) * user_scale
-    word_gap = max(2, round(theme["layout"].get("wordGap", 26) * scale_f * _clamp_word_gap(sp)))
-    pad_x = round(theme["layout"].get("paddingX", 40) * scale_f)
-
-    settled_sprites, active_sprites, hero_flags = [], [], []
-    for w in group:
-        v_set = resolve_word_visual(w, False, theme, word_styles, speaker_sub_mode=speaker_sub_mode)
-        v_act = resolve_word_visual(w, True, theme, word_styles, speaker_sub_mode=speaker_sub_mode)
-        settled_sprites.append(_crop_tight(_render_gloss_word_rgba(w["t"], v_set, theme, scale_f, apply_static_pop=False)))
-        active_sprites.append(_crop_tight(_render_gloss_word_rgba(w["t"], v_act, theme, scale_f, apply_static_pop=False)))
-        hero_flags.append(bool(v_act["is_hero"]))
-    cx_frac = float(sp["x"]) if sp.get("x") is not None else 0.5
-    max_lines = max(1, min(2, int(sp.get("lines") or 1)))
-    wpl = max(0, min(4, int(sp.get("words_per_line") or 0)))
-    line_gap = max(0.6, min(1.8, float(sp.get("line_gap") or 1.0)))
-    align = sp.get("align") if sp.get("align") in ("left", "center", "right") else "center"
-    local_breaks = {idx for idx, w in enumerate(group) if w.get("break_before")}
-    anchors = motion_v3.compute_chunk_anchors(
-        settled_sprites, width, height, y_px, word_gap, pad_x, center_x_frac=cx_frac,
-        max_lines=max_lines, words_per_line=wpl, line_breaks=local_breaks, line_gap=line_gap, align=align,
-    )
-    accent_hex = (theme["gloss"].get("active") or {}).get("stops", ["#FFE100", "#FFE100", "#FFE100"])[1]
-    return anchors, settled_sprites, active_sprites, hero_flags, scale_f, _hex_rgb(accent_hex)
+    d = _prepare_chunk_bundle_data(group, width, height, y_px, theme, word_styles, sub_pos, speaker_sub_mode=speaker_sub_mode)
+    return d["anchors"], d["settled"], d["active"], d["heroes"], d["scale_f"], d["acc_rgb"]
 
 
 def render_chunk_frame(group: list[dict], active_wi: int, width: int, height: int, y_px: int,
@@ -439,12 +600,12 @@ def render_chunk_frame(group: list[dict], active_wi: int, width: int, height: in
                        speaker_sub_mode: str = "off") -> Image.Image:
     """Komposit 1 frame chunk GlossWord v4 sub-pixel pada progress tertentu (untuk preview & test)."""
     import motion_v3
-    anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(
-        group, width, height, y_px, theme, word_styles, sub_pos, speaker_sub_mode=speaker_sub_mode
+    d = _prepare_chunk_bundle_data(
+        group, width, height, y_px, theme, word_styles, sub_pos, speaker_sub_mode=speaker_sub_mode, preset=preset,
     )
     return motion_v3.compose_animated_frame(
-        width, height, anchors, settled, active, heroes, active_wi, word_progress, preset, theme, scale_f, acc_rgb,
-        chunk_idx=chunk_idx,
+        width, height, d["anchors"], d["settled"], d["active"], d["heroes"], active_wi, word_progress, preset, theme, d["scale_f"], d["acc_rgb"],
+        chunk_idx=chunk_idx, anchors_by_wi=d["anchors_by_wi"],
     )
 
 
@@ -469,26 +630,27 @@ def _chunk_events(group: list[dict], hold: float) -> list[tuple]:
 
 def _build_chunk_bundles(chunks, width: int, height: int, positions, style_pos_y: float,
                          theme: dict, word_styles: dict, sub_pos: dict | None = None,
-                         speaker_sub_mode: str = "off") -> list[dict]:
+                         speaker_sub_mode: str = "off", preset: str | None = None) -> list[dict]:
     bundles: list[dict] = []
     for g, hold in chunks:
         evs = _chunk_events(g, hold)
         if not evs:
             continue
         y_px = _y_at_positions(evs[0][0], positions, height, style_pos_y, sub_pos)
-        anchors, settled, active, heroes, scale_f, acc_rgb = _prepare_chunk_sprites(
-            g, width, height, y_px, theme, word_styles, sub_pos, speaker_sub_mode=speaker_sub_mode
+        d = _prepare_chunk_bundle_data(
+            g, width, height, y_px, theme, word_styles, sub_pos, speaker_sub_mode=speaker_sub_mode, preset=preset,
         )
         bundles.append({
             "start": evs[0][0],
             "end": evs[-1][1],
             "evs": evs,
-            "anchors": anchors,
-            "settled_np": [np.array(im, dtype=np.uint8) for im in settled],
-            "active_np": [np.array(im, dtype=np.uint8) for im in active],
-            "heroes": heroes,
-            "scale_f": scale_f,
-            "acc_rgb": acc_rgb,
+            "anchors": d["anchors"],
+            "anchors_by_wi": d["anchors_by_wi"],
+            "settled_np": [np.array(im, dtype=np.uint8) for im in d["settled"]],
+            "active_np": [np.array(im, dtype=np.uint8) for im in d["active"]],
+            "heroes": d["heroes"],
+            "scale_f": d["scale_f"],
+            "acc_rgb": d["acc_rgb"],
         })
     return bundles
 
@@ -496,10 +658,11 @@ def _build_chunk_bundles(chunks, width: int, height: int, positions, style_pos_y
 def _find_preview_frame(chunks, preview_t: float, width: int, height: int, positions, style_pos_y: float,
                         theme: dict, word_styles: dict, preset: str, sub_pos: dict | None = None,
                         speaker_sub_mode: str = "off") -> Image.Image:
+    anim_span = 0.20 if preset == "kacaunk_ori_1line" else max(0.08, 7.0 / 30.0)
     for ci, (g, hold) in enumerate(chunks):
         for s, e, grp, wi in _chunk_events(g, hold):
             if s <= preview_t < e:
-                prog = min(1.0, max(0.05, (preview_t - s) / max(0.08, 7.0 / 30.0)))
+                prog = min(1.0, max(0.05, (preview_t - s) / anim_span))
                 return render_chunk_frame(grp, wi, width, height, _y_at_positions(s, positions, height, style_pos_y, sub_pos),
                                           theme, word_styles, preset=preset, word_progress=prog, chunk_idx=ci,
                                           sub_pos=sub_pos, speaker_sub_mode=speaker_sub_mode)
@@ -521,6 +684,7 @@ def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id:
         words, segs, overrides, lcfg["max_words"], theme, censor_enabled=censor_enabled,
         word_timings=word_timings, word_speakers=word_speakers, speaker_sub_mode=speaker_sub_mode,
         breaks=lcfg["breaks"], max_lines=lcfg["lines"], seg_offsets=seg_offsets,
+        preset=preset, width=width, height=height, sub_pos=sub_pos,
     )
 
     ov_dir = work / ("sub_v2_prev" if preview_t is not None else "sub_v2")
@@ -533,7 +697,7 @@ def build_gloss_overlay_concat(words, segs, width, height, work: Path, theme_id:
         return out_png, beeps
 
     bundles = _build_chunk_bundles(chunks, width, height, positions, style_pos_y, theme, word_styles or {},
-                                   sub_pos, speaker_sub_mode=speaker_sub_mode)
+                                   sub_pos, speaker_sub_mode=speaker_sub_mode, preset=preset)
     out_mov = ov_dir / "sub_overlay_30fps.mov"
     if roi_out is not None:
         _, (rx, ry, rw, rh) = motion_v3.render_overlay_mov_30fps_roi(bundles, width, height, total_dur, preset, theme, out_mov)

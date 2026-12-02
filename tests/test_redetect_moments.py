@@ -1098,6 +1098,102 @@ def test_t32_ui_confirm_word_gap_and_studio_word_editor():
     print(f"[PASS] T32: Zero Win32 confirm(), win:focus IPC, word_gap 1:1 parity (dx {dx_tight:.1f} -> {dx_wide:.1f}), & Studio Word Editor v2 OK")
 
 
+def test_t33_kacaunk_ori_1line_authentic_style_and_gaming_offset():
+    import numpy as np
+    from fastapi.testclient import TestClient
+    import captions
+    import motion_v3
+    import render
+    import server
+    import styles
+    import subtitle_v2
+
+    # 1. Arimo-Italic font bundled, SHA pinned, loadable at weight 700, & tokenless /fonts/ route
+    assert "Arimo" in styles.FONT_FILES and styles.FONT_FILES["Arimo"] == "Arimo-Italic.ttf"
+    client = TestClient(server.app)
+    rf = client.get("/fonts/Arimo-Italic.ttf")
+    assert rf.status_code == 200 and len(rf.content) == 543196, f"Arimo font HTTP error: {rf.status_code}"
+
+    # 2. Tema kacaunk-ori valid & preset kacaunk_ori_1line tersedia di UI & backend
+    th = subtitle_v2.load_theme("kacaunk-ori")
+    assert subtitle_v2.validate_theme(th) == []
+    assert "kacaunk_ori_1line" in motion_v3.MOTION_PRESETS
+    assert motion_v3.preset_max_words("kacaunk_ori_1line") == 5
+    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+    assert 'value="kacaunk-ori"' in html and 'value="kacaunk_ori_1line"' in html
+    assert "'kacaunk-ori'" in app_js and "kacaunk_ori_1line" in app_js
+
+    # 3. activeOnlyUppercase Hero behavior: lowercase when settled, UPPERCASE only when active
+    ws = {"2": {"role": "hero"}}
+    w_hero = {"orig_idx": 2, "t": "raja", "s": 0.9, "e": 1.3}
+    v_set = subtitle_v2.resolve_word_visual(w_hero, False, th, ws)
+    v_act = subtitle_v2.resolve_word_visual(w_hero, True, th, ws)
+    assert v_set["is_hero"] is True and v_set["uppercase"] is False
+    assert v_act["is_hero"] is True and v_act["uppercase"] is True
+
+    # 4. Line-width-bounded 1-line chunking (5 short words stay 1 chunk; long words split before overflowing)
+    short_words = [
+        {"t": "Gua", "s": 0.3, "e": 0.6},
+        {"t": "jadi", "s": 0.6, "e": 0.9},
+        {"t": "raja", "s": 0.9, "e": 1.2},
+        {"t": "iblis", "s": 1.2, "e": 1.5},
+        {"t": "Serius", "s": 1.5, "e": 1.9},
+    ]
+    ch_short, _, _ = subtitle_v2.collect_words(
+        short_words, [(0.0, 2.5)], {}, 5, th, preset="kacaunk_ori_1line", width=1080, height=1920,
+    )
+    assert len(ch_short) == 1 and len(ch_short[0][0]) == 5, f"Expected 5 short words in 1 chunk, got {[len(c[0]) for c in ch_short]}"
+
+    long_words = [
+        {"t": "mengkhawatirkan", "s": 0.1, "e": 0.5},
+        {"t": "pertanggungjawaban", "s": 0.5, "e": 0.9},
+        {"t": "ketidakpastian", "s": 0.9, "e": 1.3},
+        {"t": "kebersamaan", "s": 1.3, "e": 1.7},
+    ]
+    ch_long, _, _ = subtitle_v2.collect_words(
+        long_words, [(0.0, 2.0)], {}, 5, th, preset="kacaunk_ori_1line", width=1080, height=1920,
+    )
+    assert len(ch_long) >= 2, "Overlong words must auto-split across chunks instead of overflowing 1080p line!"
+
+    # 5. Physics curve (@60fps verified): 0.75x (+19px) -> 1.14x (-5px) @p=0.5 -> 1.07x (-2px) @p=1.0, rot=0
+    sc0, dy0, r0, _ = motion_v3._word_motion_params("kacaunk_ori_1line", 0.0, 0, False, th, 1.0)
+    sc5, dy5, r5, _ = motion_v3._word_motion_params("kacaunk_ori_1line", 0.5, 0, False, th, 1.0)
+    sc1, dy1, r1, _ = motion_v3._word_motion_params("kacaunk_ori_1line", 1.0, 0, False, th, 1.0)
+    assert abs(sc0 - 0.75) < 1e-3 and abs(dy0 - 19.0) < 0.1 and r0 == 0.0
+    assert abs(sc5 - 1.14) < 1e-3 and abs(dy5 - (-5.0)) < 0.1 and r5 == 0.0
+    assert abs(sc1 - 1.07) < 1e-3 and abs(dy1 - (-2.0)) < 0.1 and r1 == 0.0
+    st = motion_v3._chunk_state_at(0.32, [(0.3, 0.6, short_words, 0)], 0.20, preset="kacaunk_ori_1line")
+    assert st is not None and st[2] == 1.0 and st[3] == 0.0 and st[4] == 1.0, "kacaunk_ori_1line must have zero chunk fade/slide!"
+
+    # 6. Dynamic inline reflow: word 0 shifts left & word 3 shifts right when word 2 ('raja' -> 'RAJA') becomes active Hero
+    bdata = subtitle_v2._prepare_chunk_bundle_data(
+        ch_short[0][0], 1080, 1920, 784, th, ws, preset="kacaunk_ori_1line",
+    )
+    by_wi = bdata["anchors_by_wi"]
+    assert by_wi is not None and len(by_wi) == 5
+    assert by_wi[2][0]["cx"] < by_wi[0][0]["cx"] - 10.0, "Word 0 must reflow left when active Hero RAJA expands!"
+    assert by_wi[2][3]["cx"] > by_wi[0][3]["cx"] + 10.0, "Word 3 must reflow right when active Hero RAJA expands!"
+
+    # Check rendered frame has crisp yellow + white text around y=784
+    img = subtitle_v2.render_chunk_frame(
+        ch_short[0][0], 2, 1080, 1920, 784, th, ws, preset="kacaunk_ori_1line", word_progress=0.5,
+    )
+    arr = np.array(img)
+    yel = (arr[:, :, 0] > 210) & (arr[:, :, 1] > 165) & (arr[:, :, 2] < 90) & (arr[:, :, 3] > 200)
+    assert yel.sum() > 800, f"Expected yellow active RAJA pixels, got {yel.sum()}"
+
+    # 7. ASS v2 fallback matches Arimo Italic, keeps natural casing on normal words, & Gaming Split +0.08 Y offset
+    ass = captions.build_ass(short_words, 0.0, 2.5, 1080, 1920, theme_id="kacaunk-ori", motion_preset="kacaunk_ori_1line")
+    assert "Style: Cap,Arimo,72," in ass and ",-1,-1," in ass
+    assert "Gua" in ass and "iblis" in ass and "GUA" not in ass
+    pos_eff = render._gaming_caption_positions({"format": "gaming916", "gaming_crop": "{}"}, [(0.0, 2.0, 0.40)], "kacaunk-ori")
+    assert pos_eff == [(0.0, 2.0, 0.48)], f"Expected +0.08 offset -> 0.48, got {pos_eff}"
+    pos_swap = render._gaming_caption_positions({"format": "gaming916", "gaming_crop": '{"swap": true}'}, [(0.0, 2.0, 0.60)], "kacaunk-ori")
+    assert pos_swap == [(0.0, 2.0, 0.52)], f"Expected swapped -0.08 offset -> 0.52, got {pos_swap}"
+    print("[PASS] T33: Kacaunk Ori 1-line theme, Arimo font, 60fps curve, inline reflow, active-only Hero uppercase & Gaming split offset OK")
+
+
 if __name__ == "__main__":
     for fn in (
         test_t1_t2_t3_four_layer_hard_exclusion,
@@ -1121,6 +1217,7 @@ if __name__ == "__main__":
         test_t30_cgroup_ram_awareness_total_ram_and_dynamic_current,
         test_t31_round2_tracking_cutout_whisper_sha_disk_and_leases,
         test_t32_ui_confirm_word_gap_and_studio_word_editor,
+        test_t33_kacaunk_ori_1line_authentic_style_and_gaming_offset,
     ):
         fn()
-    print("\nALL MASTER BLUEPRINT v6.1 + CLOUD-CPU TESTS (T1-T32) PASSED!")
+    print("\nALL MASTER BLUEPRINT v6.1 + CLOUD-CPU + KACAUNK-ORI TESTS (T1-T33) PASSED!")

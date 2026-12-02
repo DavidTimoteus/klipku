@@ -1588,7 +1588,10 @@ def delete_style(sid: str):
 def font_file(name: str):
     if name not in styles.FONT_FILES.values():
         raise HTTPException(404, "font tidak ada")
-    return FileResponse(config.FONTS / name, media_type="font/ttf")
+    for cand in (config.FONTS / name, Path(__file__).resolve().parent.parent / "ui" / "fonts" / name):
+        if cand.is_file():
+            return FileResponse(cand, media_type="font/ttf")
+    raise HTTPException(404, "file font tidak ditemukan")
 
 
 @app.get("/sessions/{sid}/source")

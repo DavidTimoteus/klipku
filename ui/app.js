@@ -31,10 +31,11 @@ let ready = { ok: false, missing: [] };
 
 const FORMAT_LABEL = { face916: 'Face 9:16', gaming916: 'Gaming', blurbg916: 'Blur BG', square: 'Square', landscape: 'Landscape' };
 const V2_THEMES = {
-  kacaunk: { name: 'Kacaunk', sub: 'Kanit Italic · Emas', active: ['#FFF8BE', '#FFE100', '#FF8E00'], hero: ['#FFFFFF', '#FFE500', '#FF6200'], settled: ['#FFFFFF', '#F2F6FC', '#DAE2F0'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#000000', font: '"Kanit", "Poppins ExtraBold", sans-serif', italic: true },
-  'neon-biru': { name: 'Neon Biru', sub: 'Cyan · Hero Hijau', active: ['#D9FBFF', '#45E0FF', '#0077FF'], hero: ['#FFFFFF', '#9BFF57', '#00B140'], settled: ['#FFFFFF', '#EBF3FF', '#C9D8EE'], accent: ['#FFF8BE', '#FFE100', '#FF8E00'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#070B18', font: '"Kanit", "Poppins ExtraBold", sans-serif', italic: true },
-  'merah-gta': { name: 'Merah GTA', sub: 'Merah · Hero Emas', active: ['#FFE0D6', '#FF5238', '#C80018'], hero: ['#FFFFFF', '#FFE500', '#FF6200'], settled: ['#FFFFFF', '#F5F2F2', '#DFD6D6'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFF0F0', '#FF1E42', '#880015'], stroke: '#0A0404', font: '"Kanit", "Poppins ExtraBold", sans-serif', italic: true },
-  'mono-putih': { name: 'Mono Putih', sub: 'Clean Broadcast', active: ['#FFFFFF', '#FFFFFF', '#E6ECF5'], hero: ['#FFF8BE', '#FFE100', '#FF8E00'], settled: ['#D8DEE9', '#C5CEDB', '#AEB8C7'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#000000', font: '"Poppins ExtraBold", sans-serif', italic: false },
+  kacaunk: { name: 'Kacaunk', sub: 'Kanit Italic · Emas', active: ['#FFF8BE', '#FFE100', '#FF8E00'], hero: ['#FFFFFF', '#FFE500', '#FF6200'], settled: ['#FFFFFF', '#F2F6FC', '#DAE2F0'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#000000', font: '"Kanit", "Poppins ExtraBold", sans-serif', fontWeight: 900, italic: true },
+  'kacaunk-ori': { name: 'Kacaunk Ori', sub: 'Arimo Italic · 1 Baris', active: ['#FFF380', '#FFD600', '#FFB700'], hero: ['#FFF380', '#FFD600', '#FFB700'], settled: ['#FFFFFF', '#EFF2F9', '#E6EBF4'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#000000', font: '"Arimo", "Liberation Sans", Arial, sans-serif', fontWeight: 700, italic: true, activeOnlyUppercase: true, heroScale: 1.055, wordGapBaseEm: 0.31, maxLineWidth: 980 },
+  'neon-biru': { name: 'Neon Biru', sub: 'Cyan · Hero Hijau', active: ['#D9FBFF', '#45E0FF', '#0077FF'], hero: ['#FFFFFF', '#9BFF57', '#00B140'], settled: ['#FFFFFF', '#EBF3FF', '#C9D8EE'], accent: ['#FFF8BE', '#FFE100', '#FF8E00'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#070B18', font: '"Kanit", "Poppins ExtraBold", sans-serif', fontWeight: 900, italic: true },
+  'merah-gta': { name: 'Merah GTA', sub: 'Merah · Hero Emas', active: ['#FFE0D6', '#FF5238', '#C80018'], hero: ['#FFFFFF', '#FFE500', '#FF6200'], settled: ['#FFFFFF', '#F5F2F2', '#DFD6D6'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFF0F0', '#FF1E42', '#880015'], stroke: '#0A0404', font: '"Kanit", "Poppins ExtraBold", sans-serif', fontWeight: 900, italic: true },
+  'mono-putih': { name: 'Mono Putih', sub: 'Clean Broadcast', active: ['#FFFFFF', '#FFFFFF', '#E6ECF5'], hero: ['#FFF8BE', '#FFE100', '#FF8E00'], settled: ['#D8DEE9', '#C5CEDB', '#AEB8C7'], accent: ['#D9FBFF', '#45E0FF', '#0077FF'], danger: ['#FFD6D6', '#FF3B30', '#9E0000'], stroke: '#000000', font: '"Poppins ExtraBold", sans-serif', fontWeight: 800, italic: false },
 };
 let createSubEngine = 'gloss_v2';
 let createSubTheme = 'kacaunk';
@@ -44,7 +45,9 @@ function ensureKanitFont() {
   if (_kanitLoaded || !B) return;
   _kanitLoaded = true;
   const st = document.createElement('style');
-  st.textContent = `@font-face { font-family: "Kanit"; src: url("${B.url}/fonts/Kanit-BlackItalic.ttf") format("truetype"); font-weight: 900; font-style: italic; font-display: swap; }`;
+  st.textContent =
+    `@font-face { font-family: "Kanit"; src: url("${B.url}/fonts/Kanit-BlackItalic.ttf") format("truetype"); font-weight: 900; font-style: italic; font-display: swap; }\n` +
+    `@font-face { font-family: "Arimo"; src: url("${B.url}/fonts/Arimo-Italic.ttf") format("truetype"); font-weight: 400 700; font-style: italic; font-display: swap; }`;
   document.head.append(st);
 }
 
@@ -89,6 +92,9 @@ function syncCreateSubtitleUi() {
   document.querySelectorAll('#create-sub-engine button').forEach((b) => b.classList.toggle('on', b.dataset.v === createSubEngine));
   renderV2ThemeCards('create-v2-themes', createSubTheme, (tid) => {
     createSubTheme = tid;
+    if (tid === 'kacaunk-ori' && $('create-sub-motion') && $('create-sub-motion').value === 'kacaunk_duo_alt') {
+      $('create-sub-motion').value = 'kacaunk_ori_1line';
+    }
     syncCreateSubtitleUi();
   });
   if (typeof updateCloudCpuWarnings === 'function') updateCloudCpuWarnings();
@@ -1286,6 +1292,7 @@ $('selftest').onclick = async () => {
 let STYLES = [];
 let FONTS = [];
 const FONT_FILE = {
+  Arimo: 'Arimo-Italic.ttf', Kanit: 'Kanit-BlackItalic.ttf',
   'Poppins ExtraBold': 'Poppins-ExtraBold.ttf', 'Poppins SemiBold': 'Poppins-SemiBold.ttf',
   Anton: 'Anton-Regular.ttf', 'Bebas Neue': 'BebasNeue-Regular.ttf', 'Archivo Black': 'ArchivoBlack-Regular.ttf',
 };
@@ -1295,6 +1302,18 @@ function ensureFont(family) {
   loadedFonts.add(family);
   const f = new FontFace(family, `url(${B.url}/fonts/${FONT_FILE[family]})`);
   f.load().then((ff) => { document.fonts.add(ff); drawOverlay(); }).catch(() => loadedFonts.delete(family));
+}
+
+let _measureCtx = null;
+function _measureSubWordPx(txt, th, scaleMul = 1.07) {
+  if (!_measureCtx) {
+    const c = document.createElement('canvas');
+    _measureCtx = c.getContext('2d');
+  }
+  if (!_measureCtx) return (txt.length * 42 + 12) * scaleMul;
+  const fw = th.fontWeight || 700;
+  _measureCtx.font = `${th.italic ? 'italic ' : ''}${fw} 72px ${th.font}`;
+  return (_measureCtx.measureText(txt).width + 12) * scaleMul;
 }
 
 async function loadStyles() {
@@ -1318,12 +1337,14 @@ const ED = {
   start_s: 0, end_s: 30, segments: [], curSeg: 0, timeline: [], peak: null, wordsVersion: 0, wordsTimer: null,
 };
 
-function groupWords(ws, maxWords, breaks = null, maxLines = 1) {
+function groupWords(ws, maxWords, breaks = null, maxLines = 1, lineBudget = null) {
   const br = breaks instanceof Set ? breaks : new Set((breaks || []).map(String));
   const groups = [];
   let cur = [];
+  let curW = 0;
   let usedLine2 = false;
   ws.forEach((w, i) => {
+    if (lineBudget && lineBudget.widthFn) curW += (cur.length ? lineBudget.wordGapPx : 0) + lineBudget.widthFn(w);
     cur.push(w);
     const nxt = ws[i + 1];
     const nxtBreak = Boolean(nxt && br.has(String(nxt.i)));
@@ -1334,9 +1355,14 @@ function groupWords(ws, maxWords, breaks = null, maxLines = 1) {
     }
     if (nxt) nxt._breakBefore = false;
     const spChange = Boolean(nxt && ED.speakerSubMode && ED.speakerSubMode !== 'off' && ((ED.wordSpeakers?.[String(w.i)] || w.sp || 'streamer') !== (ED.wordSpeakers?.[String(nxt.i)] || nxt.sp || 'streamer')));
-    if (cur.length >= maxWords || spChange || nxtBreak || /[.,?!…;:]$/.test(w.t) || (nxt && nxt.s - w.e > 0.5) || !nxt) {
+    const nxtOverflow = Boolean(
+      maxLines === 1 && lineBudget && lineBudget.maxW > 0 && lineBudget.widthFn && nxt
+      && (curW + lineBudget.wordGapPx + lineBudget.widthFn(nxt)) > lineBudget.maxW
+    );
+    if (cur.length >= maxWords || spChange || nxtBreak || nxtOverflow || /[.,?!…;:]$/.test(w.t) || (nxt && nxt.s - w.e > 0.5) || !nxt) {
       groups.push(cur);
       cur = [];
+      curW = 0;
       usedLine2 = false;
     }
   });
@@ -2100,8 +2126,10 @@ function drawOverlay() {
   if (currentShot()?.kind === 'dual') y = 0.5;
   if (ED.format === 'gaming916' && ED.gamingCrop.placement !== 'pip') {
     const shot = currentShot();
-    if (gcIsManual()) y = ED.gamingCrop.swap ? 1 - gcSplit() : gcSplit();
-    else if (shot?.kind === 'gaming') y = shot.top / currentLayout.height;
+    let splitY = null;
+    if (gcIsManual()) splitY = ED.gamingCrop.swap ? 1 - gcSplit() : gcSplit();
+    else if (shot?.kind === 'gaming') splitY = shot.top / currentLayout.height;
+    if (splitY != null) y = ED.gamingCrop.swap ? Math.max(0.12, splitY - 0.08) : Math.min(0.88, splitY + 0.08);
   }
   const sp = ED.subPos || {};
   if (sp.y != null) y = sp.y;
@@ -2111,16 +2139,19 @@ function drawOverlay() {
   drawPipAndWatermarkPreview(stage);
   if ($('ed-subs').checked) {
     const useV2 = (ED.subEngine || 'gloss_v2') !== 'classic';
+    const thPreview = V2_THEMES[ED.subTheme || 'kacaunk'] || V2_THEMES.kacaunk;
     const motion = ED.subMotion || 'kacaunk_duo_alt';
+    const isOri = motion === 'kacaunk_ori_1line';
     const isDuo = useV2 && ['kacaunk_duo_alt', 'kacaunk_duo_progressive', 'kacaunk_duo_swap'].includes(motion);
     const maxLines = Math.max(1, Math.min(2, Number(sp.lines || 1)));
-    const userWpl = Math.max(0, Math.min(4, Number(sp.words_per_line || 0)));
-    const effWpl = maxLines === 2 ? (userWpl > 0 ? userWpl : 2) : (userWpl > 0 ? userWpl : (isDuo ? 2 : Math.max(1, st.words_per_line || 3)));
+    const userWpl = Math.max(0, Math.min(5, Number(sp.words_per_line || 0)));
+    const effWpl = maxLines === 2 ? (userWpl > 0 ? userWpl : 2) : (userWpl > 0 ? userWpl : (isDuo ? 2 : (isOri ? 5 : Math.max(1, st.words_per_line || 3))));
     const maxW = effWpl * maxLines;
     const align = ['left', 'center', 'right'].includes(sp.align) ? sp.align : 'center';
     const lineGap = Math.max(0.6, Math.min(1.8, Number(sp.line_gap || 1.0)));
     const wordGap = Math.max(0.30, Math.min(2.40, Number(sp.word_gap != null ? sp.word_gap : 1.0)));
-    const rowGapCss = `${(0.26 * wordGap).toFixed(3)}em`;
+    const gapBase = thPreview.wordGapBaseEm || (isOri ? 0.31 : 0.26);
+    const rowGapCss = `${(gapBase * wordGap).toFixed(3)}em`;
     const brSet = new Set((sp.breaks || []).map(String));
     const spMode = ED.speakerSubMode || 'off';
     const segWords = edActiveWords().filter((w) => {
@@ -2131,7 +2162,12 @@ function drawOverlay() {
       if (spMode === 'game_only' && wsp !== 'game') return false;
       return true;
     });
-    const groups = groupWords(segWords, maxW, brSet, maxLines);
+    const budget = (useV2 && maxLines === 1 && (isOri || thPreview.maxLineWidth)) ? {
+      maxW: (thPreview.maxLineWidth || 980) / Math.max(0.65, Number(sp.scale || 1)),
+      wordGapPx: 24 * wordGap,
+      widthFn: (w) => _measureSubWordPx(w.t, thPreview, thPreview.popScale || 1.07),
+    } : null;
+    const groups = groupWords(segWords, maxW, brSet, maxLines, budget);
     for (let gi = 0; gi < groups.length; gi++) {
       const g = groups[gi];
       const nxt = gi + 1 < groups.length ? groups[gi + 1][0].s : (ED.timeline[ED.curSeg + 1]?.offset ?? dur);
@@ -2150,15 +2186,17 @@ function drawOverlay() {
       line.style.gap = `${Math.round(4 * lineGap)}px`;
       if (useV2) {
         ensureKanitFont();
-        const th = V2_THEMES[ED.subTheme || 'kacaunk'] || V2_THEMES.kacaunk;
+        const th = thPreview;
         const basePx = 72 * (land ? 0.72 * H / 1080 : H / 1920);
         const chunkP = Math.min(1, Math.max(0, (t - g[0].s) / 0.14));
         const chunkEase = 1 - Math.pow(1 - chunkP, 3);
         line.style.fontFamily = th.font;
+        line.style.fontWeight = String(th.fontWeight || 900);
         line.style.fontStyle = th.italic ? 'italic' : 'normal';
         line.style.fontSize = `${basePx}px`;
-        line.style.opacity = String(Math.min(1, chunkP * 1.4));
-        line.style.transform = `translateY(${((1 - chunkEase) * 10).toFixed(1)}px) scale(${(0.94 + 0.06 * chunkEase).toFixed(3)})`;
+        line.style.opacity = isOri ? '1' : String(Math.min(1, chunkP * 1.4));
+        line.style.transform = isOri ? '' : `translateY(${((1 - chunkEase) * 10).toFixed(1)}px) scale(${(0.94 + 0.06 * chunkEase).toFixed(3)})`;
+        const stageScaleY = land ? (0.72 * H / 1080) : (H / 1920);
         rows.forEach((rowItems) => {
           const rowEl = el('div', { class: 'cap-row' });
           rowEl.style.gap = rowGapCss;
@@ -2173,19 +2211,31 @@ function drawOverlay() {
             const isSwapYellow = motion === 'kacaunk_duo_swap' ? ((k + gi) % 2 === 0) : isAct;
             let stops = isGameDual ? (isAct ? ['#B5F4FF', '#45E0FF', '#12B5E5'] : ['#D6F7FF', '#8EEBFF', '#57D4F5']) : (th[role] || (isSwapYellow ? th.active : th.settled));
             if (ws.color) stops = [ws.color, ws.color, ws.color];
-            const upper = ws.uppercase !== undefined ? Boolean(ws.uppercase) : (isHero || role === 'danger');
+            const rawUpper = ws.uppercase !== undefined ? Boolean(ws.uppercase) : (isHero || role === 'danger');
+            const upper = (th.activeOnlyUppercase && isHero && ws.uppercase === undefined && !isSwapYellow) ? false : rawUpper;
             const txt = upper ? w.t.toUpperCase() : w.t;
-            const sw = Math.max(2, (isHero ? 7 : 6) * (land ? 0.72 * H / 1080 : H / 1920));
+            const sw = Math.max(2, (isHero ? 7 : 6) * stageScaleY);
             const glowCol = ws.color || stops[1];
             let tf = '';
             let extraCls = 'gloss-w';
             let pillBg = '';
             if (isAct) {
-              const wp = Math.min(1, Math.max(0, (t - w.s) / 0.22));
-              const decay = 1 - (wp * wp * wp * (wp * (6 * wp - 15) + 10));
+              const wp = Math.min(1, Math.max(0, (t - w.s) / (isOri ? 0.20 : 0.22)));
+              const smoother = (x) => x * x * x * (x * (6 * x - 15) + 10);
+              const decay = 1 - smoother(wp);
               const sign = k % 2 === 0 ? 1 : -1;
               let sc = 1.0, dy = 0, rot = 0;
-              if (motion === 'bounce_karaoke') {
+              if (isOri) {
+                if (wp <= 0.50) {
+                  const u = smoother(wp / 0.50);
+                  sc = 0.75 + (1.14 - 0.75) * u;
+                  dy = (19 + (-5 - 19) * u) * stageScaleY;
+                } else {
+                  const v = smoother((wp - 0.50) / 0.50);
+                  sc = 1.14 + (1.07 - 1.14) * v;
+                  dy = (-5 + (-2 - -5) * v) * stageScaleY;
+                }
+              } else if (motion === 'bounce_karaoke') {
                 const arc = Math.sin(Math.PI * Math.min(1, wp * 1.15));
                 sc = 1.0 + 0.14 * arc + 0.04; dy = -14 * arc; rot = sign * 2.8 * arc;
               } else if (motion === 'word_pop') {
@@ -2198,11 +2248,14 @@ function drawOverlay() {
                 const u = wp - 1; const bo = 1 + 2.55 * u * u * u + 1.55 * u * u;
                 sc = 0.84 + (isHero && motion === 'hero_punch' ? 0.30 : 0.21) * bo; dy = -9 * decay; rot = sign * 3.1 * decay;
               }
-              tf = `transform:translateY(${dy.toFixed(1)}px) scale(${sc.toFixed(3)}) rotate(${rot.toFixed(2)}deg);`;
+              const boxSc = isOri ? 1.07 : 1.0;
+              tf = `transform:translateY(${dy.toFixed(1)}px) scale(${(sc / boxSc).toFixed(3)}) rotate(${rot.toFixed(2)}deg);`;
             }
-            const wWrap = el('span', { class: extraCls, style: `${isHero ? 'font-size:1.12em;' : (isGameDual ? 'font-size:0.86em;' : '')}${pillBg}${tf}` },
+            const heroEm = th.heroScale ? `${th.heroScale}em` : '1.12em';
+            const actLayoutEm = (isOri && isAct && !isHero) ? 'font-size:1.07em;' : '';
+            const wWrap = el('span', { class: extraCls, style: `${isHero ? `font-size:${heroEm};` : (isGameDual ? 'font-size:0.86em;' : actLayoutEm)}${pillBg}${tf}` },
               el('span', { class: 'gw-stroke', 'aria-hidden': 'true', style: `-webkit-text-stroke:${sw * 2}px ${th.stroke}` }, txt),
-              el('span', { class: 'gw-fill', style: `background-image:linear-gradient(180deg,${stops.join(',')});filter:${(isSwapYellow || isHero || ws.color || isGameDual) ? `drop-shadow(0 0 8px ${glowCol}99)` : 'drop-shadow(0 2px 4px rgba(0,0,0,0.75))'}` }, txt));
+              el('span', { class: 'gw-fill', style: `background-image:linear-gradient(180deg,${stops.join(',')});filter:${(isSwapYellow || isHero || ws.color || isGameDual) ? `drop-shadow(0 0 8px ${glowCol}${isOri ? '66' : '99'})` : 'drop-shadow(0 2px 4px rgba(0,0,0,0.75))'}` }, txt));
             rowEl.append(wWrap);
           });
           if (rowEl.childNodes.length) line.append(rowEl);
@@ -2395,7 +2448,17 @@ function _syncEdEngineUi() {
   if ($('ed-sub-motion')) $('ed-sub-motion').classList.toggle('hidden', (ED.subEngine || 'gloss_v2') !== 'gloss_v2');
 }
 if ($('ed-sub-engine')) $('ed-sub-engine').onchange = () => { ED.subEngine = $('ed-sub-engine').value; _syncEdEngineUi(); drawOverlay(); };
-if ($('ed-sub-theme')) $('ed-sub-theme').onchange = () => { ED.subTheme = $('ed-sub-theme').value; drawOverlay(); };
+if ($('ed-sub-theme')) {
+  $('ed-sub-theme').onchange = () => {
+    ED.subTheme = $('ed-sub-theme').value;
+    if (ED.subTheme === 'kacaunk-ori' && $('ed-sub-motion') && ED.subMotion === 'kacaunk_duo_alt') {
+      ED.subMotion = 'kacaunk_ori_1line';
+      $('ed-sub-motion').value = 'kacaunk_ori_1line';
+      toast('Tema Kacaunk Ori + animasi 1-baris diaktifkan.');
+    }
+    drawOverlay();
+  };
+}
 if ($('ed-sub-motion')) $('ed-sub-motion').onchange = () => { ED.subMotion = $('ed-sub-motion').value; drawOverlay(); };
 if ($('ed-vfx-flash')) $('ed-vfx-flash').onchange = () => { ED.vfxFlash = $('ed-vfx-flash').checked; };
 if ($('ed-vfx-sfx')) $('ed-vfx-sfx').onchange = () => { ED.vfxSfx = $('ed-vfx-sfx').checked; };
